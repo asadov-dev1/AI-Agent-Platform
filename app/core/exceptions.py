@@ -1,0 +1,88 @@
+"""Centralized application exception hierarchy.
+
+Every predictable failure mode in the system raises one of these, so
+the API layer maps them to consistent, safe HTTP responses in exactly
+one place (api/middleware/error_handling.py) instead of scattering
+try/except blocks with ad hoc status codes across routes.
+"""
+
+
+class AppError(Exception):
+    """Base class for all application-raised errors."""
+
+    status_code: int = 500
+    error_code: str = "internal_error"
+
+    def __init__(self, message: str = "Internal error"):
+        self.message = message
+        super().__init__(message)
+
+
+class ValidationAppError(AppError):
+    status_code = 422
+    error_code = "validation_error"
+
+
+class AuthenticationError(AppError):
+    status_code = 401
+    error_code = "authentication_error"
+
+
+class TokenReuseDetectedError(AuthenticationError):
+    """A single-use refresh token was presented again (or two requests raced
+    to use it). Still a plain 401 to the client; it is a distinct type so the
+    API layer knows the family revocation the service just made must be
+    COMMITTED even though the request fails -- see routes/auth.py."""
+
+    def __init__(self, message: str = "Refresh token reuse detected; all sessions revoked"):
+        super().__init__(message)
+
+
+class AuthorizationError(AppError):
+    status_code = 403
+    error_code = "authorization_error"
+
+
+class NotFoundError(AppError):
+    status_code = 404
+    error_code = "not_found"
+
+
+class ConflictError(AppError):
+    status_code = 409
+    error_code = "conflict"
+
+
+class UsernameTakenError(ConflictError):
+    """The username is already registered. Raised both by the service's
+    pre-check and by the repository when the database's unique index
+    rejects the INSERT (the authoritative check, which closes the
+    check-then-insert race between concurrent registrations)."""
+
+    def __init__(self, message: str = "Username is already taken"):
+        super().__init__(message)
+
+
+class RateLimitExceededError(AppError):
+    status_code = 429
+    error_code = "rate_limited"
+
+    def __init__(self, message: str = "Rate limit exceeded", retry_after_seconds: float | None = None):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class ProviderError(AppError):
+    """LLM / external provider failure."""
+
+    status_code = 502
+    error_code = "provider_error"
+
+
+class ProviderTimeoutError(ProviderError):
+    error_code = "provider_timeout"
+
+
+class DatabaseUnavailableError(AppError):
+    status_code = 503
+    error_code = "database_unavailable"

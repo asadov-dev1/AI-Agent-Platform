@@ -1,0 +1,27 @@
+"""The ONE place Celery tasks cross into async application code.
+
+Every task MUST route through run_async(). Nothing else in
+workers/tasks.py is permitted to call asyncio.run(), create an event
+loop, or open a database session directly -- that consistency is what
+prevents event-loop and session leakage between task executions.
+
+Each call creates a brand new event loop, and any resources acquired
+inside `coro_factory` (DB sessions, HTTP clients) must be opened and
+closed within that same call via `async with` -- see tasks.py for the
+pattern every task follows.
+"""
+import asyncio
+from typing import Awaitable, Callable, TypeVar
+
+T = TypeVar("T")
+
+
+def run_async(coro_factory: Callable[[], Awaitable[T]]) -> T:
+    """Runs one coroutine to completion in a fresh, isolated event loop.
+
+    asyncio.run() is used deliberately instead of a shared per-worker
+    loop: it guarantees the loop (and everything created inside it) is
+    torn down after every single task, so a task that fails mid-await
+    can never leave state that leaks into the next task on this thread.
+    """
+    return asyncio.run(coro_factory())

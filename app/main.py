@@ -1,0 +1,102 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+
+from app.api.middleware.body_size_limit import BodySizeLimitMiddleware
+from app.api.middleware.error_handling import register_exception_handlers
+from app.api.middleware.request_id import RequestIDMiddleware
+from app.api.middleware.security_headers import SecurityHeadersMiddleware
+from app.api.routes import auth, catalog, chat, conversations, executions, health, metrics, realtime, sandbox, usage, workspaces
+from app.core.config import get_settings
+from app.core.logging import configure_logging, get_logger
+from app.core.ports import PortConfigurationError, allocate_api_host_port
+from app.database.session import dispose_engine, init_engine
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    configure_logging()
+    settings = get_settings()
+    init_engine(settings)
+    try:
+        allocation = allocate_api_host_port()
+    except PortConfigurationError as exc:
+        logger.error("port_configuration_failed", error=str(exc))
+        raise
+    logger.info(
+        "application_startup",
+        extra={
+            "environment": settings.environment,
+            "api_host_port": allocation.host_port,
+            "api_container_port": allocation.container_port,
+            "port_source": allocation.source,
+        },
+    )
+    yield
+    await dispose_engine()
+    logger.info("application_shutdown")
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="AI Agent Platform",
+        version="1.0.0",
+        lifespan=lifespan,
+        # Never expose interactive API docs in production -- they leak
+        # schema/internal detail to anyone who finds the URL.
+        docs_url="/docs" if not settings.is_production else None,
+        redoc_url="/redoc" if not settings.is_production else None,
+    )
+
+    # Trusted hosts middleware (must be first to validate Host header early)
+    if settings.is_production:
+        allowed_hosts = [h.strip() for h in settings.trusted_hosts.split(",") if h.strip()]
+        if allowed_hosts:
+            app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    # Proxy headers middleware (for reverse proxy support)
+    # Only trust X-Forwarded-* headers from configured trusted proxy IPs
+    if settings.proxy_trusted_ips.strip():
+        from app.api.middleware.proxy_headers import ProxyHeadersMiddleware
+        trusted_ips = [ip.strip() for ip in settings.proxy_trusted_ips.split(",") if ip.strip()]
+        app.add_middleware(ProxyHeadersMiddleware, trusted_ips=trusted_ips)
+
+    origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
+    if settings.is_production and "*" in origins:
+        raise RuntimeError("Wildcard CORS origin is not permitted in production")
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+    register_exception_handlers(app)
+
+    app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(catalog.router)
+    app.include_router(conversations.router)
+    app.include_router(chat.router)
+    app.include_router(realtime.router)
+    app.include_router(executions.router)
+    app.include_router(metrics.router)
+    app.include_router(workspaces.router)
+    app.include_router(workspaces.project_router)
+    app.include_router(sandbox.router)
+    app.include_router(usage.router)
+
+    return app
+
+
+app = create_app()

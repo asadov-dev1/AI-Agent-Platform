@@ -1,0 +1,202 @@
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.cache.redis_client import get_redis
+from app.core.config import get_settings
+from app.database.session import (
+    dispose_engine,
+    get_db_session,
+    get_session_factory,
+    init_engine,
+)
+from app.clients.llm.openrouter_client import OpenRouterClient
+from app.main import app as fastapi_app
+from tests.llm_provider_guard import (
+    REAL_POST_MARKER,
+    ProviderCallRecorder,
+    real_post_allowed,
+)
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        f"{REAL_POST_MARKER}: run the real OpenRouterClient._post. Honoured "
+        "only in the modules allow-listed in tests/llm_provider_guard.py.",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_live_llm_provider_calls(request, monkeypatch):
+    """Suite-wide strict provider isolation -- see
+    tests/llm_provider_guard.py. An un-scripted provider call is blocked
+    AND fails the test at teardown."""
+    if real_post_allowed(request.node):
+        yield
+        return
+
+    recorder = ProviderCallRecorder()
+    monkeypatch.setattr(OpenRouterClient, "_post", recorder.make_blocked_post())
+    yield
+    recorder.assert_no_unexpected_calls(request.node.nodeid)
+
+# Every table owned by the application. Fixtures that commit through the
+# real engine (the only way production code opening its own session can
+# see their data) must clean up explicitly, because there is no enclosing
+# transaction to roll back.
+_TEST_TABLES = (
+    "sandbox_events",
+    "sandboxes",
+    "outbox",
+    "execution_events",
+    "execution_metrics",
+    "task_analyses",
+    "executions",
+    "messages",
+    "conversations",
+    "project_members",
+    "projects",
+    "workspace_members",
+    "workspaces",
+    "refresh_tokens",
+    "users",
+)
+
+
+async def _truncate_test_data() -> None:
+    factory = get_session_factory()
+    async with factory() as session:
+        await session.execute(
+            text(f"TRUNCATE {', '.join(_TEST_TABLES)} RESTART IDENTITY CASCADE")
+        )
+        await session.commit()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _fresh_engine_per_test():
+    """A fresh SQLAlchemy engine, bound to THIS test's event loop.
+
+    pytest-asyncio creates a new event loop per test function by
+    default; reusing an engine created on a previous loop causes
+    asyncpg connections to attach to the wrong loop. Disposing and
+    re-initializing per test keeps engine <-> loop lifetime aligned.
+    """
+    await dispose_engine()
+    init_engine(get_settings())
+    yield
+    await dispose_engine()
+
+
+@pytest_asyncio.fixture
+async def db_session() -> AsyncSession:
+    """Per-test transactional session - all changes (including internal
+    service commits) are rolled back after the test yields.
+
+    An explicit connection-level transaction is used rather than
+    ``engine.begin()``: the latter *commits* on successful exit, which
+    silently leaked fixture rows into the database and made a second
+    full-suite run fail on fixed usernames (for example ``plan_user``).
+    A session bound to an already-open transaction joins it with a
+    savepoint, so ``session.commit()`` still only releases that
+    savepoint; the final ``rollback()`` removes everything."""
+    from sqlalchemy.pool import NullPool
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    engine = create_async_engine(
+        settings.database_url,
+        poolclass=NullPool,
+    )
+
+    try:
+        async with engine.connect() as conn:
+            transaction = await conn.begin()
+            try:
+                test_factory = async_sessionmaker(
+                    bind=conn, expire_on_commit=False, class_=AsyncSession
+                )
+                async with test_factory() as session:
+                    yield session
+            finally:
+                if transaction.is_active:
+                    await transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def client(db_session):
+    async def _override_get_db_session():
+        yield db_session
+
+    fastapi_app.dependency_overrides[get_db_session] = _override_get_db_session
+
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        yield ac
+
+    fastapi_app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def independent_session_client():
+    """The real app with the REAL get_db_session dependency -- no shared
+    session override -- so every request gets its own pooled session and
+    connection. The `client` fixture above funnels every request through
+    ONE session, which makes genuinely concurrent requests (and therefore
+    race conditions) impossible to reproduce; use this fixture for those.
+    Cleanup truncates every application table, because committed rows
+    have no enclosing transaction to roll back."""
+    await _truncate_test_data()
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        yield ac
+    await _truncate_test_data()
+
+
+@pytest_asyncio.fixture
+async def independent_session() -> AsyncSession:
+    """A session on the real pooled engine, so its committed rows are
+    visible to production code paths that open their own session
+    (Celery-style `new_worker_session_context`, the SSE route's
+    `get_session_factory`, ...). The ordinary `db_session` fixture is
+    deliberately invisible to those paths: it lives inside an outer
+    transaction that is rolled back.
+
+    The session and all rows it committed are cleaned up after the test.
+    """
+    await _truncate_test_data()
+    factory = get_session_factory()
+    async with factory() as session:
+        try:
+            yield session
+        finally:
+            await session.rollback()
+    await _truncate_test_data()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _flush_redis():
+    import app.cache.redis_client as redis_client_module
+
+    redis_client_module._pool = None  # rebind pool to this test's event loop
+    try:
+        redis = get_redis()
+        await redis.flushdb()
+    except Exception:
+        # Redis unavailable (e.g. running outside Docker); skip flush.
+        # This is not a "suppression of production Redis behavior" -- the
+        # test simply has no Redis instance to flush, and no data is
+        # lost because the test runs in isolation via engine.begin().
+        pass
+    yield
+    try:
+        redis = get_redis()
+        await redis.flushdb()
+    except Exception:
+        pass

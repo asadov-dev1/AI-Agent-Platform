@@ -1,0 +1,27 @@
+"""Imports every ORM model so SQLAlchemy's mapper registry is fully
+populated before any query runs -- regardless of which entrypoint
+(FastAPI app, Celery worker, Alembic, a script) starts first.
+
+Without this, a process that only touches one domain module (e.g. the
+Celery worker touching only Message) can fail to resolve string-based
+relationship() references to a model it never imported (e.g. "User").
+
+Import this module, not the individual domain modules, from any
+process-startup path (init_engine, celery_app, alembic env).
+"""
+from app.domain.users.models import User  # noqa: F401
+from app.domain.users.refresh_token_model import RefreshToken  # noqa: F401
+from app.domain.conversations.models import Conversation, Message  # noqa: F401
+from app.domain.conversations.task_analysis_model import TaskAnalysis  # noqa: F401
+from app.domain.conversations.execution_metric_model import ExecutionMetric  # noqa: F401
+from app.domain.workspaces.models import (  # noqa: F401
+    Workspace,
+    WorkspaceMember,
+    Project,
+    ProjectMember,
+)
+from app.domain.sandbox.models import (  # noqa: F401
+    Sandbox,
+    SandboxEvent,
+)
+from app.domain.usages.models import UsageRecord  # noqa: F401

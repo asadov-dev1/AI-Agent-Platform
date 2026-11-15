@@ -1,0 +1,382 @@
+"""Single source of truth for all configuration.
+
+No module in this codebase is permitted to call os.getenv() directly.
+Everything reads from this Settings object, imported via get_settings().
+"""
+import json
+import math
+from decimal import Decimal
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: str = "development"
+
+    # Security / auth
+    app_secret_key: str
+    # HMAC family only. app_secret_key is a shared secret, so asymmetric
+    # algorithms (RS*/ES*) could never work with it anyway -- and "none" or a
+    # typo must fail at startup, not at the first login. It also keeps the
+    # unfixed ecdsa advisory (CVE-2024-23342, pulled in transitively by
+    # python-jose) unreachable: that code is only used for ES* algorithms.
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
+    jwt_expire_minutes: int = 1440
+
+    # Refresh tokens (Master Spec Sec. 12: refresh token rotation,
+    # token revocation). Long-lived, opaque (not JWTs -- no reason to
+    # embed claims in something whose only job is "prove you logged in
+    # recently, get a new access token"), single-use with rotation:
+    # each refresh issues a new access token AND a new refresh token,
+    # invalidating the one just used. Reuse of an already-rotated
+    # refresh token is treated as a stolen-token signal and revokes
+    # the entire token family.
+    refresh_token_expire_days: int = 30
+
+    # Token-aware chat context management (Master Spec Sec. 50: "Do
+    # not load unlimited history into model context"). A char-based
+    # estimate (chars_per_token_estimate) is used rather than a real
+    # tokenizer: this platform is provider-agnostic (Sec. 16) and
+    # different models/providers use different tokenizers, so no
+    # single exact token count is even well-defined across providers.
+    # The ~4-chars-per-token ratio is the standard, widely-cited
+    # approximation for English text and is deliberately conservative
+    # (undercounts available budget rather than overcounts, so a
+    # request is never sent that actually exceeds a real limit due to
+    # estimation error in the permissive direction).
+    max_context_tokens: int = 8000
+    chars_per_token_estimate: int = 4
+
+    # Database
+    database_url: str
+
+    # Redis (rate limiting + Celery broker)
+    redis_url: str
+    celery_broker_url: str
+
+    # LLM provider
+    openrouter_api_key: str
+    openrouter_model: str = "deepseek/deepseek-chat"
+    openrouter_base_url: str = "https://openrouter.ai/api/v1/chat/completions"
+    # PER-OPERATION network timeout (connect / each read / each write).
+    # It does NOT bound a whole request: a provider that keeps trickling
+    # bytes (OpenRouter sends keep-alive whitespace while a model is
+    # queued) resets it on every chunk.
+    llm_request_timeout_seconds: float = Field(default=30.0, gt=0)
+    # TOTAL wall-clock deadline for one provider request, enforced in
+    # OpenRouterClient._post. Expiry closes the connection and raises
+    # ProviderTimeoutError.
+    llm_request_total_timeout_seconds: float = Field(default=90.0, gt=0)
+
+    # Task Analyzer (runs synchronously inside POST .../messages, so it is
+    # bounded more tightly than a worker-side generation).
+    # Model: empty = use model_for_low_complexity. Must be a model that
+    # answers directly: a reasoning model can spend the whole
+    # task_analysis_max_tokens budget on reasoning and return no content,
+    # which fails every chat request (analysis is fail-closed).
+    task_analysis_model: str = ""
+    # Hard cap on the analyzer's output. The verdict is a small JSON
+    # object (~60-150 tokens); the cap stops a verbose model from turning
+    # it into a long, slow generation. A truncated verdict is rejected.
+    task_analysis_max_tokens: int = Field(default=400, gt=0)
+    task_analysis_timeout_seconds: float = Field(default=30.0, gt=0)
+
+    # Adaptive Model Router (Master Spec Sec. 17-19): per-complexity
+    # model overrides. Default all three to the same base model --
+    # this platform currently has one real provider/model configured,
+    # so there is nothing to differentiate between yet. The mechanism
+    # is real and functional (deterministic complexity -> model
+    # mapping, genuinely used by the worker); differentiated model
+    # tiers become meaningful the moment an operator sets these to
+    # different values, with no code change required.
+    model_for_low_complexity: str = "deepseek/deepseek-chat"
+    model_for_medium_complexity: str = "deepseek/deepseek-chat"
+    model_for_high_complexity: str = "deepseek/deepseek-chat"
+
+    # Additional models an operator permits for MANUAL override beyond
+    # the three tier models above (comma-separated). A manual
+    # preferred_model must be in the allow-list -- this is a real
+    # policy boundary, not decorative: it stops a client from pointing
+    # the platform at an arbitrary/unbudgeted model string.
+    allowed_models_extra: str = ""
+
+    # Model pricing for usage tracking: a JSON object mapping the exact
+    # provider model id to {"input_per_token": <USD>, "output_per_token":
+    # <USD>} (USD per single token, both keys required, >= 0).
+    # A model that is NOT listed is "unpriced": its usage is recorded with
+    # cost 0 and marked pricing_status=unconfigured -- prices are never
+    # guessed. A free model must be listed explicitly with 0/0 to be
+    # distinguishable from an unpriced one. Malformed JSON or a malformed
+    # entry stops the process at startup instead of silently zeroing cost.
+    model_pricing: str = "{}"
+
+    # CORS -- comma-separated list of allowed origins. Empty means no
+    # cross-origin access permitted (safe default). Never "*" in
+    # production -- validated in main.py at startup.
+    cors_allowed_origins: str = ""
+
+    # Trusted hosts for Host header validation (production only).
+    # Comma-separated list of allowed hostnames/IPs. Empty means no
+    # validation (development only). In production, must be explicitly set.
+    trusted_hosts: str = ""
+
+    # Proxy headers -- trusted reverse proxy IP ranges (CIDR).
+    # When set, X-Forwarded-* headers from these IPs are trusted for
+    # client IP, scheme, and host. Never trust arbitrary client headers.
+    proxy_trusted_ips: str = ""
+
+    # Maximum accepted request body size, enforced before any route or
+    # validation logic runs -- a cheap defense against oversized-body
+    # resource-exhaustion attempts.
+    max_request_body_bytes: int = 1_000_000
+
+    # Rate limiting
+    rate_limit_login_per_minute: int = 5
+    rate_limit_chat_per_minute: int = 20
+    # Creating a conversation is an authenticated write costing a row each
+    # time, and registration is open: without a cap any account can grow the
+    # table without bound. Far above any interactive use.
+    rate_limit_conversation_create_per_minute: int = 30
+    # Workspace/project creation limits -- authenticated writes with
+    # real cost (DB row + cascade). Kept low to prevent enumeration and
+    # unbounded growth.
+    rate_limit_workspace_create_per_minute: int = 10
+    rate_limit_project_create_per_minute: int = 20
+    # Sandbox execution limits -- authenticated writes with real cost
+    # (container spawn + resource allocation). Kept low to prevent abuse.
+    rate_limit_sandbox_create_per_minute: int = 10
+
+    # Sandbox execution. The workspace root must be an absolute path that
+    # is visible at the SAME path to both the sandbox worker and the Docker
+    # daemon; Compose bind-mounts the host directory identically so a
+    # bind-mount source never resolves to a different directory on the
+    # daemon host. The seccomp profile is read by the Docker CLI, while the
+    # AppArmor profile is loaded on the host (C4 remains blocked).
+    sandbox_workspace_root: str = "/tmp/ai-agent-sandbox-workspaces"
+    sandbox_seccomp_profile: str = "/etc/docker/seccomp-profile.json"
+    sandbox_apparmor_profile: str = "docker-sandbox"
+
+    # Orphan sandbox reaper (app/workers/sandbox_reaper.py). A sandbox row,
+    # container or workspace still present timeout_seconds + grace after it
+    # started is treated as abandoned by a dead worker. The grace must
+    # cover the worker's own kill + cleanup (bounded by
+    # SANDBOX_CLEANUP_TIMEOUT_SECONDS + probe) with room for a slow
+    # database round-trip, so a live execution is never reaped.
+    sandbox_reaper_grace_seconds: float = Field(default=120.0, ge=60)
+    sandbox_reaper_interval_seconds: float = Field(default=60.0, gt=0)
+    sandbox_reaper_batch_size: int = Field(default=20, gt=0, le=100)
+
+    # Maximum simultaneously open SSE streams per user (see
+    # app/cache/stream_limiter.py).
+    max_concurrent_streams_per_user: int = 5
+
+    # Celery task behavior
+    celery_task_soft_time_limit: int = 45
+    celery_task_time_limit: int = 60
+    celery_task_max_retries: int = 3
+    # Wall-clock bound for ONE attempt of a chat execution (all agent,
+    # tool, review and orchestration steps together). This is the bound
+    # that actually applies: the worker uses Celery's threads pool, where
+    # celery_task_soft_time_limit / celery_task_time_limit above are NOT
+    # enforced (Celery can only interrupt prefork child processes). It is
+    # enforced with asyncio cancellation inside the task's own event loop
+    # (see app/workers/tasks.py). An orchestrated run makes up to ~6+
+    # sequential provider calls, so this must be several times
+    # llm_request_total_timeout_seconds.
+    chat_execution_timeout_seconds: float = Field(default=300.0, gt=0)
+
+    # Stale-execution recovery (app/workers/execution_recovery.py). A
+    # worker refreshes its execution's lease every heartbeat interval; the
+    # reaper treats a 'running' execution with no heartbeat for
+    # execution_stale_after_seconds as abandoned by a dead worker. The
+    # stale threshold must be several heartbeats (enforced at startup:
+    # >= 3x) so a slow database round-trip or a brief stall can never make
+    # a live execution look stale.
+    execution_heartbeat_interval_seconds: float = Field(default=15.0, gt=0)
+    execution_stale_after_seconds: float = Field(default=120.0, gt=0)
+    # A 'pending' execution whose task was already published but that no
+    # worker claimed for this long is treated as a lost task and
+    # re-published. Must comfortably exceed the worker's retry backoff
+    # (60s max) and normal queueing delay.
+    execution_pending_stale_after_seconds: float = Field(default=600.0, gt=0)
+    # Executions older than this are failed instead of retried. The retry
+    # budget itself is celery_task_max_retries (one policy for provider
+    # retries and crash recoveries).
+    execution_recovery_max_age_seconds: float = Field(default=3600.0, gt=0)
+    execution_recovery_interval_seconds: float = Field(default=30.0, gt=0)
+    execution_recovery_batch_size: int = Field(default=50, gt=0)
+
+    # Transactional outbox poller. A dedicated Celery Beat process runs
+    # process_outbox on this interval; the batch bounds how many rows one
+    # tick can lock/publish so a backlog never blocks a single cycle.
+    outbox_poll_interval_seconds: float = 2.0
+    outbox_batch_size: int = 50
+
+    # Celery worker execution model. See app/workers/celery_app.py for
+    # the full reasoning; summary: threads pool because the workload
+    # (LLM HTTP call + DB call) is I/O-bound, and each thread gets its
+    # own isolated asyncio.run() loop via async_bridge.run_async().
+    celery_worker_pool: str = "threads"
+    celery_worker_concurrency: int = 8
+    # Restarts a worker process after N tasks, bounding the effect of
+    # any slow memory growth in long-running async/HTTP client state.
+    celery_worker_max_tasks_per_child: int = 200
+
+    # Self-Review / Self-Correction (Master Spec Sec. 32-33). An
+    # off-switch is provided since review doubles LLM calls per
+    # message on the happy path (draft + review, more if correcting)
+    # -- a real cost/latency trade-off an operator may want control
+    # over, not decorative configurability.
+    enable_self_review: bool = True
+    self_review_max_corrections: int = 1
+
+    @property
+    def is_production(self) -> bool:
+        # Every production safeguard (secret check, CORS wildcard ban, docs
+        # disabled) keys off this one property, so a harmless-looking
+        # "Production" / "PRODUCTION" / trailing space in .env must not
+        # silently switch all of them off.
+        return self.environment.strip().lower() == "production"
+
+    @property
+    def resolved_task_analysis_model(self) -> str:
+        return self.task_analysis_model.strip() or self.model_for_low_complexity
+
+    def model_pricing_map(self) -> dict[str, dict[str, Decimal]]:
+        """model_id -> {"input_per_token": Decimal, "output_per_token":
+        Decimal} in USD per token. Raises ValueError if MODEL_PRICING is
+        malformed (get_settings() has already rejected that at startup)."""
+        return parse_model_pricing(self.model_pricing)
+
+    def model_pricing_for(self, model_id: str) -> dict[str, Decimal] | None:
+        """Pricing for one model, or None when it is not configured.
+        None means "unknown price", which is not the same as free."""
+        return self.model_pricing_map().get(model_id)
+
+
+_PRICING_KEYS = ("input_per_token", "output_per_token")
+
+
+def parse_model_pricing(raw: str) -> dict[str, dict[str, Decimal]]:
+    """Strictly parses the MODEL_PRICING JSON.
+
+    Numbers are read as Decimal straight from the JSON text, so a price
+    such as 0.0000002574 is never rounded through a binary float. Error
+    messages name the offending model id/key but never echo values.
+    """
+    if not raw or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw, parse_float=Decimal, parse_int=Decimal)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("MODEL_PRICING is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("MODEL_PRICING must be a JSON object keyed by model id")
+
+    pricing: dict[str, dict[str, Decimal]] = {}
+    for model_id, entry in data.items():
+        if not model_id.strip():
+            raise ValueError("MODEL_PRICING contains an empty model id")
+        if not isinstance(entry, dict):
+            raise ValueError(f"MODEL_PRICING[{model_id!r}] must be a JSON object")
+        prices: dict[str, Decimal] = {}
+        for key in _PRICING_KEYS:
+            value = entry.get(key)
+            if isinstance(value, bool) or not isinstance(value, Decimal):
+                raise ValueError(
+                    f"MODEL_PRICING[{model_id!r}].{key} is required and must be a number"
+                )
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(
+                    f"MODEL_PRICING[{model_id!r}].{key} must be a finite number >= 0"
+                )
+            prices[key] = value
+        pricing[model_id] = prices
+    return pricing
+
+
+def ensure_valid_runtime_config(settings: Settings) -> None:
+    """Startup checks that apply in every environment. Like
+    ensure_safe_for_production below, a plain function rather than a
+    pydantic validator so a failure never prints the Settings object."""
+    try:
+        parse_model_pricing(settings.model_pricing)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
+
+    if settings.execution_stale_after_seconds < 3 * settings.execution_heartbeat_interval_seconds:
+        raise RuntimeError(
+            "EXECUTION_STALE_AFTER_SECONDS must be at least 3x "
+            "EXECUTION_HEARTBEAT_INTERVAL_SECONDS, otherwise a live execution "
+            "can be mistaken for an abandoned one."
+        )
+
+
+_MIN_PRODUCTION_SECRET_LENGTH = 32
+_PLACEHOLDER_SECRET_PREFIX = "changeme"  # the value shipped in .env.example
+
+
+def ensure_safe_for_production(settings: Settings) -> None:
+    """Refuses to start a production process with a guessable JWT secret.
+
+    app_secret_key signs every access token. The .env.example placeholder is
+    public, and a short secret is brute-forceable offline from any single
+    captured token; either one lets an attacker forge a token for any user.
+
+    Implemented as a plain check rather than a pydantic validator on purpose:
+    pydantic's validation-error output echoes the offending input, and for a
+    model-level validator that input is the whole Settings object -- which
+    would print DATABASE_URL and API keys into logs. This message carries no
+    values. Called from get_settings(), so the API, the Celery worker and
+    Alembic all enforce it.
+    """
+    if not settings.is_production:
+        return
+    secret = settings.app_secret_key
+    if len(secret) < _MIN_PRODUCTION_SECRET_LENGTH or secret.lower().startswith(
+        _PLACEHOLDER_SECRET_PREFIX
+    ):
+        raise RuntimeError(
+            "APP_SECRET_KEY is not acceptable for ENVIRONMENT=production: it must be a "
+            f"random secret of at least {_MIN_PRODUCTION_SECRET_LENGTH} characters and "
+            "must not be the .env.example placeholder. Generate one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+        )
+
+    # Production requires explicit trusted hosts configuration
+    if not settings.trusted_hosts.strip():
+        raise RuntimeError(
+            "TRUSTED_HOSTS must be set in production. Provide a comma-separated list "
+            "of allowed hostnames/IPs (e.g., 'api.example.com,www.example.com')."
+        )
+
+    # Production requires explicit proxy trusted IPs if behind a reverse proxy
+    if settings.proxy_trusted_ips.strip():
+        # Validate CIDR format
+        import ipaddress
+        for cidr in settings.proxy_trusted_ips.split(","):
+            cidr = cidr.strip()
+            if cidr:
+                try:
+                    ipaddress.ip_network(cidr, strict=False)
+                except ValueError:
+                    raise RuntimeError(
+                        f"Invalid CIDR in PROXY_TRUSTED_IPS: '{cidr}'. "
+                        "Use format like '10.0.0.0/8' or '192.168.1.0/24'."
+                    )
+    else:
+        # Warn but don't fail - some deployments may not use a reverse proxy
+        pass
+
+
+@lru_cache
+def get_settings() -> Settings:
+    settings = Settings()
+    ensure_valid_runtime_config(settings)
+    ensure_safe_for_production(settings)
+    return settings

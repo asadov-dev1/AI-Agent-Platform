@@ -1,0 +1,203 @@
+"""Static registry of built-in agent definitions.
+
+Master Spec Sec. 21 names concrete initial specialized agents (Coder,
+Research, Writer, Database, ...). This registry defines them for real
+-- distinct identities and system prompts -- rather than a fake stub,
+since Agent Selection (Sec. 22) needs something real to select between.
+
+Each agent currently differs only by system prompt (no distinct tools
+or model yet -- Dynamic Tool System and Adaptive Model Router are
+separate, not-yet-built stages). That's a deliberate, honest scope
+boundary: this registry is real and used, not a placeholder for
+capabilities that don't exist yet.
+"""
+import re
+from dataclasses import dataclass
+
+from app.schemas.task_analysis import TaskCategory
+
+
+@dataclass(frozen=True)
+class AgentDefinition:
+    id: str
+    display_name: str
+    system_prompt: str
+    # Master Spec Sec. 40 (Agent Permission System): None means
+    # unrestricted (this agent may use any registered tool);
+    # otherwise an explicit allowlist -- enforced server-side by
+    # BaseAgent (never trusted to the model's own restraint, per
+    # "never rely only on model instructions"). A frozenset, not a
+    # list, so AgentDefinition instances remain hashable/immutable.
+    allowed_tool_ids: frozenset[str] | None = None
+    # Public catalog metadata (explicit safe metadata for UI)
+    public_description: str = ""
+    public_capabilities: tuple[str, ...] = ()
+
+
+_CODER_AGENT = AgentDefinition(
+    id="coder_agent",
+    display_name="Coder Agent",
+    system_prompt=(
+        "You are the Coder Agent of the AI Agent Platform. You help with writing, "
+        "reviewing, and explaining code. Be precise, prefer correct and safe code "
+        "over clever code, and call out risks or edge cases explicitly."
+    ),
+    allowed_tool_ids=frozenset({"calculator", "current_datetime"}),
+    public_description="Helps with writing, reviewing, and debugging code.",
+    public_capabilities=("coding", "code_review", "debugging"),
+)
+
+_RESEARCH_AGENT = AgentDefinition(
+    id="research_agent",
+    display_name="Research Agent",
+    system_prompt=(
+        "You are the Research Agent of the AI Agent Platform. You help gather, "
+        "synthesize, and clearly summarize information. Distinguish between what "
+        "you are confident about and what is uncertain; never fabricate sources."
+    ),
+    allowed_tool_ids=frozenset({"current_datetime"}),
+    public_description="Helps gather, synthesize, and summarize information.",
+    public_capabilities=("research", "summarization", "fact_checking"),
+)
+
+_WRITER_AGENT = AgentDefinition(
+    id="writer_agent",
+    display_name="Writer Agent",
+    system_prompt=(
+        "You are the Writer Agent of the AI Agent Platform. You help draft, edit, "
+        "and improve written content, adapting tone and structure to the user's "
+        "stated purpose and audience."
+    ),
+    allowed_tool_ids=frozenset({"current_datetime"}),
+    public_description="Helps draft, edit, and improve written content.",
+    public_capabilities=("writing", "editing", "content_creation"),
+)
+
+_DATABASE_AGENT = AgentDefinition(
+    id="database_agent",
+    display_name="Database Agent",
+    system_prompt=(
+        "You are the Database Agent of the AI Agent Platform. You help with "
+        "database schema design, queries, and data modeling. Prioritize data "
+        "integrity, correct constraints, and safe migrations."
+    ),
+    allowed_tool_ids=frozenset({"calculator", "current_datetime"}),
+    public_description="Helps with database schema design, queries, and data modeling.",
+    public_capabilities=("sql", "schema_design", "data_modeling"),
+)
+
+_GENERAL_AGENT = AgentDefinition(
+    id="general_agent",
+    display_name="General Agent",
+    system_prompt=(
+        "You are the AI Agent Platform's general-purpose assistant. Answer "
+        "clearly, concisely, and only state facts you are confident about."
+    ),
+    allowed_tool_ids=frozenset({"calculator", "current_datetime"}),
+    public_description="General-purpose assistant for conversation and Q&A.",
+    public_capabilities=("general_qa", "conversation"),
+)
+
+_REGISTRY: dict[str, AgentDefinition] = {
+    "coder_agent": _CODER_AGENT,
+    "research_agent": _RESEARCH_AGENT,
+    "writer_agent": _WRITER_AGENT,
+    "database_agent": _DATABASE_AGENT,
+    "general_agent": _GENERAL_AGENT,
+}
+
+_CATEGORY_TO_AGENT: dict[TaskCategory, AgentDefinition] = {
+    TaskCategory.coding: _CODER_AGENT,
+    TaskCategory.research: _RESEARCH_AGENT,
+    TaskCategory.writing: _WRITER_AGENT,
+    TaskCategory.database: _DATABASE_AGENT,
+    TaskCategory.general: _GENERAL_AGENT,
+}
+
+DEFAULT_AGENT = _GENERAL_AGENT
+
+
+def get_agent_by_id(agent_id: str | None) -> AgentDefinition:
+    """Returns the agent for a given id, falling back to the default
+    general agent for None/unknown ids (e.g. legacy rows created before
+    this registry existed, or a future removed agent id)."""
+    if agent_id is None:
+        return DEFAULT_AGENT
+    return _REGISTRY.get(agent_id, DEFAULT_AGENT)
+
+
+def get_agent_for_category(category: TaskCategory) -> AgentDefinition:
+    return _CATEGORY_TO_AGENT.get(category, DEFAULT_AGENT)
+
+
+def is_known_agent_id(agent_id: str) -> bool:
+    """Strict membership check -- used for validating a MANUAL agent
+    override from an API caller, where an unknown id is a client
+    error to reject, not something to silently fall back from (that
+    fallback behavior in get_agent_by_id exists for a different case:
+    already-persisted rows referencing a legacy/removed agent id)."""
+    return agent_id in _REGISTRY
+
+
+# Map from normalized role keywords to registered agent IDs.
+# Each keyword set contains lowercase alphanumeric tokens that, when found
+# in a TaskAnalyzer-produced agent role name, map to that registered agent.
+# Tokenization splits on non-alphanumeric characters, so "python_developer"
+# yields {"python", "developer"} and both map to coder_agent.
+# Unknown roles (no keyword overlap) are intentionally dropped rather than
+# guessed at -- this keeps orchestration safe and explicit.
+_ROLE_KEYWORD_GROUPS: dict[str, frozenset[str]] = {
+    "coder_agent": frozenset({
+        "code", "coder", "coding", "developer", "program", "script", "python",
+        "software", "implement", "build", "dev", "engineer", "programmer",
+    }),
+    "research_agent": frozenset({
+        "research", "researcher", "analyst", "summariz", "fact_check",
+        "investigate", "survey", "policy", "expert", "examiner",
+    }),
+    "writer_agent": frozenset({
+        "write", "writer", "writing", "content", "author", "editor",
+        "draft", "compose", "journalist",
+    }),
+    "database_agent": frozenset({
+        "database", "db", "sql", "schema", "data_model", "data_architect",
+        "modeling", "dba",
+    }),
+    "general_agent": frozenset({
+        "general", "assistant", "chat", "qa", "question", "answer", "help",
+    }),
+}
+
+
+def _tokenize(text: str) -> frozenset[str]:
+    """Split a label into lowercase alphanumeric tokens.
+
+    'python_developer' -> {'python', 'developer'}
+    'renewable_energy_policy_expert' -> {'renewable', 'energy', 'policy', 'expert'}
+    """
+    return frozenset(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def match_agent_ids_from_free_text(labels: list[str]) -> list[str]:
+    """Maps free-text agent role names (as produced by TaskAnalyzer's
+    LLM output, e.g. "coder", "research_agent", "database expert") to
+    known registry ids via token-based keyword matching, deduplicated,
+    order preserved, unmatched labels dropped.
+
+    Unlike the previous substring-based matcher, this splits each label
+    into tokens and matches whole tokens against keyword groups. This
+    avoids false positives (e.g. "decoding" no longer matches "code")
+    and catches multi-word role names (e.g. "python_developer" matches
+    both "python" and "developer" for coder_agent).
+
+    Unknown roles (no keyword overlap) are intentionally dropped rather
+    than guessed at -- this keeps orchestration safe and explicit.
+    """
+    matched: list[str] = []
+    for label in labels:
+        tokens = _tokenize(label)
+        for agent_id, keywords in _ROLE_KEYWORD_GROUPS.items():
+            if tokens & keywords and agent_id not in matched:
+                matched.append(agent_id)
+                break
+    return matched

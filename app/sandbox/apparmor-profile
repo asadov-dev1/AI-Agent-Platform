@@ -1,0 +1,99 @@
+# AppArmor profile for sandbox containers
+# Load on host with: apparmor_parser -r /etc/apparmor.d/docker-sandbox
+# Profile name: docker-sandbox
+
+#include <tunables/global>
+
+profile docker-sandbox flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # Deny all capabilities. A bare `capability,` rule would ALLOW every
+  # capability; the explicit `deny` is what makes this deny-by-default.
+  deny capability,
+
+  # Network access denied. A bare `network,` rule would ALLOW every
+  # network family/type; defence in depth alongside --network=none.
+  deny network,
+
+  # Let the container runtime deliver signals (docker stop/kill/rm --force).
+  # runc runs under its own `runc` profile on hosts that ship one; without
+  # this rule its SIGKILL is DENIED and removal stalls until Docker's
+  # 10-second fallback. Receive-only and runc-only: the sandbox still cannot
+  # send signals to, or receive them from, any other confined peer.
+  signal (receive) peer=runc,
+
+  # No debugging/injection of other processes in the container.
+  deny ptrace,
+  deny /proc/*/mem rw,
+  deny /proc/*/map_files/** rw,
+
+  # File access restrictions
+  deny /sys/** r,
+  deny /proc/sys/** r,
+  deny /proc/sysrq-trigger rw,
+  deny /proc/kcore r,
+  deny /proc/latency_stats r,
+  deny /proc/sched_debug r,
+  deny /proc/timer_list r,
+  deny /proc/timer_stats r,
+  deny /proc/sys/module/** r,
+
+  # Allow reading standard files
+  /etc/passwd r,
+  /etc/group r,
+  /etc/nsswitch.conf r,
+  /etc/ld.so.cache r,
+  /etc/ld.so.preload r,
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/host.conf r,
+  /etc/nsswitch.conf r,
+  /etc/hosts.allow r,
+  /etc/hosts.deny r,
+  /etc/localtime r,
+  /etc/timezone r,
+  /etc/ssl/certs/ca-certificates.crt r,
+
+  # Allow Python/Node execution
+  /usr/bin/python3 ix,
+  /usr/bin/python3.* ix,
+  /usr/bin/node ix,
+  /usr/local/bin/python3 ix,
+  /usr/local/bin/python3.* ix,
+  /usr/local/bin/node ix,
+
+  # Allow library loading
+  /lib/** mr,
+  /usr/lib/** mr,
+  /usr/local/lib/** mr,
+  /lib64/** mr,
+
+  # Workspace access (read-only, mounted via -v)
+  /workspace/** r,
+
+  # Temporary files
+  /tmp/** rw,
+  /var/tmp/** rw,
+
+  # Deny dangerous operations
+  deny /proc/sys/kernel/** w,
+  deny /proc/sys/vm/** w,
+  deny /proc/sys/net/** w,
+  deny /sys/** w,
+  deny /proc/sysrq-trigger w,
+  deny /proc/latency_stats w,
+  deny /proc/sched_debug w,
+  deny /proc/timer_list w,
+  deny /proc/timer_stats w,
+  deny /sys/module/** w,
+
+  # Deny device access
+  deny /dev/** rw,
+  deny /dev/tty* rw,
+  deny /dev/mem rw,
+  deny /dev/kmem rw,
+  deny /dev/port rw,
+
+  # Deny mount operations
+  deny mount,
+}

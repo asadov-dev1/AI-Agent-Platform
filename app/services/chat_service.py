@@ -1,0 +1,198 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.agent_selector import AgentSelector
+from app.agents.model_router import ModelRouter
+from app.agents.registry import get_agent_by_id, is_known_agent_id
+from app.agents.task_analyzer import TaskAnalyzer, TaskAnalysisError
+from app.core.exceptions import ValidationAppError
+from app.core.logging import get_logger, request_id_var
+from app.domain.conversations.models import Message, MessageRole, MessageStatus
+from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.execution_event_repository import ExecutionEventRepository
+from app.repositories.execution_repository import ExecutionRepository
+from app.repositories.message_repository import MessageRepository
+from app.repositories.outbox_repository import OutboxRepository
+from app.repositories.task_analysis_repository import TaskAnalysisRepository
+from app.services.task_queue import TaskQueue
+
+logger = get_logger(__name__)
+
+
+class ChatService:
+    """The single entry point for sending a chat message.
+
+    Responsibilities, in order: persist the user message; run the
+    Task Analyzer synchronously and persist its result; determine the
+    agent AND model to use -- either an explicit manual override from
+    the caller (Master Spec Sec. 17, Sec. 22: both manual and
+    automatic selection must be supported), or the automatic Agent
+    Selection / Model Router decision; persist a pending assistant
+    placeholder carrying both decisions; create execution record and
+    initial event; enqueue background execution via outbox.
+
+    Task Analyzer failure is BLOCKING (Sec. 20 architecture decision):
+    the analyzer is a required prerequisite of the intelligence
+    pipeline, not an optional enrichment. A message must never be
+    dispatched to background execution based on incomplete analysis --
+    this applies even when a manual agent/model override is given,
+    since the analysis is still persisted execution metadata, not
+    something a manual override should let a caller skip.
+
+    Never talks to Celery directly, and never calls the conversational
+    LLM itself -- that happens inside the worker task via BaseAgent.
+    """
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        conversation_repository: ConversationRepository,
+        message_repository: MessageRepository,
+        task_analysis_repository: TaskAnalysisRepository,
+        task_analyzer: TaskAnalyzer,
+        agent_selector: AgentSelector,
+        model_router: ModelRouter,
+        task_queue: TaskQueue,
+        execution_repository: ExecutionRepository,
+        execution_event_repository: ExecutionEventRepository,
+        outbox_repository: OutboxRepository,
+    ):
+        self._session = session
+        self._conversations = conversation_repository
+        self._messages = message_repository
+        self._task_analyses = task_analysis_repository
+        self._task_analyzer = task_analyzer
+        self._agent_selector = agent_selector
+        self._model_router = model_router
+        self._task_queue = task_queue
+        self._executions = execution_repository
+        self._execution_events = execution_event_repository
+        self._outbox = outbox_repository
+
+    async def send_message(
+        self,
+        conversation_id: int,
+        user_id: int,
+        content: str,
+        preferred_model: str | None = None,
+        preferred_agent_id: str | None = None,
+    ) -> Message:
+        # Ownership check -- raises NotFoundError if not this user's conversation.
+        conversation = await self._conversations.get_owned(conversation_id, user_id)
+        if conversation is None:
+            from app.core.exceptions import NotFoundError
+
+            raise NotFoundError("Conversation not found")
+
+        # Validate the manual agent override eagerly, before any writes --
+        # an unknown agent id is a client error, not something to
+        # silently fall back from (unlike the worker's own lookup,
+        # which DOES fall back, for legacy/removed-id safety on
+        # already-persisted rows -- a fresh manual request has no such
+        # excuse).
+        if preferred_agent_id is not None and not is_known_agent_id(preferred_agent_id):
+            raise ValidationAppError(f"Unknown agent id: {preferred_agent_id}")
+
+        if preferred_model is not None and not self._model_router.is_allowed_model(preferred_model):
+            raise ValidationAppError(f"Model not permitted: {preferred_model}")
+
+        user_message = await self._messages.add(
+            conversation_id=conversation_id,
+            role=MessageRole.user.value,
+            content=content,
+            status=MessageStatus.completed.value,
+        )
+
+        # Task Analyzer runs synchronously here, not inside the Celery
+        # worker: Agent Selection and Model Router need the analysis
+        # result before enqueueing, not after. BLOCKING: on failure,
+        # roll back everything written so far (including the user
+        # message) and propagate a controlled error -- no message is
+        # ever dispatched to background execution on incomplete analysis.
+        try:
+            analysis_result = await self._task_analyzer.analyze(content)
+        except TaskAnalysisError:
+            logger.warning(
+                "task_analysis_failed_blocking",
+                extra={"conversation_id": conversation_id, "user_id": user_id},
+            )
+            await self._session.rollback()
+            raise
+
+        await self._task_analyses.create(user_message.id, analysis_result)
+
+        # Manual override wins when provided; otherwise automatic
+        # Agent Selection / Model Router decides (Sec. 17, Sec. 22).
+        selected_agent = (
+            get_agent_by_id(preferred_agent_id)
+            if preferred_agent_id is not None
+            else self._agent_selector.select(analysis_result)
+        )
+        selected_model = preferred_model or self._model_router.select(analysis_result)
+
+        pending_reply = await self._messages.add(
+            conversation_id=conversation_id,
+            role=MessageRole.assistant.value,
+            content="",
+            status=MessageStatus.pending.value,
+            selected_agent_id=selected_agent.id,
+            selected_model=selected_model,
+        )
+
+        # Create execution record (execution_id == pending_reply.id)
+        await self._executions.create(
+            execution_id=pending_reply.id,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            status="pending",
+            selected_agent_id=selected_agent.id,
+            selected_model=selected_model,
+        )
+
+        # Create initial execution_queued event (sequence=1)
+        await self._execution_events.add(
+            execution_id=pending_reply.id,
+            sequence=1,
+            event_type="execution_queued",
+            payload={
+                "execution_id": pending_reply.id,
+                "conversation_id": conversation_id,
+                "agent_id": selected_agent.id,
+                "model": selected_model,
+            },
+        )
+
+        # Record which agent and model will handle this execution, and
+        # whether each was the caller's explicit choice or the automatic
+        # Agent Selection / Model Router decision (sequence=2).
+        await self._execution_events.add(
+            execution_id=pending_reply.id,
+            sequence=2,
+            event_type="agent_selected",
+            payload={
+                "execution_id": pending_reply.id,
+                "role": "primary",
+                "agent_id": selected_agent.id,
+                "agent_name": selected_agent.display_name,
+                "agent_selection": "manual" if preferred_agent_id is not None else "automatic",
+                "model": selected_model,
+                "model_selection": "manual" if preferred_model else "automatic",
+            },
+        )
+
+        # Create outbox record for Celery task dispatch
+        await self._outbox.add(
+            message_id=pending_reply.id,
+            task_type="chat",
+            payload={
+                "message_id": pending_reply.id,
+                "request_id": request_id_var.get(),
+            },
+        )
+
+        # Commit everything: user message, analysis, pending message, execution, event, outbox
+        await self._session.commit()
+
+        # The committed outbox row is the only dispatch hand-off. The
+        # Celery Beat outbox poller publishes it to the worker; this
+        # request never depends on the broker being reachable.
+        return pending_reply

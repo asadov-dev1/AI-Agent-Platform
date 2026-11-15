@@ -1,0 +1,13 @@
+[Unit]
+Description=Load AppArmor profile for AI-Agent-Platform sandbox containers
+Documentation=https://github.com/your-org/ai-agent-platform
+After=apparmor.service
+Requires=apparmor.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/apparmor_parser -r /etc/apparmor.d/docker-sandbox
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

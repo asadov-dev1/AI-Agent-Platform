@@ -1,0 +1,76 @@
+# syntax=docker/dockerfile:1
+
+# ---------- Stage 1: builder ----------
+# Installs build toolchain + Python deps into an isolated prefix so the
+# runtime image never carries a compiler or build headers.
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+
+# ---------- Stage 1b: test dependencies ----------
+# Test tooling is kept out of the production runtime image.
+FROM builder AS test-deps
+
+COPY requirements-dev.txt .
+RUN pip install --no-cache-dir --prefix=/install-dev -r requirements-dev.txt
+
+
+# ---------- Stage 2: runtime ----------
+# Slim image, no compiler, no build headers -- only what's needed to run.
+FROM python:3.12-slim AS runtime
+
+# libpq5 (not libpq-dev) is the runtime-only Postgres client library
+# asyncpg/psycopg-style connections need; curl is intentionally NOT
+# installed here -- health checks use Python's stdlib instead (see
+# docker-compose.yml), keeping the runtime image minimal.
+# docker-cli is installed for sandbox worker to spawn containers.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpq5 docker.io docker-cli \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser
+
+# Copy seccomp profile for sandbox containers
+COPY --chown=appuser:appuser app/sandbox/seccomp-profile.json /etc/docker/seccomp-profile.json
+
+COPY --from=builder /install /usr/local
+
+WORKDIR /app
+
+COPY --chown=appuser:appuser app ./app
+COPY --chown=appuser:appuser alembic.ini ./alembic.ini
+COPY --chown=appuser:appuser pytest.ini ./pytest.ini
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app
+
+USER appuser
+
+# No default CMD -- docker-compose.yml sets the exact command per
+# service (uvicorn for the API, celery for the worker, alembic for the
+# one-off migrate job), since all three run from this same image.
+
+# ---------- Stage 3: test ----------
+# Development/test image only. Production services never use this stage.
+FROM runtime AS test
+
+# apparmor-parser for profile syntax validation tests (must run as root)
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends apparmor-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=test-deps /install-dev /usr/local
+COPY --chown=appuser:appuser tests ./tests
+
+USER appuser
+
+CMD ["python", "-m", "pytest", "tests/", "-v"]

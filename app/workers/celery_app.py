@@ -1,0 +1,76 @@
+"""Celery application definition.
+
+This is the ONLY place Celery is configured. Task behavior (retries,
+timeouts, acks, no result backend) is centralized here so individual
+tasks don't each invent their own reliability settings.
+"""
+from celery import Celery
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+celery_app = Celery("ai_agent_platform", broker=settings.celery_broker_url)
+
+celery_app.conf.update(
+    task_ignore_result=True,  # Postgres is the source of truth, not Redis.
+    task_acks_late=True,  # A crashed worker's task is redelivered, not lost.
+    worker_prefetch_multiplier=1,  # Don't hoard I/O-bound tasks on one worker.
+    task_reject_on_worker_lost=True,
+    task_soft_time_limit=settings.celery_task_soft_time_limit,
+    task_time_limit=settings.celery_task_time_limit,
+    broker_connection_retry_on_startup=True,
+    task_default_queue="chat",
+    task_routes={
+        "app.workers.tasks.process_sandbox": {"queue": "sandbox"},
+        "app.workers.tasks.reap_orphan_sandboxes": {"queue": "sandbox"},
+    },
+    # The outbox is the durable hand-off between an API commit and
+    # background execution. This periodic task is the ONLY component
+    # that publishes outbox rows, which is why a dedicated Beat process
+    # must run in every deployment (see docker-compose.yml ``beat``).
+    beat_schedule={
+        "dispatch-outbox": {
+            "task": "app.workers.tasks.process_outbox",
+            "schedule": settings.outbox_poll_interval_seconds,
+            "kwargs": {"limit": settings.outbox_batch_size},
+            "options": {"queue": "chat"},
+        },
+        # Stale-execution reaper (app/workers/execution_recovery.py): the
+        # only thing that can finish an execution whose worker died hard.
+        # A tick that waited longer than two intervals in the queue is
+        # dropped -- the next one does the same work, so ticks never pile
+        # up behind a saturated or stopped worker.
+        "recover-stale-executions": {
+            "task": "app.workers.tasks.recover_stale_executions",
+            "schedule": settings.execution_recovery_interval_seconds,
+            "options": {
+                "queue": "chat",
+                "expires": settings.execution_recovery_interval_seconds * 2,
+            },
+        },
+        # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
+        # ``sandbox`` queue because only the sandbox worker can reach Docker
+        # and the workspace root. Stale ticks are dropped, as above.
+        "reap-orphan-sandboxes": {
+            "task": "app.workers.tasks.reap_orphan_sandboxes",
+            "schedule": settings.sandbox_reaper_interval_seconds,
+            "options": {
+                "queue": "sandbox",
+                "expires": settings.sandbox_reaper_interval_seconds * 2,
+            },
+        },
+    },
+    # Concurrency model -- see module docstring in async_bridge.py for
+    # the full justification. These are the single source of truth;
+    # the `celery -A ... worker` CLI flags should normally be left at
+    # defaults so this config applies, but CAN be overridden per
+    # deployment via --pool/--concurrency if a specific environment
+    # needs to (e.g. a smaller container profile).
+    worker_pool=settings.celery_worker_pool,
+    worker_concurrency=settings.celery_worker_concurrency,
+    worker_max_tasks_per_child=settings.celery_worker_max_tasks_per_child,
+)
+
+# Ensures tasks module is registered when the worker starts.
+celery_app.autodiscover_tasks(["app.workers"], related_name="tasks")

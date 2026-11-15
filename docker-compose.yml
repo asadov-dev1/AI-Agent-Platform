@@ -1,0 +1,368 @@
+x-app-image: &app-image
+  build:
+    context: .
+    dockerfile: Dockerfile
+
+x-app-env: &app-env
+  environment:
+    # Never let an omitted ENVIRONMENT silently fall back to development:
+    # that would re-enable /docs, allow wildcard CORS and skip the
+    # production secret check. `.env.example` sets development explicitly.
+    ENVIRONMENT: ${ENVIRONMENT:?ENVIRONMENT is required}
+    # Host port the API is published on. Defaults to 8001 because 8000 is
+    # frequently occupied by neighbouring projects; never change this to take
+    # over another project's port. The internal container port stays 8000.
+    API_HOST_PORT: ${API_HOST_PORT:-8001}
+    TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+    PROXY_TRUSTED_IPS: ${PROXY_TRUSTED_IPS:-}
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    APP_SECRET_KEY: ${APP_SECRET_KEY}
+    JWT_ALGORITHM: ${JWT_ALGORITHM}
+    JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES}
+    REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS}
+    MAX_CONTEXT_TOKENS: ${MAX_CONTEXT_TOKENS}
+    CHARS_PER_TOKEN_ESTIMATE: ${CHARS_PER_TOKEN_ESTIMATE}
+    OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+    OPENROUTER_MODEL: ${OPENROUTER_MODEL}
+    OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL}
+    LLM_REQUEST_TIMEOUT_SECONDS: ${LLM_REQUEST_TIMEOUT_SECONDS}
+    # Total wall-clock deadline per provider request, and the per-attempt
+    # bound for a whole chat execution (see app/core/config.py). The
+    # defaults here mirror the Settings defaults.
+    LLM_REQUEST_TOTAL_TIMEOUT_SECONDS: ${LLM_REQUEST_TOTAL_TIMEOUT_SECONDS:-90}
+    CHAT_EXECUTION_TIMEOUT_SECONDS: ${CHAT_EXECUTION_TIMEOUT_SECONDS:-300}
+    # Empty TASK_ANALYSIS_MODEL = use MODEL_FOR_LOW_COMPLEXITY.
+    TASK_ANALYSIS_MODEL: ${TASK_ANALYSIS_MODEL:-}
+    TASK_ANALYSIS_MAX_TOKENS: ${TASK_ANALYSIS_MAX_TOKENS:-400}
+    TASK_ANALYSIS_TIMEOUT_SECONDS: ${TASK_ANALYSIS_TIMEOUT_SECONDS:-30}
+    MODEL_PRICING: ${MODEL_PRICING:-{}}
+    MODEL_FOR_LOW_COMPLEXITY: ${MODEL_FOR_LOW_COMPLEXITY}
+    MODEL_FOR_MEDIUM_COMPLEXITY: ${MODEL_FOR_MEDIUM_COMPLEXITY}
+    MODEL_FOR_HIGH_COMPLEXITY: ${MODEL_FOR_HIGH_COMPLEXITY}
+    ALLOWED_MODELS_EXTRA: ${ALLOWED_MODELS_EXTRA}
+    CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+    MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES}
+    RATE_LIMIT_LOGIN_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_MINUTE:-5}
+    RATE_LIMIT_CHAT_PER_MINUTE: ${RATE_LIMIT_CHAT_PER_MINUTE:-20}
+    RATE_LIMIT_CONVERSATION_CREATE_PER_MINUTE: ${RATE_LIMIT_CONVERSATION_CREATE_PER_MINUTE:-30}
+    RATE_LIMIT_WORKSPACE_CREATE_PER_MINUTE: ${RATE_LIMIT_WORKSPACE_CREATE_PER_MINUTE:-10}
+    RATE_LIMIT_PROJECT_CREATE_PER_MINUTE: ${RATE_LIMIT_PROJECT_CREATE_PER_MINUTE:-20}
+    RATE_LIMIT_SANDBOX_CREATE_PER_MINUTE: ${RATE_LIMIT_SANDBOX_CREATE_PER_MINUTE:-10}
+    MAX_CONCURRENT_STREAMS_PER_USER: ${MAX_CONCURRENT_STREAMS_PER_USER}
+    CELERY_TASK_SOFT_TIME_LIMIT: ${CELERY_TASK_SOFT_TIME_LIMIT}
+    CELERY_TASK_TIME_LIMIT: ${CELERY_TASK_TIME_LIMIT}
+    CELERY_TASK_MAX_RETRIES: ${CELERY_TASK_MAX_RETRIES}
+    CELERY_WORKER_POOL: ${CELERY_WORKER_POOL}
+    CELERY_WORKER_CONCURRENCY: ${CELERY_WORKER_CONCURRENCY}
+    CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD}
+    ENABLE_SELF_REVIEW: ${ENABLE_SELF_REVIEW}
+    SELF_REVIEW_MAX_CORRECTIONS: ${SELF_REVIEW_MAX_CORRECTIONS}
+    OUTBOX_POLL_INTERVAL_SECONDS: ${OUTBOX_POLL_INTERVAL_SECONDS:-2.0}
+    OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-50}
+    # Stale-execution recovery (app/workers/execution_recovery.py). The
+    # defaults mirror the Settings defaults; the stale threshold must be
+    # >= 3x the heartbeat interval (enforced at startup).
+    EXECUTION_HEARTBEAT_INTERVAL_SECONDS: ${EXECUTION_HEARTBEAT_INTERVAL_SECONDS:-15}
+    EXECUTION_STALE_AFTER_SECONDS: ${EXECUTION_STALE_AFTER_SECONDS:-120}
+    EXECUTION_PENDING_STALE_AFTER_SECONDS: ${EXECUTION_PENDING_STALE_AFTER_SECONDS:-600}
+    EXECUTION_RECOVERY_MAX_AGE_SECONDS: ${EXECUTION_RECOVERY_MAX_AGE_SECONDS:-3600}
+    EXECUTION_RECOVERY_INTERVAL_SECONDS: ${EXECUTION_RECOVERY_INTERVAL_SECONDS:-30}
+    EXECUTION_RECOVERY_BATCH_SIZE: ${EXECUTION_RECOVERY_BATCH_SIZE:-50}
+
+x-app-security: &app-security
+  # Application containers have no reason to gain privileges or write to
+  # their root filesystem. All writable state lives in PostgreSQL/Redis,
+  # /tmp, or (for the sandbox worker) the workspace bind mount.
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+
+services:
+  docker-socket-proxy:
+    # Pinned release: an unpinned :latest is an unreviewed root-equivalent
+    # dependency on every deploy.
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    restart: unless-stopped
+    environment:
+      # `docker run` needs POST /containers/create and /containers/{id}/start.
+      # The proxy has no narrower "create" switch, so CONTAINERS and POST
+      # remain enabled; every unrelated API section is explicitly denied.
+      # EXEC=0 still blocks /exec/{id}/start, so the worker cannot exec into
+      # arbitrary containers, and the proxy is reachable only over the
+      # internal sandbox_control network (not the default app network).
+      CONTAINERS: 1
+      IMAGES: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      EXEC: 0
+      ALLOW_RESTARTS: 0
+      ALLOW_PAUSE: 0
+      ALLOW_UNPAUSE: 0
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      GRPC: 0
+      INFO: 1
+      NETWORKS: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox_control
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+      - /var/lib/haproxy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:2375/_ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    <<: [*app-image, *app-env, *app-security]
+    command: python -m alembic upgrade head
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: [*app-image, *app-env, *app-security]
+    command: >
+      python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "${API_HOST_PORT:-8001}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    <<: [*app-image, *app-env, *app-security]
+    command: >
+      python -m celery -A app.workers.celery_app.celery_app worker
+      --loglevel=info -Q chat
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -m celery -A app.workers.celery_app.celery_app inspect ping -d celery@$$HOSTNAME | grep -q OK"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  beat:
+    <<: [*app-image, *app-env, *app-security]
+    command: >
+      python -m celery -A app.workers.celery_app.celery_app beat
+      --loglevel=info
+      --schedule=/tmp/celerybeat-schedule
+      --pidfile=/tmp/celerybeat.pid
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  sandbox-worker:
+    <<: [*app-image, *app-env, *app-security]
+    command: >
+      python -m celery -A app.workers.celery_app.celery_app worker
+      --loglevel=info -Q sandbox
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      docker-socket-proxy:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      ENVIRONMENT: ${ENVIRONMENT:?ENVIRONMENT is required}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      PROXY_TRUSTED_IPS: ${PROXY_TRUSTED_IPS:-}
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
+      APP_SECRET_KEY: ${APP_SECRET_KEY}
+      JWT_ALGORITHM: ${JWT_ALGORITHM}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS}
+      MAX_CONTEXT_TOKENS: ${MAX_CONTEXT_TOKENS}
+      CHARS_PER_TOKEN_ESTIMATE: ${CHARS_PER_TOKEN_ESTIMATE}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL}
+      LLM_REQUEST_TIMEOUT_SECONDS: ${LLM_REQUEST_TIMEOUT_SECONDS}
+      MODEL_FOR_LOW_COMPLEXITY: ${MODEL_FOR_LOW_COMPLEXITY}
+      MODEL_FOR_MEDIUM_COMPLEXITY: ${MODEL_FOR_MEDIUM_COMPLEXITY}
+      MODEL_FOR_HIGH_COMPLEXITY: ${MODEL_FOR_HIGH_COMPLEXITY}
+      ALLOWED_MODELS_EXTRA: ${ALLOWED_MODELS_EXTRA}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES}
+      RATE_LIMIT_LOGIN_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_MINUTE:-5}
+      RATE_LIMIT_CHAT_PER_MINUTE: ${RATE_LIMIT_CHAT_PER_MINUTE:-20}
+      RATE_LIMIT_CONVERSATION_CREATE_PER_MINUTE: ${RATE_LIMIT_CONVERSATION_CREATE_PER_MINUTE:-30}
+      RATE_LIMIT_WORKSPACE_CREATE_PER_MINUTE: ${RATE_LIMIT_WORKSPACE_CREATE_PER_MINUTE:-10}
+      RATE_LIMIT_PROJECT_CREATE_PER_MINUTE: ${RATE_LIMIT_PROJECT_CREATE_PER_MINUTE:-20}
+      RATE_LIMIT_SANDBOX_CREATE_PER_MINUTE: ${RATE_LIMIT_SANDBOX_CREATE_PER_MINUTE:-10}
+      MAX_CONCURRENT_STREAMS_PER_USER: ${MAX_CONCURRENT_STREAMS_PER_USER}
+      CELERY_TASK_SOFT_TIME_LIMIT: ${CELERY_TASK_SOFT_TIME_LIMIT}
+      CELERY_TASK_TIME_LIMIT: ${CELERY_TASK_TIME_LIMIT}
+      CELERY_TASK_MAX_RETRIES: ${CELERY_TASK_MAX_RETRIES}
+      CELERY_WORKER_POOL: ${CELERY_WORKER_POOL}
+      CELERY_WORKER_CONCURRENCY: ${CELERY_WORKER_CONCURRENCY}
+      CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD}
+      ENABLE_SELF_REVIEW: ${ENABLE_SELF_REVIEW}
+      SELF_REVIEW_MAX_CORRECTIONS: ${SELF_REVIEW_MAX_CORRECTIONS}
+      # The Docker daemon resolves bind-mount sources on the HOST, so the
+      # workspace root is mounted at the identical absolute path in this
+      # container. The host directory must be writable by uid 1000.
+      SANDBOX_WORKSPACE_ROOT: ${SANDBOX_WORKSPACE_ROOT:-/var/lib/ai-agent-sandbox/workspaces}
+      SANDBOX_SECCOMP_PROFILE: ${SANDBOX_SECCOMP_PROFILE:-/etc/docker/seccomp-profile.json}
+      SANDBOX_APPARMOR_PROFILE: ${SANDBOX_APPARMOR_PROFILE:-docker-sandbox}
+    volumes:
+      - ${SANDBOX_WORKSPACE_ROOT:-/var/lib/ai-agent-sandbox/workspaces}:${SANDBOX_WORKSPACE_ROOT:-/var/lib/ai-agent-sandbox/workspaces}
+    networks:
+      - default
+      - sandbox_control
+    user: "appuser"
+    healthcheck:
+      test: ["CMD-SHELL", "python -m celery -A app.workers.celery_app.celery_app inspect ping -d celery@$$HOSTNAME | grep -q OK"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      APP_SECRET_KEY: ${APP_SECRET_KEY}
+      JWT_ALGORITHM: ${JWT_ALGORITHM}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS}
+      MAX_CONTEXT_TOKENS: ${MAX_CONTEXT_TOKENS}
+      CHARS_PER_TOKEN_ESTIMATE: ${CHARS_PER_TOKEN_ESTIMATE}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL}
+      LLM_REQUEST_TIMEOUT_SECONDS: ${LLM_REQUEST_TIMEOUT_SECONDS}
+      MODEL_FOR_LOW_COMPLEXITY: ${MODEL_FOR_LOW_COMPLEXITY}
+      MODEL_FOR_MEDIUM_COMPLEXITY: ${MODEL_FOR_MEDIUM_COMPLEXITY}
+      MODEL_FOR_HIGH_COMPLEXITY: ${MODEL_FOR_HIGH_COMPLEXITY}
+      ALLOWED_MODELS_EXTRA: ${ALLOWED_MODELS_EXTRA}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES}
+      RATE_LIMIT_LOGIN_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_MINUTE:-5}
+      RATE_LIMIT_CHAT_PER_MINUTE: ${RATE_LIMIT_CHAT_PER_MINUTE:-20}
+      RATE_LIMIT_CONVERSATION_CREATE_PER_MINUTE: ${RATE_LIMIT_CONVERSATION_CREATE_PER_MINUTE:-30}
+      RATE_LIMIT_WORKSPACE_CREATE_PER_MINUTE: ${RATE_LIMIT_WORKSPACE_CREATE_PER_MINUTE:-10}
+      RATE_LIMIT_PROJECT_CREATE_PER_MINUTE: ${RATE_LIMIT_PROJECT_CREATE_PER_MINUTE:-20}
+      RATE_LIMIT_SANDBOX_CREATE_PER_MINUTE: ${RATE_LIMIT_SANDBOX_CREATE_PER_MINUTE:-10}
+      MAX_CONCURRENT_STREAMS_PER_USER: ${MAX_CONCURRENT_STREAMS_PER_USER}
+      CELERY_TASK_SOFT_TIME_LIMIT: ${CELERY_TASK_SOFT_TIME_LIMIT}
+      CELERY_TASK_TIME_LIMIT: ${CELERY_TASK_TIME_LIMIT}
+      CELERY_TASK_MAX_RETRIES: ${CELERY_TASK_MAX_RETRIES}
+      CELERY_WORKER_POOL: ${CELERY_WORKER_POOL}
+      CELERY_WORKER_CONCURRENCY: ${CELERY_WORKER_CONCURRENCY}
+      CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD}
+      ENABLE_SELF_REVIEW: ${ENABLE_SELF_REVIEW}
+      SELF_REVIEW_MAX_CORRECTIONS: ${SELF_REVIEW_MAX_CORRECTIONS}
+    command: python -m pytest tests/ -v
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    profiles:
+      - test
+
+volumes:
+  postgres_data:
+
+networks:
+  # Docker-socket API is reachable only from sandbox-worker over this
+  # internal network; no other service (and no host port) can reach the
+  # proxy. `internal: true` removes the default gateway.
+  sandbox_control:
+    internal: true

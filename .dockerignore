@@ -1,0 +1,33 @@
+# Secrets -- never enter the build context
+.env
+.env.*
+!.env.example
+
+# Version control (not present currently, but excluded defensively)
+.git
+.gitignore
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test tooling is not copied into the production runtime image.
+scripts/
+
+# Local/dev-only stray files
+dump.rdb
+*.log
+
+# Docker files themselves don't need to be in the build context twice
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# OS/editor cruft
+.DS_Store
+.idea/
+.vscode/
