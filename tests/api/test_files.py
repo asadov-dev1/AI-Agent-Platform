@@ -38,7 +38,7 @@ async def test_upload_process_download_delete_round_trip(independent_session_cli
     job = (await session.execute(select(BackgroundJob))).scalar_one()
     assert job.job_type == "file_process" and job.status == "queued"
     outbox = (await session.execute(select(Outbox).where(Outbox.job_id == job.id))).scalar_one()
-    assert outbox.task_type == "job" and outbox.payload == {"job_id": job.id}
+    assert outbox.task_type == "job" and {k: v for k, v in outbox.payload.items() if k != "traceparent"} == {"job_id": job.id}  # traceparent: Phase 15 trace propagation
 
     assert await run_job(job.id) == "completed"
     assert await run_job(job.id) == "skipped"  # duplicate delivery is a no-op

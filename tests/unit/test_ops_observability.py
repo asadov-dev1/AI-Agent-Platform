@@ -162,3 +162,82 @@ async def test_request_correlation_headers(client):
     assert ok.headers["X-Trace-ID"] == "e" * 32 and ok.headers["X-Request-ID"] == "req-abcdef12"
     forged = await client.get("/health", headers={"X-Request-ID": "bad id\r\ninject", "traceparent": "junk"})
     assert forged.headers["X-Request-ID"] != "bad id" and len(forged.headers["X-Trace-ID"]) == 32
+
+
+# ----- worker-side wiring -------------------------------------------------------------
+def test_trace_context_propagates_through_celery_headers():
+    from types import SimpleNamespace
+
+    from app.workers import worker_ops
+
+    ok = "00-" + "a1" * 16 + "-" + "b2" * 8 + "-01"
+    headers: dict = {}
+    with tracing.trace_context(ok):
+        worker_ops._inject_trace(headers=headers)
+    assert headers["traceparent"].startswith("00-" + "a1" * 16 + "-")
+    explicit = {"traceparent": ok}
+    worker_ops._inject_trace(headers=explicit)  # never overrides an explicit header (outbox)
+    assert explicit["traceparent"] == ok
+
+    task = SimpleNamespace(request=SimpleNamespace(traceparent=ok), name="t.unit")
+    worker_ops._task_start(task_id="tid-1", task=task)
+    assert tracing.trace_id_var.get() == "a1" * 16
+    worker_ops._task_end(task_id="tid-1", task=task, state="SUCCESS")
+    assert tracing.trace_id_var.get() == "-"  # context cleaned up: no bleed into the next task
+    forged = SimpleNamespace(request=SimpleNamespace(traceparent="junk"), name="t.unit")
+    worker_ops._task_start(task_id="tid-2", task=forged)
+    assert tracing.trace_id_var.get() == "-"
+    worker_ops._task_end(task_id="tid-2", task=forged, state="SUCCESS")
+
+
+async def test_worker_heartbeat_is_visible_to_the_collector():
+    import threading
+
+    from redis.asyncio import Redis
+
+    from app.core.config import get_settings
+    from app.services import ops_collector
+    from app.workers import worker_ops
+
+    settings = get_settings()
+    worker_ops._stop.clear()
+    thread = threading.Thread(target=worker_ops._heartbeat_loop, args=(settings, ["chat", "control"]), daemon=True)
+    thread.start()
+    client = Redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        found = {}
+        for _ in range(50):
+            found = await ops_collector.workers(client)
+            if found["count"]:
+                break
+            import asyncio
+            await asyncio.sleep(0.1)
+        assert found["count"] >= 1 and found["by_queue"].get("control", 0) >= 1
+        worker_ops._stop.set()
+        thread.join(timeout=5)
+        assert (await ops_collector.workers(client))["count"] == 0  # graceful stop removes the key at once
+    finally:
+        worker_ops._stop.clear()
+        await client.aclose()
+
+
+def test_queue_routing_follows_settings_and_defaults_to_legacy_single_queue():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    code = ("import json;from app.workers.celery_app import celery_app as c;"
+            "print(json.dumps({'routes':c.conf.task_routes,'beat':{k:v['options']['queue'] for k,v in c.conf.beat_schedule.items()}}))")
+
+    def routing(**env):
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, **env}, check=True).stdout
+        return json.loads(out.strip().splitlines()[-1])
+
+    default = routing()
+    assert set(default["beat"].values()) <= {"chat", "sandbox"} and "evaluate-alerts" in default["beat"]
+    assert default["routes"]["app.workers.tasks.process_job"]["queue"] == "chat"
+    split = routing(QUEUE_CONTROL="control", QUEUE_JOBS="jobs", QUEUE_BILLING="billing")
+    assert split["beat"]["dispatch-outbox"] == "control" and split["beat"]["evaluate-alerts"] == "control"
+    assert split["beat"]["retry-billing-events"] == "billing" and split["beat"]["reap-orphan-sandboxes"] == "sandbox"
+    assert split["routes"]["app.workers.tasks.process_job"]["queue"] == "jobs"
