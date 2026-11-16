@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Confirm what is sent</title>
+<link rel="stylesheet" href="../ui.css"></head>
+<body><main class="stack">
+  <h1 id="title">Confirm</h1>
+  <p class="muted" id="where"></p>
+  <p class="notice" id="redactions" hidden></p>
+  <label>Preview — exactly what will be sent (sensitive data already removed)
+    <textarea id="preview" readonly rows="12"></textarea></label>
+  <label id="instruction-row">Instruction (optional)<input id="instruction" maxlength="1000" autocomplete="off"></label>
+  <label id="project-row" hidden>Send to project<select id="project"></select></label>
+  <label class="check" id="remember-row" hidden><input type="checkbox" id="remember"> Always allow page content from <b id="remember-host"></b></label>
+  <p class="error" id="error" role="alert" hidden></p>
+  <div class="row"><button id="approve" class="primary">Approve and send</button><button id="cancel">Cancel</button></div>
+</main><script type="module" src="confirm.js"></script></body></html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>AI Agent Platform — extension options</title>
+<link rel="stylesheet" href="../ui.css"></head>
+<body><main class="stack" style="max-width:640px">
+  <h1>AI Agent Platform extension</h1>
+  <p id="status" role="status" aria-live="polite"></p>
+  <section id="connect" class="card stack">
+    <h2>Connect your account</h2>
+    <p class="muted">Nothing is sent from a page until you choose a right-click action. The extension never sees your password: you approve a short code in the platform while signed in.</p>
+    <label>Platform URL<input id="base-url" type="url" placeholder="https://platform.example.com" autocomplete="off"></label>
+    <div class="row"><button id="connect-btn" class="primary">Connect</button></div>
+    <div id="pairing" class="stack" hidden>
+      <p>Approve this code in the platform (it should match):</p>
+      <div class="code" id="user-code"></div>
+      <div class="row"><a id="approve-link" target="_blank" rel="noopener noreferrer">Open approval page</a><button id="cancel-pairing">Cancel</button></div>
+    </div>
+  </section>
+  <section id="manage" class="card stack" hidden>
+    <h2>Connection</h2>
+    <p id="summary"></p>
+    <p class="muted">Allowed actions, page-content permission and per-domain rules are managed in the platform, so they apply even if this browser is compromised.</p>
+    <div class="row"><a id="manage-link" target="_blank" rel="noopener noreferrer">Manage permissions and activity</a></div>
+    <h2>Sites where you chose “always allow page content”</h2>
+    <ul id="always" class="plain"></ul>
+    <div class="row"><button id="disconnect">Disconnect and revoke</button></div>
+  </section>
+</main><script type="module" src="options.js"></script></body></html>

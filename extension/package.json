@@ -1,0 +1,11 @@
+{
+  "name": "ai-agent-platform-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chrome and Firefox browser extension for the AI Agent Platform (one shared codebase).",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>AI Agent Platform</title>
+<link rel="stylesheet" href="../ui.css"></head>
+<body><main class="stack">
+  <div class="row"><h1>AI Agent Platform</h1><button id="refresh" aria-label="Refresh">↻</button></div>
+  <p id="banner" role="status" aria-live="polite" hidden></p>
+  <p id="approvals" class="notice" hidden></p>
+  <section id="disconnected" hidden class="card">
+    <p>Not connected to a platform account.</p><button id="open-options" class="primary">Connect…</button>
+  </section>
+  <section id="connected" hidden class="stack">
+    <div class="row" role="tablist">
+      <button role="tab" id="tab-conv" aria-selected="true">Conversations</button>
+      <button role="tab" id="tab-tasks" aria-selected="false">Tasks</button>
+    </div>
+    <div id="view-conv" class="stack">
+      <ul id="conv-list" class="plain"></ul>
+      <div id="thread" class="stack" hidden>
+        <button id="back">← All conversations</button>
+        <div id="messages" class="stack" aria-live="polite"></div>
+        <form id="composer" class="row"><label class="grow">Message<input id="composer-input" maxlength="8000" autocomplete="off"></label><button class="primary">Send</button></form>
+      </div>
+    </div>
+    <ul id="view-tasks" class="plain" hidden></ul>
+  </section>
+</main><script type="module" src="sidepanel.js"></script></body></html>

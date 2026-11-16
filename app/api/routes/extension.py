@@ -186,6 +186,19 @@ async def extension_status(
     )
 
 
+@router.delete("/status", status_code=status.HTTP_204_NO_CONTENT)
+async def disconnect(
+    request: Request, ctx: tuple[User, ExtensionConnection] = Depends(extension_context),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    """The extension revokes ITS OWN connection (and key). This can only
+    reduce access, so it is safe for the key to be allowed to do it."""
+    user, c = ctx
+    await ExtensionService(session, _settings).revoke(c.id, user.id, request)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post(
     "/actions", response_model=ExtensionActionResult, status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(rate_limiter("extension_action", 30))],

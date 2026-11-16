@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "AI Agent Platform",
+  "version": "1.0.0",
+  "description": "Send selected text and approved page context from your browser to your AI Agent Platform agents, research and projects. Nothing is read until you ask.",
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "permissions": ["contextMenus", "activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "action": { "default_title": "AI Agent Platform", "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" } },
+  "options_ui": { "page": "options/options.html", "open_in_tab": true },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'" }
+}

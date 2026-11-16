@@ -175,3 +175,12 @@ async def test_research_action_and_task_feed(client, db_session, monkeypatch):
     assert feed.status_code == 200
     assert any(i["kind"] == "research" and i["id"] == res.json()["research_id"] for i in feed.json()["items"])
     assert feed.json()["pending_approvals"] == 0
+
+
+async def test_extension_can_disconnect_itself(client, db_session):
+    h = await register_and_login(client, "ext_selfdisc")
+    paired = await _pair(client, h)
+    k = _bearer(paired["key"])
+    assert (await client.delete("/api/v1/extension/status", headers=k)).status_code == 204
+    assert (await client.get("/api/v1/extension/status", headers=k)).status_code == 401
+    assert (await client.get("/api/v1/extension/connections", headers=h)).json()[0]["status"] == "revoked"
