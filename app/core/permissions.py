@@ -23,6 +23,7 @@ class Permission(str, Enum):
     admin_metrics_read = "admin:metrics:read"
     admin_system_read = "admin:system:read"
     admin_agents_moderate = "admin:agents:moderate"
+    admin_marketplace_moderate = "admin:marketplace:moderate"
 
 
 ROLE_USER = "user"

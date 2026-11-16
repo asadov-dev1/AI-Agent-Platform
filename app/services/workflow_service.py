@@ -586,6 +586,11 @@ class WorkflowService:
             is_template=False,
         )
 
+    async def import_definition(self, owner_id: int, name: str, description: str, definition: dict) -> Workflow:
+        """Creates a runnable workflow from an already-reviewed definition
+        (marketplace template install); validated like any other."""
+        return await self._copy(owner_id, name, description, definition, None, name)
+
     async def list_templates(self, owner_id: int) -> list[dict]:
         items = [{**t, "builtin": True, "workflow_id": None} for t in BUILTIN_TEMPLATES]
         for w in await self._repo.list_templates(owner_id):

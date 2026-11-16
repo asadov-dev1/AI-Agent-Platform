@@ -523,6 +523,9 @@ class Settings(BaseSettings):
     # "host=provider" pairs: the only git hosts that can be cloned or pushed to.
     code_git_hosts: str = "github.com=github,gitlab.com=gitlab"
     code_token_encryption_key: str | None = None
+    # Fernet key for marketplace integration credentials; derived from
+    # APP_SECRET_KEY (distinct purpose label) when unset.
+    marketplace_encryption_key: str | None = None
     code_clone_timeout_seconds: float = Field(default=300.0, gt=0, le=1800)
     code_git_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
     code_clone_depth: int = Field(default=50, ge=1, le=1000)

@@ -1,0 +1,353 @@
+"""Installing and managing marketplace items for a user.
+
+An install is the user's explicit, consented grant of a listing's
+declared capabilities. Installing materialises the item with the
+platform's existing machinery -- never by running package code:
+
+* agent             -> a private CustomAgent owned by the installer
+                       (same tool allow-list / approval rules as any agent)
+* workflow_template -> a normal Workflow owned by the installer
+* integration       -> a connector install; credentials are supplied
+                       separately (IntegrationService) and stay encrypted
+* tool              -> recorded; execution is sandbox-only (not wired to
+                       an invocation path yet -- see the Phase 12 report)
+
+State (enabled / disabled / suspended-by-moderation) lives in
+``marketplace_installs``; moderation can suspend an install but only the
+user can disable or re-enable it.
+"""
+import re
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.domain.agents.models import AgentReviewStatus, AgentVisibility, CustomAgent
+from app.domain.marketplace.models import (
+    Install,
+    InstallStatus,
+    Listing,
+    ListingStatus,
+    Publisher,
+    UsageEvent,
+    Version,
+    VersionStatus,
+)
+from app.domain.workflows.models import Workflow
+from app.marketplace.manifest import is_compatible
+from app.services.agent_catalog_service import custom_agent_ref
+
+_SECRETISH = re.compile(r"(secret|token|passw|api[_-]?key|credential|private[_-]?key)", re.I)
+
+
+class PaymentRequiredError(AppError):
+    status_code = 402
+
+
+def validate_config(config: dict) -> dict:
+    """Install config is stored in plaintext and shown back to the user,
+    so it is small, flat, and may not carry anything secret-shaped."""
+    if len(config) > 20:
+        raise ValidationAppError("Config may have at most 20 keys")
+    for key, value in config.items():
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", key):
+            raise ValidationAppError(f"Invalid config key: {str(key)[:40]!r}")
+        if _SECRETISH.search(key):
+            raise ValidationAppError(
+                "Secrets do not belong in config; use the integration credentials endpoint"
+            )
+        if not isinstance(value, (str, int, float, bool)) or (isinstance(value, str) and len(value) > 500):
+            raise ValidationAppError(f"Config value for {key!r} must be a short scalar")
+    return config
+
+
+class MarketplaceInstallService:
+    def __init__(self, session: AsyncSession, settings: Settings | None = None):
+        self._session = session
+        self._settings = settings or get_settings()
+
+    # --- lookups -----------------------------------------------------------
+
+    async def _listing_for_install(self, listing_id: int) -> tuple[Listing, Publisher, Version]:
+        row = (await self._session.execute(
+            select(Listing, Publisher, Version)
+            .join(Publisher, Publisher.id == Listing.publisher_id)
+            .join(Version, Version.id == Listing.published_version_id)
+            .where(
+                Listing.id == listing_id,
+                Listing.status == ListingStatus.published.value,
+                Publisher.suspended.is_(False),
+                Version.status == VersionStatus.approved.value,
+            ).with_for_update(of=Listing)
+        )).first()
+        if row is None:
+            raise NotFoundError("Listing not found")
+        return row[0], row[1], row[2]
+
+    async def get_owned(self, install_id: int, user_id: int, *, for_update: bool = False) -> Install:
+        statement = select(Install).where(Install.id == install_id, Install.user_id == user_id)
+        if for_update:
+            statement = statement.with_for_update()
+        install = (await self._session.execute(statement)).scalar_one_or_none()
+        if install is None:
+            raise NotFoundError("Install not found")
+        return install
+
+    async def views(self, installs: list[Install]) -> list[dict]:
+        if not installs:
+            return []
+        listings = {l.id: l for l in (await self._session.execute(
+            select(Listing).where(Listing.id.in_({i.listing_id for i in installs}))
+        )).scalars()}
+        version_ids = {i.version_id for i in installs} | {
+            l.published_version_id for l in listings.values() if l.published_version_id
+        }
+        versions = {v.id: v for v in (await self._session.execute(
+            select(Version).where(Version.id.in_(version_ids))
+        )).scalars()}
+        out = []
+        for i in installs:
+            listing = listings[i.listing_id]
+            published = versions.get(listing.published_version_id) if listing.published_version_id else None
+            out.append({
+                "id": i.id, "listing_id": listing.id, "listing_slug": listing.slug,
+                "listing_name": listing.name, "kind": listing.kind, "status": i.status,
+                "installed_version": versions[i.version_id].version,
+                "published_version": published.version if published else None,
+                "update_available": published is not None and published.id != i.version_id,
+                "granted_capabilities": list(i.granted_capabilities), "config": dict(i.config),
+                "custom_agent_ref": custom_agent_ref(i.custom_agent_id) if i.custom_agent_id else None,
+                "workflow_id": i.workflow_id, "health_status": i.health_status,
+                "health_checked_at": i.health_checked_at, "health_detail": i.health_detail,
+                "created_at": i.created_at,
+            })
+        return out
+
+    async def list_installs(self, user_id: int) -> list[Install]:
+        return list((await self._session.execute(
+            select(Install).where(Install.user_id == user_id).order_by(Install.id.desc()).limit(200)
+        )).scalars().all())
+
+    # --- install / update / uninstall -------------------------------------
+
+    @staticmethod
+    def _check_consent(accepted: list[str], required: list[str]) -> None:
+        if sorted(set(accepted)) != sorted(required) or len(accepted) != len(set(accepted)):
+            raise ValidationAppError(
+                "You must explicitly accept exactly the declared capabilities: " + ", ".join(required)
+            )
+
+    async def install(self, user_id: int, listing_id: int, accept: list[str], config: dict) -> Install:
+        listing, publisher, version = await self._listing_for_install(listing_id)
+        if listing.pricing_model != "free":
+            raise PaymentRequiredError("Paid listings cannot be installed yet: payments are not enabled")
+        if not is_compatible(version.min_platform_version):
+            raise ConflictError(
+                f"This listing needs platform {version.min_platform_version} or newer"
+            )
+        if (await self._session.execute(
+            select(Install.id).where(Install.user_id == user_id, Install.listing_id == listing.id)
+        )).first():
+            raise ConflictError("Already installed")
+        self._check_consent(accept, version.capabilities)
+        install = Install(
+            user_id=user_id, listing_id=listing.id, version_id=version.id,
+            status=InstallStatus.enabled.value, granted_capabilities=list(version.capabilities),
+            config=validate_config(config),
+        )
+        self._session.add(install)
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            raise ConflictError("Already installed") from exc
+        await self._materialize(install, listing, version)
+        listing.install_count += 1
+        await self.record_usage(listing, version.id, user_id, "install")
+        await self._session.flush()
+        return install
+
+    async def upgrade(self, install_id: int, user_id: int, accept: list[str]) -> Install:
+        install = await self.get_owned(install_id, user_id, for_update=True)
+        listing, _, version = await self._listing_for_install(install.listing_id)
+        if version.id == install.version_id and install.status != InstallStatus.suspended.value:
+            raise ConflictError("Already on the live version")
+        if not is_compatible(version.min_platform_version):
+            raise ConflictError(f"This version needs platform {version.min_platform_version} or newer")
+        if not set(version.capabilities) <= set(install.granted_capabilities):
+            # Widening needs fresh consent. Narrowing/equal does not.
+            self._check_consent(accept, version.capabilities)
+        install.version_id = version.id
+        install.granted_capabilities = list(version.capabilities)
+        if install.status == InstallStatus.suspended.value:
+            install.status = InstallStatus.enabled.value
+        if install.status == InstallStatus.enabled.value:
+            await self._materialize(install, listing, version, replace=True)
+        await self.record_usage(listing, version.id, user_id, "update")
+        await self._session.flush()
+        return install
+
+    async def set_enabled(self, install_id: int, user_id: int, enabled: bool) -> Install:
+        install = await self.get_owned(install_id, user_id, for_update=True)
+        if install.status == InstallStatus.suspended.value:
+            raise ConflictError("This install is suspended by moderation and cannot be changed")
+        listing, version = await self._listing_and_version(install)
+        if enabled and install.status != InstallStatus.enabled.value:
+            install.status = InstallStatus.enabled.value
+            await self._materialize(install, listing, version)
+        elif not enabled and install.status == InstallStatus.enabled.value:
+            install.status = InstallStatus.disabled.value
+            await self._dematerialize(install)
+        await self._session.flush()
+        return install
+
+    async def set_config(self, install_id: int, user_id: int, config: dict) -> Install:
+        install = await self.get_owned(install_id, user_id, for_update=True)
+        install.config = validate_config(config)
+        await self._session.flush()
+        return install
+
+    async def uninstall(self, install_id: int, user_id: int) -> None:
+        install = await self.get_owned(install_id, user_id, for_update=True)
+        listing, version = await self._listing_and_version(install)
+        await self._dematerialize(install, uninstall=True)
+        await self._session.execute(
+            update(Listing).where(Listing.id == listing.id, Listing.install_count > 0)
+            .values(install_count=Listing.install_count - 1, updated_at=Listing.updated_at)
+        )
+        await self.record_usage(listing, install.version_id, user_id, "uninstall")
+        await self._session.execute(delete(Install).where(Install.id == install.id))
+
+    async def _listing_and_version(self, install: Install) -> tuple[Listing, Version]:
+        listing = (await self._session.execute(
+            select(Listing).where(Listing.id == install.listing_id)
+        )).scalar_one()
+        version = (await self._session.execute(
+            select(Version).where(Version.id == install.version_id)
+        )).scalar_one()
+        return listing, version
+
+    # --- materialisation ---------------------------------------------------
+
+    async def _materialize(self, install: Install, listing: Listing, version: Version, *, replace: bool = False) -> None:
+        if listing.kind == "agent":
+            content = version.content
+            fields = dict(
+                name=listing.name[:80], description=listing.summary[:500],
+                system_prompt=content["system_prompt"],
+                allowed_tool_ids=list(content["allowed_tool_ids"]),
+                default_model=content.get("default_model"),
+            )
+            agent = None
+            if install.custom_agent_id:
+                agent = (await self._session.execute(
+                    select(CustomAgent).where(
+                        CustomAgent.id == install.custom_agent_id, CustomAgent.owner_id == install.user_id
+                    )
+                )).scalar_one_or_none()
+            if agent is None:
+                agent = CustomAgent(
+                    owner_id=install.user_id, visibility=AgentVisibility.private.value,
+                    review_status=AgentReviewStatus.none.value, **fields,
+                )
+                self._session.add(agent)
+            else:
+                for key, value in fields.items():
+                    setattr(agent, key, value)
+            await self._session.flush()
+            install.custom_agent_id = agent.id
+        elif listing.kind == "workflow_template":
+            if install.workflow_id and not replace:
+                await self._session.execute(
+                    update(Workflow).where(Workflow.id == install.workflow_id, Workflow.owner_id == install.user_id)
+                    .values(is_enabled=True)
+                )
+                return
+            from app.services.workflow_service import WorkflowService
+
+            workflow = await WorkflowService(self._session, self._settings).import_definition(
+                install.user_id, listing.name, listing.summary, version.content["definition"]
+            )
+            install.workflow_id = workflow.id
+
+    async def _dematerialize(self, install: Install, *, uninstall: bool = False) -> None:
+        if install.custom_agent_id:
+            await self._session.execute(
+                delete(CustomAgent).where(
+                    CustomAgent.id == install.custom_agent_id, CustomAgent.owner_id == install.user_id
+                )
+            )
+            install.custom_agent_id = None
+        if install.workflow_id and not uninstall:
+            await self._session.execute(
+                update(Workflow).where(Workflow.id == install.workflow_id, Workflow.owner_id == install.user_id)
+                .values(is_enabled=False)
+            )
+        # On uninstall the user's workflow copy is theirs and is left in place.
+
+    # --- moderation-driven state ------------------------------------------
+
+    async def _suspend(self, installs: list[Install]) -> int:
+        count = 0
+        for install in installs:
+            if install.status == InstallStatus.enabled.value:
+                install.status = InstallStatus.suspended.value
+                await self._dematerialize(install)
+                count += 1
+        await self._session.flush()
+        return count
+
+    async def suspend_installs_on_version(self, version_id: int) -> int:
+        installs = list((await self._session.execute(
+            select(Install).where(Install.version_id == version_id).with_for_update()
+        )).scalars())
+        return await self._suspend(installs)
+
+    async def suspend_listing_installs(self, listing_id: int) -> int:
+        installs = list((await self._session.execute(
+            select(Install).where(Install.listing_id == listing_id).with_for_update()
+        )).scalars())
+        return await self._suspend(installs)
+
+    async def suspend_publisher_installs(self, publisher_id: int) -> int:
+        installs = list((await self._session.execute(
+            select(Install).join(Listing, Listing.id == Install.listing_id)
+            .where(Listing.publisher_id == publisher_id).with_for_update(of=Install)
+        )).scalars())
+        return await self._suspend(installs)
+
+    async def restore_installs(self, *, listing_id: int | None = None, publisher_id: int | None = None) -> int:
+        """Re-enables installs moderation suspended -- except those on a
+        yanked version (they must update) and ones in a listing/publisher
+        that is still unavailable. User-disabled installs stay disabled."""
+        statement = (
+            select(Install, Version, Listing, Publisher)
+            .join(Version, Version.id == Install.version_id)
+            .join(Listing, Listing.id == Install.listing_id)
+            .join(Publisher, Publisher.id == Listing.publisher_id)
+            .where(Install.status == InstallStatus.suspended.value)
+            .with_for_update(of=Install)
+        )
+        if listing_id is not None:
+            statement = statement.where(Install.listing_id == listing_id)
+        if publisher_id is not None:
+            statement = statement.where(Listing.publisher_id == publisher_id)
+        count = 0
+        for install, version, listing, publisher in (await self._session.execute(statement)).all():
+            if (version.status == VersionStatus.yanked.value or publisher.suspended
+                    or listing.status != ListingStatus.published.value):
+                continue
+            install.status = InstallStatus.enabled.value
+            await self._materialize(install, listing, version)
+            count += 1
+        await self._session.flush()
+        return count
+
+    # --- usage attribution ---------------------------------------------------
+
+    async def record_usage(self, listing: Listing, version_id: int | None, user_id: int | None, event: str, units: int = 1) -> None:
+        self._session.add(UsageEvent(
+            listing_id=listing.id, version_id=version_id, publisher_id=listing.publisher_id,
+            user_id=user_id, event=event, units=units,
+        ))

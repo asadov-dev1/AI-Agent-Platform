@@ -18,6 +18,10 @@ from app.api.routes import (
     developer,
     developer_webhooks,
     devices,
+    integrations,
+    marketplace,
+    marketplace_admin,
+    marketplace_publisher,
     media,
     proactive,
     catalog,
@@ -165,6 +169,10 @@ def create_app() -> FastAPI:
     app.include_router(devices.sync_router)
     app.include_router(agents.router)
     app.include_router(agents.marketplace_router)
+    app.include_router(marketplace.router)
+    app.include_router(marketplace_publisher.router)
+    app.include_router(marketplace_admin.router)
+    app.include_router(integrations.router)
     app.include_router(workflows.router)
     app.include_router(workflows.runs_router)
     app.include_router(workflows.webhook_router)

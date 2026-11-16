@@ -1,0 +1,263 @@
+"""Integration connectors: credentials, OAuth 2.0 authorisation-code
+flow and health checks for ``integration`` installs.
+
+Secret isolation: credentials are encrypted at rest (marketplace
+secret box), bound to one install of one user, never returned by any
+endpoint (only a hint), never visible to the publisher, and only
+decrypted here to build the Authorization header of an outbound call the
+PLATFORM makes through its hardened HTTP client. Package content never
+receives them.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.domain.marketplace.models import (
+    Install,
+    InstallStatus,
+    IntegrationCredential,
+    Listing,
+    Version,
+)
+from app.marketplace import safe_http
+from app.marketplace.secret_box import SecretBoxError, hint, seal, unseal
+from app.services.marketplace_install_service import MarketplaceInstallService
+
+_STATE_TTL_SECONDS = 600
+_TOKEN_REFRESH_MARGIN = timedelta(seconds=60)
+
+
+def _state_key(settings: Settings) -> bytes:
+    return hashlib.sha256(b"marketplace-oauth-state/v1" + settings.app_secret_key.encode()).digest()
+
+
+def make_state(settings: Settings, *, install_id: int, user_id: int, redirect_uri: str) -> str:
+    payload = json.dumps({
+        "i": install_id, "u": user_id, "n": secrets.token_urlsafe(8),
+        "r": hashlib.sha256(redirect_uri.encode()).hexdigest()[:16],
+        "e": int((datetime.now(timezone.utc) + timedelta(seconds=_STATE_TTL_SECONDS)).timestamp()),
+    }, separators=(",", ":")).encode()
+    body = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+    sig = hmac.new(_state_key(settings), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def read_state(settings: Settings, state: str) -> dict:
+    try:
+        body, sig = state.rsplit(".", 1)
+        expected = hmac.new(_state_key(settings), body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            raise ValueError
+        data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        if data["e"] < datetime.now(timezone.utc).timestamp():
+            raise ValueError
+        return data
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValidationAppError("Invalid or expired OAuth state") from exc
+
+
+class IntegrationService:
+    def __init__(self, session: AsyncSession, settings: Settings | None = None):
+        self._session = session
+        self._settings = settings or get_settings()
+
+    async def _context(self, install_id: int, user_id: int) -> tuple[Install, Listing, dict]:
+        install = await MarketplaceInstallService(self._session).get_owned(install_id, user_id, for_update=True)
+        listing = (await self._session.execute(select(Listing).where(Listing.id == install.listing_id))).scalar_one()
+        if listing.kind != "integration":
+            raise NotFoundError("Install not found")
+        version = (await self._session.execute(select(Version).where(Version.id == install.version_id))).scalar_one()
+        return install, listing, version.content
+
+    @staticmethod
+    def _require_enabled(install: Install) -> None:
+        if install.status != InstallStatus.enabled.value:
+            raise ConflictError("This integration is not enabled")
+
+    async def _credential(self, install_id: int) -> IntegrationCredential | None:
+        return (await self._session.execute(
+            select(IntegrationCredential).where(IntegrationCredential.install_id == install_id).with_for_update()
+        )).scalar_one_or_none()
+
+    async def _store(self, install: Install, auth_type: str, blob: dict, shown: str, expires_at: datetime | None) -> None:
+        credential = await self._credential(install.id)
+        sealed = seal(self._settings, blob)
+        if credential is None:
+            self._session.add(IntegrationCredential(
+                install_id=install.id, auth_type=auth_type, ciphertext=sealed, hint=hint(shown), expires_at=expires_at,
+            ))
+        else:
+            credential.auth_type, credential.ciphertext = auth_type, sealed
+            credential.hint, credential.expires_at = hint(shown), expires_at
+        await self._session.flush()
+
+    # --- credentials -------------------------------------------------------
+
+    async def set_credentials(self, install_id: int, user_id: int, *, api_key: str | None,
+                              client_id: str | None, client_secret: str | None) -> dict:
+        install, _, content = await self._context(install_id, user_id)
+        self._require_enabled(install)
+        auth_type = content["auth"]["type"]
+        if auth_type == "api_key":
+            if not api_key or client_id or client_secret:
+                raise ValidationAppError("This integration needs exactly an api_key")
+            await self._store(install, "api_key", {"api_key": api_key}, api_key, None)
+        elif auth_type == "oauth2":
+            if not (client_id and client_secret) or api_key:
+                raise ValidationAppError("This integration needs a client_id and client_secret")
+            # A new client invalidates any previous authorisation.
+            await self._store(install, "oauth2", {"client_id": client_id, "client_secret": client_secret},
+                              client_secret, None)
+        else:
+            raise ConflictError("This integration needs no credentials")
+        install.health_status = None
+        await self._session.flush()
+        return await self.status(install_id, user_id)
+
+    async def delete_credentials(self, install_id: int, user_id: int) -> None:
+        install, _, _ = await self._context(install_id, user_id)
+        credential = await self._credential(install.id)
+        if credential is None:
+            raise NotFoundError("No credentials stored")
+        await self._session.delete(credential)
+        install.health_status = None
+        await self._session.flush()
+
+    async def status(self, install_id: int, user_id: int) -> dict:
+        install, _, content = await self._context(install_id, user_id)
+        credential = await self._credential(install.id)
+        auth_type = content["auth"]["type"]
+        connected = auth_type == "none" or (
+            credential is not None and (auth_type == "api_key" or "access_token" in self._open(credential))
+        )
+        return {
+            "install_id": install.id, "auth_type": auth_type, "connected": connected,
+            "hint": credential.hint if credential else None,
+            "expires_at": credential.expires_at if credential else None,
+            "health_status": install.health_status, "health_checked_at": install.health_checked_at,
+            "health_detail": install.health_detail,
+        }
+
+    def _open(self, credential: IntegrationCredential) -> dict:
+        try:
+            return unseal(self._settings, credential.ciphertext)
+        except SecretBoxError as exc:
+            raise ConflictError(str(exc)) from exc
+
+    # --- OAuth 2.0 authorisation code --------------------------------------
+
+    async def oauth_start(self, install_id: int, user_id: int, redirect_uri: str) -> str:
+        install, _, content = await self._context(install_id, user_id)
+        self._require_enabled(install)
+        if content["auth"]["type"] != "oauth2":
+            raise ConflictError("This integration does not use OAuth")
+        credential = await self._credential(install.id)
+        if credential is None:
+            raise ConflictError("Set the OAuth client_id and client_secret first")
+        client_id = self._open(credential)["client_id"]
+        oauth = content["auth"]["oauth"]
+        state = make_state(self._settings, install_id=install.id, user_id=user_id, redirect_uri=redirect_uri)
+        query = urlencode({
+            "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri,
+            "scope": " ".join(oauth["scopes"]), "state": state,
+        })
+        separator = "&" if "?" in oauth["authorize_url"] else "?"
+        return f"{oauth['authorize_url']}{separator}{query}"
+
+    async def oauth_callback(self, install_id: int, user_id: int, *, code: str, state: str, redirect_uri: str) -> dict:
+        data = read_state(self._settings, state)
+        if data["i"] != install_id or data["u"] != user_id or data["r"] != hashlib.sha256(redirect_uri.encode()).hexdigest()[:16]:
+            raise ValidationAppError("OAuth state does not match this request")
+        install, _, content = await self._context(install_id, user_id)
+        self._require_enabled(install)
+        credential = await self._credential(install.id)
+        if credential is None or content["auth"]["type"] != "oauth2":
+            raise ConflictError("OAuth client credentials are not configured")
+        blob = self._open(credential)
+        token = await self._token_request(content, {
+            "grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
+            "client_id": blob["client_id"], "client_secret": blob["client_secret"],
+        })
+        await self._save_token(install, blob, token)
+        return await self.status(install_id, user_id)
+
+    async def _token_request(self, content: dict, form: dict) -> dict:
+        try:
+            result = await safe_http.request(
+                "POST", content["auth"]["oauth"]["token_url"], form=form,
+                headers={"Accept": "application/json"},
+            )
+        except safe_http.ConnectorHttpError as exc:
+            raise ConflictError(f"Token endpoint unreachable: {exc}") from exc
+        try:
+            token = json.loads(result.body)
+        except ValueError:
+            token = {}
+        if result.status != 200 or not isinstance(token, dict) or not token.get("access_token"):
+            # Provider error bodies can echo secrets; report status only.
+            raise ConflictError(f"The provider rejected the authorisation (status {result.status})")
+        return token
+
+    async def _save_token(self, install: Install, blob: dict, token: dict) -> None:
+        expires_at = None
+        if isinstance(token.get("expires_in"), (int, float)) and token["expires_in"] > 0:
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(token["expires_in"]))
+        blob = {**blob, "access_token": str(token["access_token"])}
+        if token.get("refresh_token"):
+            blob["refresh_token"] = str(token["refresh_token"])
+        await self._store(install, "oauth2", blob, blob["access_token"], expires_at)
+
+    # --- health -------------------------------------------------------------
+
+    async def _auth_headers(self, install: Install, content: dict) -> dict[str, str]:
+        auth = content["auth"]
+        if auth["type"] == "none":
+            return {}
+        credential = await self._credential(install.id)
+        if credential is None:
+            raise ConflictError("No credentials configured")
+        blob = self._open(credential)
+        if auth["type"] == "api_key":
+            return {auth["header"]: f"{auth['prefix']}{blob['api_key']}"}
+        if "access_token" not in blob:
+            raise ConflictError("Authorise the integration first")
+        now = datetime.now(timezone.utc)
+        if credential.expires_at and credential.expires_at - now < _TOKEN_REFRESH_MARGIN:
+            if not blob.get("refresh_token"):
+                raise ConflictError("The access token expired; authorise again")
+            token = await self._token_request(content, {
+                "grant_type": "refresh_token", "refresh_token": blob["refresh_token"],
+                "client_id": blob["client_id"], "client_secret": blob["client_secret"],
+            })
+            await self._save_token(install, blob, token)
+            blob = self._open(await self._credential(install.id))
+        return {auth["header"]: f"{auth['prefix']}{blob['access_token']}"}
+
+    async def health_check(self, install_id: int, user_id: int) -> dict:
+        install, _, content = await self._context(install_id, user_id)
+        self._require_enabled(install)
+        headers = await self._auth_headers(install, content)
+        check = content["health_check"]
+        status, detail = "unhealthy", ""
+        try:
+            result = await safe_http.request("GET", content["base_url"].rstrip("/") + check["path"], headers=headers)
+            if result.status in check["expected_status"]:
+                status = "healthy"
+            else:
+                detail = f"Unexpected status {result.status}"
+        except safe_http.ConnectorHttpError as exc:
+            detail = str(exc)[:200]
+        install.health_status = status
+        install.health_detail = detail or None
+        install.health_checked_at = datetime.now(timezone.utc)
+        await self._session.flush()
+        return await self.status(install_id, user_id)
