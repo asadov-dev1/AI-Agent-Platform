@@ -1,15 +1,11 @@
 """Phase 16: agent performance measurement and proactive project insights."""
-import json
 
-from sqlalchemy import update
 
-from app.domain.workflows.models import WorkflowRun
 from app.workers.jobs import run_job
-from tests.integration.test_autonomous_projects import ONE_STEP, _create, spec
-from tests.integration.test_goal_control import ControlFake
-from tests.integration.test_goal_runs import PLAN, Fake, _get, _start, scripted
+from tests.integration.test_autonomous_projects import spec
+from tests.integration.test_goal_runs import Fake, _start, scripted
 from tests.integration.test_goal_verification import VerifyFake, req
-from tests.platform_helpers import create_project, register_and_login, user_id_of
+from tests.platform_helpers import create_project, register_and_login
 
 
 async def test_performance_is_measured_from_real_run_history(independent_session_client, independent_session):

@@ -161,7 +161,7 @@ async def _noop():
 
 
 async def test_pause_resume_cancel_budget_and_isolation(independent_session_client, independent_session):
-    client, session = independent_session_client, independent_session
+    client = independent_session_client
     headers = await register_and_login(client, "auto_ctl")
     project = await _create(client, headers, budget={"max_tokens": 5000})
     pid = project["id"]
