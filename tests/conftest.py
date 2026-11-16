@@ -49,9 +49,13 @@ def _fresh_circuit_breakers():
     open the circuit for the next test."""
     from app.core.circuit_breaker import reset_breakers_for_tests
 
+    from app.clients.llm.model_health import model_health
+
     reset_breakers_for_tests()
+    model_health.reset()
     yield
     reset_breakers_for_tests()
+    model_health.reset()
 
 
 @pytest.fixture(autouse=True)

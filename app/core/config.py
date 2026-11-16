@@ -563,6 +563,29 @@ class Settings(BaseSettings):
     # Agent a failed step is re-delegated to (once) for a goal run.
     goal_fallback_agent_id: str = "general_agent"
 
+    # Phase 16 -- advanced autonomy. Every loop, token and concurrency
+    # figure below is a hard bound.
+    # Adaptive model routing (task type, quality, latency, availability,
+    # cost). With one configured model it is a no-op by construction.
+    model_routing_enabled: bool = True
+    # Evidence-based final verification of a goal run's output against the
+    # goal's requirements, with up to N remediation rounds before the run
+    # is failed with an explicit report.
+    goal_verification_enabled: bool = True
+    goal_verification_max_rounds: int = Field(default=1, ge=0, le=2)
+    # Token cap for the context assembled for one step (preamble, memory,
+    # upstream outputs); over-long sections are compressed, not dropped.
+    goal_step_context_max_tokens: int = Field(default=12_000, ge=1000, le=200_000)
+    # Cross-project knowledge retrieval: how many related-project memories
+    # a goal run may recall, and the minimum fused relevance they need.
+    goal_cross_project_memory_limit: int = Field(default=3, ge=0, le=10)
+    # Autonomous projects (long-running, milestone based).
+    autonomy_max_milestones: int = Field(default=12, ge=1, le=50)
+    autonomy_max_active_projects_per_user: int = Field(default=3, ge=1, le=20)
+    autonomy_max_parallel_milestones: int = Field(default=2, ge=1, le=5)
+    autonomy_max_milestone_attempts: int = Field(default=2, ge=1, le=5)
+    autonomy_reconcile_interval_seconds: float = Field(default=60.0, gt=0)
+
     @model_validator(mode="after")
     def _critic_provider_is_complete(self) -> "Settings":
         # The primary provider's key must never be sent to a different

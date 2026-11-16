@@ -38,6 +38,7 @@ from decimal import Decimal
 from sqlalchemy import update
 
 from app.agents.base_agent import BaseAgent
+from app.agents.adaptive_router import AdaptiveModelRouter, task_type_for_agent
 from app.agents.model_router import ModelRouter
 from app.agents.planner import Planner
 from app.agents.research_analyst import ResearchError
@@ -49,6 +50,7 @@ from app.clients.llm.fallback_client import FallbackLLMClient
 from app.clients.llm.openrouter_client import OpenRouterClient
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ProviderError, QuotaExceededError
+from app.schemas.task_analysis import ComplexityLevel
 from app.core.logging import get_logger
 from app.domain.workflows.models import LIVE_RUN_STATUSES, OPEN_RUN_STATUSES, RunStatus, WorkflowRun
 from app.repositories.approval_repository import ApprovalRepository
@@ -84,6 +86,7 @@ _PLACEHOLDER_RE = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 _STEP_OUTPUT_MAX_CHARS = 20_000
 _EVIDENCE_ITEMS = 6
 _EVIDENCE_OUTPUT_CHARS = 400
+_MAX_FALLBACK_DECISIONS = 20
 _TOOL_REGISTRY = ToolRegistry()
 
 
@@ -264,7 +267,16 @@ async def _run(session, job) -> None:
 
     router = ModelRouter(settings)
     default_model = settings.model_for_medium_complexity
-    llm = FallbackLLMClient(OpenRouterClient(settings), settings)
+
+    async def on_model_fallback(failed: str, next_model: str, code: str) -> None:
+        # Graceful degradation is on the record: which model was skipped
+        # (and why) and what served the call instead. Bounded so an
+        # outage cannot grow the log without limit.
+        if is_goal and sum(1 for d in decisions if d["kind"] == "model_fallback") < _MAX_FALLBACK_DECISIONS:
+            decisions.append(decision("model_fallback", failed_model=failed, next_model=next_model, reason=code))
+
+    llm = FallbackLLMClient(OpenRouterClient(settings), settings, on_fallback=on_model_fallback)
+    model_router = AdaptiveModelRouter(settings) if is_goal and settings.model_routing_enabled else None
     # Goal runs use the separately configured critic (if any); stored
     # workflows keep reviewing on the primary provider and model.
     critic = CriticPanel(
@@ -549,6 +561,20 @@ async def _run(session, job) -> None:
             model = step.get("model")
             if not (model and router.is_allowed_model(model)):
                 model = default_model
+                if model_router is not None:
+                    route = model_router.choose(
+                        task_type=task_type_for_agent(step["agent_id"]),
+                        complexity=ComplexityLevel.high if step.get("review") else ComplexityLevel.medium,
+                    )
+                    model = route.model
+                    if route.routed:
+                        decisions.append(
+                            decision(
+                                "routing", step=step["id"], model=route.model,
+                                reason=route.reason, scores=route.scores,
+                            )
+                        )
+            result["model"] = model
             agent = make_agent(agent_def, result["name"])
             review_spec = step.get("review")
             max_revisions = int(review_spec["max_revisions"]) if review_spec else 0
