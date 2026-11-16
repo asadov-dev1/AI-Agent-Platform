@@ -14,7 +14,7 @@ import {
 
 import { apiRequest, ApiClientError } from '@/lib/api/client';
 import { loginUser, logoutUser, refreshToken, registerUser } from '@/lib/api/auth';
-import { clearStoredTokens, readStoredTokens, storeTokens } from '@/lib/auth/session';
+import { clearStoredTokens, readNativeRefreshToken, readStoredTokens, storeTokens } from '@/lib/auth/session';
 import type { AuthTokens, TokenResponse } from '@/types/api';
 
 type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
@@ -52,13 +52,29 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
   const refreshLockRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      const storedTokens = readStoredTokens();
+    let cancelled = false;
+    const timeoutId = window.setTimeout(async () => {
+      let storedTokens = readStoredTokens();
+      if (!storedTokens) {
+        // Native shells restore the session from OS-protected storage.
+        const nativeRefresh = await readNativeRefreshToken();
+        if (nativeRefresh) {
+          try {
+            storedTokens = persistAuth(await refreshToken(nativeRefresh));
+          } catch {
+            clearStoredTokens();
+          }
+        }
+      }
+      if (cancelled) return;
       setTokens(storedTokens);
       setStatus(storedTokens ? 'authenticated' : 'unauthenticated');
     }, 0);
 
-    return () => window.clearTimeout(timeoutId);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeoutId);
+    };
   }, []);
 
   const clearAuth = useCallback(() => {

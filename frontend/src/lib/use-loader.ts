@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SYNC_EVENT } from '@/lib/platform/runtime';
 
 import { useAuth } from '@/components/providers/auth-provider';
 
@@ -56,6 +57,13 @@ export function useLoader<T>(
     }, pollMs);
     return () => window.clearInterval(timer);
   }, [pollMs, run]);
+
+  // Another device changed something: refetch quietly.
+  useEffect(() => {
+    const onSync = () => { void run(); };
+    window.addEventListener(SYNC_EVENT, onSync);
+    return () => window.removeEventListener(SYNC_EVENT, onSync);
+  }, [run]);
 
   const reload = useCallback(async () => { setLoading(true); await run(); }, [run]);
   return { data, loading, error, reload };

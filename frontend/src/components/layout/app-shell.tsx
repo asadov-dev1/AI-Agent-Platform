@@ -68,6 +68,7 @@ export function AppShell({ children }: AppShellProps): ReactElement {
     { href: '/workflows', label: 'Workflows', active: pathname.startsWith('/workflows'), badge: 0 },
     { href: '/evaluations', label: 'Evaluations', active: pathname.startsWith('/evaluations'), badge: 0 },
     { href: '/notifications', label: 'Notifications', active: pathname.startsWith('/notifications'), badge: unread },
+    { href: '/devices', label: 'Devices', active: pathname.startsWith('/devices'), badge: 0 },
     { href: '/metrics', label: 'Metrics', active: pathname.startsWith('/metrics'), badge: 0 },
     ...(canAdmin ? [{ href: '/admin', label: 'Admin', active: pathname.startsWith('/admin'), badge: 0 }] : []),
   ];

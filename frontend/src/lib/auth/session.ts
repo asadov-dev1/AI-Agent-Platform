@@ -1,4 +1,5 @@
 import type { AuthTokens } from '@/types/api';
+import { getNativeBridge } from '@/lib/platform/runtime';
 
 export const ACCESS_TOKEN_STORAGE_KEY = 'ai_agent_platform_access_token';
 export const REFRESH_TOKEN_STORAGE_KEY = 'ai_agent_platform_refresh_token';
@@ -28,6 +29,16 @@ export function storeTokens(tokens: AuthTokens): void {
   window.sessionStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, tokens.accessToken);
   window.sessionStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, tokens.refreshToken);
   window.sessionStorage.setItem(TOKEN_TYPE_STORAGE_KEY, tokens.tokenType || 'bearer');
+  // Native shells keep only the (rotating) refresh token in OS-protected storage.
+  void getNativeBridge()?.secureSet(REFRESH_TOKEN_STORAGE_KEY, tokens.refreshToken).catch(() => undefined);
+}
+
+export async function readNativeRefreshToken(): Promise<string | null> {
+  try {
+    return (await getNativeBridge()?.secureGet(REFRESH_TOKEN_STORAGE_KEY)) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export function clearStoredTokens(): void {
@@ -38,4 +49,5 @@ export function clearStoredTokens(): void {
   window.sessionStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
   window.sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   window.sessionStorage.removeItem(TOKEN_TYPE_STORAGE_KEY);
+  void getNativeBridge()?.secureRemove(REFRESH_TOKEN_STORAGE_KEY).catch(() => undefined);
 }

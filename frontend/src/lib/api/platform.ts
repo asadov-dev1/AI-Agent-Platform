@@ -50,10 +50,35 @@ export const getFile = (r: Req, id: number) => get<FileItem>(r, `/api/v1/files/$
 export const getFileText = (r: Req, id: number) =>
   get<{ id: number; filename: string; status: string; text: string; truncated: boolean }>(r, `/api/v1/files/${id}/text`);
 export const deleteFile = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/files/${id}`);
-export function uploadFile(r: Req, projectId: number, file: File): Promise<FileItem> {
-  const body = new FormData();
-  body.append('file', file);
-  return r<FileItem>(`/api/v1/projects/${projectId}/files`, { method: 'POST', body });
+const UPLOAD_ATTEMPTS = 4;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryableUpload(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status;
+  // Network failures (no status) and transient server states retry;
+  // validation / auth / quota errors (4xx other than 408/429) never do.
+  return status === undefined ? !(error instanceof Error && error.message.startsWith('Authentication')) : status >= 500 || status === 408 || status === 429;
+}
+
+/** Upload with bounded exponential backoff; waits for connectivity between
+ *  attempts so flaky mobile networks do not fail the upload outright. */
+export async function uploadFile(r: Req, projectId: number, file: File): Promise<FileItem> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      await new Promise<void>((resolve) => window.addEventListener('online', () => resolve(), { once: true }));
+    }
+    const body = new FormData();
+    body.append('file', file);
+    try {
+      return await r<FileItem>(`/api/v1/projects/${projectId}/files`, { method: 'POST', body });
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableUpload(error) || attempt === UPLOAD_ATTEMPTS - 1) break;
+      await sleep(800 * 2 ** attempt);
+    }
+  }
+  throw lastError;
 }
 
 // --- agents & marketplace ---------------------------------------------------
