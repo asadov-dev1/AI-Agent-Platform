@@ -4,20 +4,27 @@ import { useState, type ReactElement } from 'react';
 
 import { DeveloperDocs } from '@/components/platform/developer-docs';
 import { DeveloperKeys } from '@/components/platform/developer-keys';
+import { DeveloperMarketplace } from '@/components/platform/developer-marketplace';
+import { DeveloperPublisher } from '@/components/platform/developer-publisher';
 import { DeveloperUsage } from '@/components/platform/developer-usage';
 import { DeveloperWebhooks } from '@/components/platform/developer-webhooks';
 import { PanelPage } from '@/components/ui/panel';
+import { getMe } from '@/lib/api/platform';
+import { useLoader } from '@/lib/use-loader';
 
 const TABS = [
   { id: 'docs', label: 'Docs & SDKs' },
   { id: 'keys', label: 'API keys' },
   { id: 'webhooks', label: 'Webhooks' },
   { id: 'usage', label: 'Usage' },
+  { id: 'marketplace', label: 'Marketplace' },
+  { id: 'publish', label: 'Publish' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
 
 export function DeveloperPanel(): ReactElement {
   const [tab, setTab] = useState<Tab>('docs');
+  const me = useLoader((r) => getMe(r));
   return (
     <PanelPage
       title="Developer"
@@ -36,6 +43,8 @@ export function DeveloperPanel(): ReactElement {
         {tab === 'keys' ? <DeveloperKeys /> : null}
         {tab === 'webhooks' ? <DeveloperWebhooks /> : null}
         {tab === 'usage' ? <DeveloperUsage /> : null}
+        {tab === 'marketplace' ? <DeveloperMarketplace /> : null}
+        {tab === 'publish' ? <DeveloperPublisher isAdmin={me.data?.role === 'admin'} /> : null}
       </div>
     </PanelPage>
   );

@@ -1,0 +1,39 @@
+# Marketplace & integrations (Phase 12)
+
+Generic listing layer on top of the existing custom-agent marketplace
+(`/api/v1/marketplace/agents`, unchanged). Kinds: `agent`, `tool`,
+`workflow_template`, `integration`.
+
+## Lifecycle
+Publisher registers (`POST /api/v1/publisher`) -> creates a listing
+(draft) -> adds a version (draft, validated) -> submits it (`in_review`,
+immutable, content-hashed) -> a moderator approves (`approved`, becomes the
+live version) or rejects. Later: new versions, `rollback` to an earlier
+approved version, `yank` a bad one (installs on it are suspended until they
+update). Moderators can suspend/restore/remove listings and suspend or
+verify publishers; every action is in `marketplace_moderation_events`
+(visible to the publisher) and `audit_logs`.
+
+## Security model
+* Capabilities are declared by the publisher and **derived** by the
+  platform from the content; any mismatch is rejected
+  (`app/marketplace/manifest.py`). Installers must accept exactly the
+  declared set; widening on update needs fresh consent.
+* Package content is data. Agents become a private `CustomAgent` for the
+  installer (same tool allow-list/approval rules), workflow templates a
+  normal workflow, integrations a connector driven by the platform's own
+  SSRF-hardened HTTP client. Tool packages are `runtime: sandbox` only and
+  are never executed in the API process.
+* Integration credentials are Fernet-encrypted (`MARKETPLACE_ENCRYPTION_KEY`,
+  or HKDF-derived from `APP_SECRET_KEY`), write-only, bound to one install,
+  invisible to publishers; install `config` rejects secret-shaped keys.
+* Publisher, admin and credential endpoints are outside the API-key
+  surface; only discovery/install use the existing `agents` scope.
+* Paid listings carry price metadata only; installing one returns 402.
+
+## Known limits
+* Marketplace **tool** packages can be published, moderated and installed
+  but have no invocation path yet (the sandbox bridge is a follow-up).
+* Integration health checks run on demand, not on a schedule.
+* No payments, payouts or usage-based billing; usage events are
+  attribution records only.
