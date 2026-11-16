@@ -165,7 +165,11 @@ class WorkflowService:
         return run
 
     async def start_goal_run(
-        self, user_id: int, payload: GoalRunRequest, request: Request | None = None
+        self,
+        user_id: int,
+        payload: GoalRunRequest,
+        request: Request | None = None,
+        config_extra: dict | None = None,
     ) -> WorkflowRun:
         """Queues an autonomous run: the worker plans the goal into a task
         DAG, delegates the steps, has critics review them and enforces the
@@ -187,6 +191,9 @@ class WorkflowService:
                 else payload.require_plan_approval
             ),
             "critic_model": payload.critic_model,
+            # Set by callers built on goal runs (the Research Lab's
+            # ``mode``); never taken from the request body.
+            **(config_extra or {}),
         }
         run = await self._repo.add_run(
             workflow_id=None,

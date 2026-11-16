@@ -119,3 +119,77 @@ Migration `d3e7f6a8b9c0` adds statuses `planned` and `paused`, `attempt`
 Not done / limits: pause is cooperative (between waves); parked runs are not
 auto-expired; verified only with mocked wire transport and scripted LLMs, no live
 provider call; no Playwright E2E for the new UI.
+
+
+## AI Research Lab (Phase 3)
+
+A research question becomes a saved, resumable, cited report. It is a layer over the
+goal-run system -- **no second execution engine**: a research is one
+`research_sessions` row plus the goal run (`research_sessions.run_id`,
+`config.mode = "research"`) that executes it. Plan approval/editing, pause, resume,
+retry, cancel, budgets, quotas, the job/outbox hand-off, project memory (recall and
+outcome saving) and notifications are the goal-run ones; the UI drives them through
+the existing `/api/v1/workflow-runs/{run_id}/...` endpoints.
+
+1. **Planning** (`app/agents/research_planner.py`): one LLM call proposes 2-10
+   subquestions by `depth` (quick/standard/deep; capped by `RESEARCH_MAX_SUBQUESTIONS`
+   and `WORKFLOW_MAX_STEPS`); invalid output is repaired once, then planning fails (no
+   invented plan). The DAG is built deterministically: one **Source Scout**
+   (`source_scout_agent`) step per subquestion, then a **Fact Checker**
+   (`fact_checker_agent`) step depending on all of them; every step carries a critic
+   review that checks claims against the tool-call record. The plan is an ordinary
+   `WorkflowDefinition`, so the user edits/approves it like any goal plan.
+2. **Source discovery**: new tools `web_search` (low risk; SearXNG or Brave, chosen by
+   the operator -- `RESEARCH_SEARCH_*`; unconfigured = a clear error, never invented
+   results; research start is refused with 409) and `web_read` (medium risk, no per-call
+   approval; reuses the SSRF-hardened fetch path of `http_fetch`, now shared as
+   `fetch_public_page`). Only the two research agents are granted them. The worker
+   parses the tools' output from the platform's own tool-call record
+   (`app/research/wire.py`, `app/workers/research_support.py`) into `research_sources`:
+   URL, title, publication date (provider metadata or the page's own meta tags, never
+   guessed), snippet, stored text, deduplicated per research by canonical-URL hash
+   (scheme/`www`/tracking params/fragment/query order ignored) with every discovery
+   (step, tool, query) kept as `provenance`. Sources appear live while agents work.
+3. **Verification** (`app/research/verification.py`, deterministic): an analyst model
+   proposes claims, each citing sources by id with a verbatim quote. A citation survives
+   only if the source is in this research's library **and the quote occurs in the stored
+   text**; otherwise it is dropped and counted. Status from evidence alone:
+   `unsupported` (no surviving citation), `contradicted` (a surviving contradicting
+   citation), `outdated` (time-sensitive and newest dated support older than
+   `RESEARCH_OUTDATED_AFTER_DAYS`), `single_source`, `verified` (>= 2 independent
+   sources: different registrable domains and different page content). A critic
+   (`EvidenceChallenger`, on the configured critic model/provider) attacks weak evidence;
+   its concerns annotate claims but never change a status.
+4. **Report**: structured JSON (`research_sessions.report`) -> one document model
+   (`app/research/report.py`): key findings, findings by section, conflicting evidence
+   (both sides quoted, reported as unresolved), unsupported claims (listed, excluded),
+   open questions, critic review, limitations, numbered sources. Claims are labelled
+   Fact / Estimate with their verification status; inline `[n]` citations are exactly a
+   claim's verified supporting sources. If the analyst fails or no sources were
+   collected the run **fails** with the reason (`report_status = failed`); a retry
+   re-runs only the report, not the finished steps.
+5. **Workspace**: history/search (`GET /api/v1/research?q=`), saved reports, source
+   library and claim search across all of a user's research (PostgreSQL full-text over
+   generated tsvector columns: `GET /research/sources?q=&domain=`, `GET /research/claims?q=&status=`,
+   `GET /research/sources/{id}` for the stored text), export
+   `GET /research/{id}/export?format=md|docx|pdf` (python-docx, reportlab; PDF uses
+   DejaVu Sans when installed -- added to the runtime image -- else Latin-1 only),
+   `POST /research/{id}/update` (new research linked by `parent_id`; the earlier library
+   is carried over, marked, and the agents are told to re-check rather than trust it).
+6. **Frontend** `/research`: new-research form, history, live progress (the shared
+   goal-run view: plan editor/approval, steps, controls, plus a live source list),
+   cited report with clickable citations, evidence viewer (verified quotes highlighted
+   in the stored source), library search, export buttons, update/rename/delete.
+
+Config: `RESEARCH_*` in `.env.example`. Tables/migration: `e4f8a7b9c0d1`
+(`research_sessions`, `research_sources`, `research_claims`; downgrade drops them).
+All reads are scoped by `owner_id`; other users get 404.
+
+Limits (disclosed): the analyst sees ~500-character excerpts of up to 60 sources, so
+quotes can only come from those excerpts; independence is a registrable-domain
+heuristic (no public-suffix list, ownership not checked); `web_read` is not restricted
+to search results (see the tool's docstring for the residual exfiltration-by-URL risk);
+tool calls are bounded by the existing 3 tool rounds and 5 s per call per agent step;
+verified only with scripted LLMs/search and no live provider or search backend; no
+Playwright E2E for the new page; nothing was deployed and no live data was touched
+(migration applied to the isolated `aiagent_test` database only).

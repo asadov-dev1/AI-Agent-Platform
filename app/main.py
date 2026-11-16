@@ -26,6 +26,7 @@ from app.api.routes import (
     notifications,
     prometheus,
     realtime,
+    research,
     sandbox,
     usage,
     workflows,
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
     app.include_router(agents.marketplace_router)
     app.include_router(workflows.router)
     app.include_router(workflows.runs_router)
+    app.include_router(research.router)
     app.include_router(evaluations.router)
     app.include_router(prometheus.router)
 

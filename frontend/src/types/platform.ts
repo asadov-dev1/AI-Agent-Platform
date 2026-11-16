@@ -318,3 +318,102 @@ export interface SystemOverview {
   agents: { custom_total: number; pending_review: number };
   usage_last_24h: { total_tokens: number; total_cost_usd: string };
 }
+
+// --- Research Lab ------------------------------------------------------------------
+export type ResearchDepth = 'quick' | 'standard' | 'deep';
+export type ClaimStatus = 'verified' | 'single_source' | 'contradicted' | 'outdated' | 'unsupported';
+
+export interface ResearchSummary {
+  id: number;
+  title: string;
+  question: string;
+  project_id: number | null;
+  parent_id: number | null;
+  run_id: number | null;
+  depth: ResearchDepth;
+  status: RunStatus | 'unknown';
+  report_status: 'pending' | 'ready' | 'failed';
+  source_count: number;
+  total_tokens: number;
+  cost_usd: string;
+  created_at: string;
+  updated_at: string;
+  report_generated_at: string | null;
+}
+
+export interface ReportCitation { source_id: number; quote: string }
+export interface ReportClaim {
+  id: number;
+  text: string;
+  kind: 'fact' | 'estimate';
+  status: ClaimStatus;
+  time_sensitive: boolean;
+  section: string;
+  supporting: ReportCitation[];
+  contradicting: ReportCitation[];
+  independent_domains: number;
+  note: string;
+  challenge: string | null;
+}
+export interface ReportSource {
+  id: number;
+  title: string;
+  url: string;
+  domain: string;
+  published_at: string | null;
+  retrieved_at: string;
+  fetched: boolean;
+}
+export interface ResearchReport {
+  title: string;
+  question: string;
+  generated_at: string;
+  claims: ReportClaim[];
+  sources: ReportSource[];
+  key_findings: number[];
+  open_questions: { question: string; why: string }[];
+  critic: { outcome: string; model?: string | null; concerns: number; note?: string };
+  stats: { sources_total: number; sources_cited: number; claims_total: number; claims_by_status: Record<string, number> };
+}
+export interface ReportBlock { kind: 'title' | 'h1' | 'h2' | 'p' | 'li'; text: string }
+
+export interface ResearchDetail extends ResearchSummary {
+  subquestions: { id: string; question: string; focus: string }[];
+  report: ResearchReport | null;
+  document: ReportBlock[] | null;
+  report_error: string | null;
+  run: { status: RunStatus; error: string | null } | null;
+}
+
+export interface ResearchSource {
+  id: number;
+  research_id: number;
+  url: string;
+  title: string;
+  domain: string;
+  published_at: string | null;
+  snippet: string;
+  fetched: boolean;
+  carried_from_id: number | null;
+  provenance: { step_id?: string; tool?: string; query?: string; at?: string; carried_from?: number }[];
+  retrieved_at: string;
+}
+export interface ResearchSourceDetail extends ResearchSource { content: string | null }
+
+export interface ResearchClaimItem {
+  id: number;
+  research_id: number;
+  claim_text: string;
+  kind: 'fact' | 'estimate';
+  status: ClaimStatus;
+  time_sensitive: boolean;
+  section: string;
+  supporting: ReportCitation[];
+  contradicting: ReportCitation[];
+  independent_domains: number;
+  note: string;
+  challenge: string | null;
+  created_at: string;
+}
+
+export type ExportFormat = 'md' | 'docx' | 'pdf';

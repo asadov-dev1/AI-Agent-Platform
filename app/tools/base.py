@@ -12,6 +12,8 @@ Built-in tools (app/tools/registry.py):
 * ``memory_search``, ``memory_save`` -- the user's long-term memory.
 * ``http_fetch`` -- fetches a public web page. High risk: every call
   needs the user's approval, and the fetch itself is SSRF-hardened.
+* ``web_search``, ``web_read`` -- Research Lab: provider-backed web search
+  and an approval-free read of one public page (same hardened fetch path).
 
 There is deliberately no "run arbitrary code" tool here; code execution
 exists only as the separate, container-isolated sandbox feature.

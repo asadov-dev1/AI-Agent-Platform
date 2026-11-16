@@ -58,7 +58,7 @@ async def test_unrestricted_agent_is_offered_all_tools():
 
     assert set(client.offered_tool_names) == {
         "calculator", "current_datetime", "project_file_search", "project_file_read",
-        "memory_search", "memory_save", "http_fetch",
+        "memory_search", "memory_save", "http_fetch", "web_search", "web_read",
     }
 
 

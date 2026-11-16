@@ -26,6 +26,7 @@ import html
 import ipaddress
 import re
 import socket
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -108,6 +109,70 @@ def to_plain_text(body: str, content_type: str) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", re.sub(r"\n\s*\n+", "\n", body)).strip()
 
 
+@dataclass(frozen=True)
+class FetchedPage:
+    host: str
+    path: str
+    content_type: str
+    body: str  # decoded, size-bounded, still markup (see to_plain_text)
+
+
+async def fetch_public_page(url: str) -> FetchedPage:
+    """The one hardened fetch path (see the module docstring), shared by
+    ``http_fetch`` and the Research Lab's ``web_read``. Raises
+    ToolExecutionError for anything the hardening refuses."""
+    settings = get_settings()
+    host, path = validate_url(url)
+    address = await resolve_public_address(host)
+    target = f"[{address}]" if ":" in address else address
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=settings.http_fetch_timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            async with client.stream(
+                "GET",
+                f"https://{target}{path}",
+                headers={
+                    "Host": host,
+                    "User-Agent": "ai-agent-platform-fetch/1.0",
+                    "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.1",
+                },
+                # Connect to the vetted IP, but present and verify the
+                # certificate for the real hostname.
+                extensions={"sni_hostname": host},
+            ) as response:
+                if 300 <= response.status_code < 400:
+                    location = response.headers.get("location", "")[:500]
+                    raise ToolExecutionError(
+                        f"The page redirects to {location!r}. Redirects are not followed."
+                    )
+                if response.status_code >= 400:
+                    raise ToolExecutionError(
+                        f"The server answered with status {response.status_code}."
+                    )
+                content_type = response.headers.get("content-type", "").lower()
+                if not content_type.startswith(_TEXT_TYPES):
+                    raise ToolExecutionError("The page is not a text document.")
+                received = bytearray()
+                async for chunk in response.aiter_bytes():
+                    received.extend(chunk)
+                    if len(received) >= settings.http_fetch_max_bytes:
+                        del received[settings.http_fetch_max_bytes :]
+                        break
+                encoding = response.encoding or "utf-8"
+    except httpx.HTTPError as exc:
+        raise ToolExecutionError("The page could not be fetched.") from exc
+
+    try:
+        body = bytes(received).decode(encoding, errors="replace")
+    except LookupError:
+        body = bytes(received).decode("utf-8", errors="replace")
+    return FetchedPage(host=host, path=path, content_type=content_type, body=body)
+
+
 class HttpFetchTool(Tool):
     id = "http_fetch"
     description = (
@@ -132,54 +197,6 @@ class HttpFetchTool(Tool):
     }
 
     async def execute(self, arguments: dict[str, Any], *args: Any) -> str:
-        settings = get_settings()
-        host, path = validate_url(arguments["url"])
-        address = await resolve_public_address(host)
-        target = f"[{address}]" if ":" in address else address
-
-        try:
-            async with httpx.AsyncClient(
-                timeout=settings.http_fetch_timeout_seconds,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                async with client.stream(
-                    "GET",
-                    f"https://{target}{path}",
-                    headers={
-                        "Host": host,
-                        "User-Agent": "ai-agent-platform-fetch/1.0",
-                        "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.1",
-                    },
-                    # Connect to the vetted IP, but present and verify the
-                    # certificate for the real hostname.
-                    extensions={"sni_hostname": host},
-                ) as response:
-                    if 300 <= response.status_code < 400:
-                        location = response.headers.get("location", "")[:500]
-                        raise ToolExecutionError(
-                            f"The page redirects to {location!r}. Redirects are not followed."
-                        )
-                    if response.status_code >= 400:
-                        raise ToolExecutionError(
-                            f"The server answered with status {response.status_code}."
-                        )
-                    content_type = response.headers.get("content-type", "").lower()
-                    if not content_type.startswith(_TEXT_TYPES):
-                        raise ToolExecutionError("The page is not a text document.")
-                    received = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        received.extend(chunk)
-                        if len(received) >= settings.http_fetch_max_bytes:
-                            del received[settings.http_fetch_max_bytes :]
-                            break
-                    encoding = response.encoding or "utf-8"
-        except httpx.HTTPError as exc:
-            raise ToolExecutionError("The page could not be fetched.") from exc
-
-        try:
-            body = bytes(received).decode(encoding, errors="replace")
-        except LookupError:
-            body = bytes(received).decode("utf-8", errors="replace")
-        text = to_plain_text(body, content_type)[:_OUTPUT_MAX_CHARS]
-        return f"{UNTRUSTED_NOTE}\nSource: https://{host}{path[:200]}\n{text}"
+        page = await fetch_public_page(arguments["url"])
+        text = to_plain_text(page.body, page.content_type)[:_OUTPUT_MAX_CHARS]
+        return f"{UNTRUSTED_NOTE}\nSource: https://{page.host}{page.path[:200]}\n{text}"

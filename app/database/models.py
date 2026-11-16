@@ -35,3 +35,4 @@ from app.domain.memory.models import Memory  # noqa: F401
 from app.domain.agents.models import AgentInstall, CustomAgent  # noqa: F401
 from app.domain.workflows.models import Workflow, WorkflowRun  # noqa: F401
 from app.domain.evaluations.models import EvaluationRun, EvaluationSuite  # noqa: F401
+from app.domain.research.models import ResearchClaim, ResearchSession, ResearchSource  # noqa: F401

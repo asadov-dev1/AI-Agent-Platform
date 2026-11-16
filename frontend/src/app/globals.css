@@ -1446,3 +1446,6 @@ select:focus-visible {
 .progress-bar > span { display: block; height: 100%; background: var(--accent); }
 .approval-actions { display: flex; gap: 0.5rem; margin-top: 0.4rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.report-item { padding-left: 0.5rem; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.report-cite { font-size: 0.75em; vertical-align: super; margin: 0 0.1em; text-decoration: none; }
+.report-cite:focus-visible { outline: 2px solid currentColor; }

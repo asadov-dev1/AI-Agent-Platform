@@ -39,6 +39,8 @@ from sqlalchemy import update
 from app.agents.base_agent import BaseAgent
 from app.agents.model_router import ModelRouter
 from app.agents.planner import Planner
+from app.agents.research_analyst import ResearchError
+from app.agents.research_planner import ResearchPlanner
 from app.agents.critic import CriticPanel
 from app.agents.merger import Merger
 from app.clients.llm.base import LLMUsage
@@ -49,6 +51,7 @@ from app.core.exceptions import AppError, ProviderError, QuotaExceededError
 from app.core.logging import get_logger
 from app.domain.workflows.models import LIVE_RUN_STATUSES, OPEN_RUN_STATUSES, RunStatus, WorkflowRun
 from app.repositories.approval_repository import ApprovalRepository
+from app.repositories.research_repository import ResearchRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.services.agent_catalog_service import AgentCatalogService
 from app.schemas.review import ToolEvidence
@@ -69,6 +72,7 @@ from app.workers.goal_support import (
     remember_outcome,
 )
 from app.workers.jobs import JobHandler, register_job_handler
+from app.workers.research_support import finalize_research, ingest_tool_evidence
 
 logger = get_logger(__name__)
 
@@ -208,6 +212,12 @@ async def _run(session, job) -> None:
     # Requests left by a previous attempt (its worker died) are moot.
     await ApprovalRepository(session).expire_for_workflow_run(run.id)
     catalog = AgentCatalogService(session, settings)
+    # Research Lab runs: the research session this goal run executes for.
+    research = (
+        await ResearchRepository(session).get_by_run(run.id)
+        if is_goal and run_config.get("mode") == "research"
+        else None
+    )
 
     router = ModelRouter(settings)
     default_model = settings.model_for_medium_complexity
@@ -314,15 +324,30 @@ async def _run(session, job) -> None:
             # Planning phase: decompose, delegate and persist the plan
             # once. A resumed attempt finds it and skips this block.
             try:
-                plan = await Planner(
-                    llm, model=settings.goal_planner_model or default_model
-                ).plan(
-                    run.goal or run.input,
-                    await catalog.list_usable(run.user_id),
-                    max_steps=settings.workflow_max_steps,
-                    max_revisions=int((run.budget or {}).get("max_revisions", 0)),
-                    context=memory_text,
-                )
+                if research is not None:
+                    plan = await ResearchPlanner(
+                        llm, model=settings.goal_planner_model or default_model
+                    ).plan(
+                        research.question,
+                        depth=research.depth,
+                        max_subquestions=settings.research_max_subquestions,
+                        max_steps=settings.workflow_max_steps,
+                        max_revisions=int((run.budget or {}).get("max_revisions", 0)),
+                        context="\n".join(
+                            part for part in (memory_text, run_config.get("update_context") or "") if part
+                        ),
+                    )
+                    research.subquestions = plan.subquestions
+                else:
+                    plan = await Planner(
+                        llm, model=settings.goal_planner_model or default_model
+                    ).plan(
+                        run.goal or run.input,
+                        await catalog.list_usable(run.user_id),
+                        max_steps=settings.workflow_max_steps,
+                        max_revisions=int((run.budget or {}).get("max_revisions", 0)),
+                        context=memory_text,
+                    )
             except AppError as exc:
                 await repo.transition(
                     run.id,
@@ -497,6 +522,12 @@ async def _run(session, job) -> None:
                         add_usage(usage, result)
                         reply = reply[:_STEP_OUTPUT_MAX_CHARS]
                         result["evidence"] = _evidence_digest(recorder.items)
+                        if research is not None:
+                            async with db_lock:
+                                await ingest_tool_evidence(
+                                    session, settings, research, step["id"], recorder.items
+                                )
+                                await session.commit()
                         if not review_spec:
                             break
                         task = (
@@ -643,7 +674,29 @@ async def _run(session, job) -> None:
     step_results = [results[step["id"]] for step in steps]
     succeeded = failed_step is None and not pending
     output = final_output(steps, outputs) if succeeded else None
-    if is_goal and succeeded:
+    finalize_error: str | None = None
+    if is_goal and succeeded and research is not None:
+        try:
+            output, report_usage = await finalize_research(
+                session,
+                settings,
+                research,
+                [(results[s["id"]]["name"], outputs[s["id"]]) for s in steps if s["id"] in outputs],
+                analyst_client=llm,
+                analyst_model=settings.research_analyst_model or default_model,
+                critic_client=critic.client,
+                critic_model=critic.model,
+            )
+            total.input_tokens += report_usage.input_tokens
+            total.output_tokens += report_usage.output_tokens
+            total.total_tokens += report_usage.total_tokens
+            decisions.append(decision("research_report", sources=await ResearchRepository(session).count_sources(research.id)))
+        except ResearchError as exc:
+            succeeded = False
+            output = None
+            finalize_error = f"Report generation failed: {exc.message}"
+            decisions.append(decision("research_report_failed", error=exc.message[:300]))
+    elif is_goal and succeeded:
         output = await _merge_branches(steps, results, outputs, output or "", run, critic, decisions, total, default_model)
     if is_goal:
         if failed_step:
@@ -663,6 +716,8 @@ async def _run(session, job) -> None:
         error=(
             None
             if succeeded
+            else finalize_error
+            if finalize_error
             else f"Step '{failed_step['name']}' failed: {failed_step['error']}"
             if failed_step
             else f"Stopped: {stop_reason}" if stop_reason

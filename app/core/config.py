@@ -389,6 +389,37 @@ class Settings(BaseSettings):
             raise ValueError("GOAL_CRITIC_API_KEY requires GOAL_CRITIC_BASE_URL")
         return self
 
+    # ------------------------------------------------------------------
+    # Research Lab (app/services/research_service.py, app/tools/web_search_tool.py).
+    # Web search needs an operator-configured provider; without one the
+    # web_search tool reports "not configured" and a research run is
+    # refused up front -- results are never invented.
+    #   searxng: a self-hosted SearXNG instance (JSON format enabled)
+    #   brave:   Brave Search API (needs RESEARCH_SEARCH_API_KEY)
+    research_search_provider: str = Field(default="", pattern=r"^(|searxng|brave)$")
+    research_search_url: str | None = None  # SearXNG base URL (operator-trusted)
+    research_search_api_key: str | None = None
+    research_search_timeout_seconds: float = Field(default=4.0, gt=0, le=5)
+    research_search_max_results: int = Field(default=8, ge=1, le=20)
+    research_read_max_chars: int = Field(default=12_000, ge=1000, le=50_000)
+    # Library caps (per research) and stored text per source.
+    research_max_sources: int = Field(default=120, ge=10, le=1000)
+    research_source_content_chars: int = Field(default=20_000, ge=1000, le=100_000)
+    # A time-sensitive claim whose newest supporting source is older than
+    # this is reported as outdated.
+    research_outdated_after_days: int = Field(default=730, ge=30, le=7300)
+    research_max_subquestions: int = Field(default=6, ge=2, le=10)
+    research_max_active_per_user: int = Field(default=3, ge=1, le=20)
+    research_analyst_model: str | None = None
+
+    @model_validator(mode="after")
+    def _research_search_is_complete(self) -> "Settings":
+        if self.research_search_provider == "searxng" and not self.research_search_url:
+            raise ValueError("RESEARCH_SEARCH_PROVIDER=searxng requires RESEARCH_SEARCH_URL")
+        if self.research_search_provider == "brave" and not self.research_search_api_key:
+            raise ValueError("RESEARCH_SEARCH_PROVIDER=brave requires RESEARCH_SEARCH_API_KEY")
+        return self
+
     # Evaluations
     evaluation_max_cases: int = Field(default=25, gt=0, le=100)
     evaluation_run_timeout_seconds: float = Field(default=900.0, gt=0)

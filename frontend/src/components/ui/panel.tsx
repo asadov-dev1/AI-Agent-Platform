@@ -47,10 +47,10 @@ export function Empty({ children }: { children: ReactNode }): ReactElement {
 }
 
 const TONES: Record<string, string> = {
-  completed: 'ok', ready: 'ok', approved: 'ok', success: 'ok', installed: 'ok',
-  failed: 'bad', rejected: 'bad', denied: 'bad', failure: 'bad', expired: 'bad',
+  completed: 'ok', ready: 'ok', verified: 'ok', approved: 'ok', success: 'ok', installed: 'ok',
+  failed: 'bad', contradicted: 'bad', unsupported: 'bad', rejected: 'bad', denied: 'bad', failure: 'bad', expired: 'bad',
   running: 'warn', processing: 'warn', queued: 'warn', pending: 'warn', uploaded: 'warn',
-  planned: 'warn', paused: 'warn',
+  planned: 'warn', paused: 'warn', single_source: 'warn', outdated: 'warn',
 };
 
 export function Badge({ value }: { value: string }): ReactElement {

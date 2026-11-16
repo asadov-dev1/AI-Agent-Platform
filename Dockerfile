@@ -33,7 +33,7 @@ FROM python:3.12-slim AS runtime
 # docker-compose.yml), keeping the runtime image minimal.
 # docker-cli is installed for sandbox worker to spawn containers.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libpq5 docker.io docker-cli \
+    && apt-get install -y --no-install-recommends libpq5 docker.io docker-cli fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser
 

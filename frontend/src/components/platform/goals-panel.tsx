@@ -5,14 +5,12 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 import { useAuth } from '@/components/providers/auth-provider';
 import { getAgents, getModels } from '@/lib/api/catalog';
 import { listProjects } from '@/lib/api/workspaces';
-import {
-  cancelWorkflowRun, decideGoalPlan, editGoalPlan, listApprovals, listWorkflowRuns, pauseWorkflowRun,
-  resumeWorkflowRun, retryWorkflowRun, startGoalRun,
-} from '@/lib/api/platform';
+import { listApprovals, listWorkflowRuns, startGoalRun } from '@/lib/api/platform';
+import { useGoalRunActions } from '@/lib/use-goal-run-actions';
 import { useAction, useLoader } from '@/lib/use-loader';
-import type { RunBudget, WorkflowRun, WorkflowStepDef } from '@/types/platform';
+import type { RunBudget } from '@/types/platform';
 import { Card, Empty, ErrorNote, Loading, PanelPage } from '@/components/ui/panel';
-import { GoalRunView, type GoalRunActions } from '@/components/platform/goal-run-view';
+import { GoalRunView } from '@/components/platform/goal-run-view';
 
 export function GoalsPanel(): ReactElement {
   const { requestAuthenticated: r } = useAuth();
@@ -53,29 +51,7 @@ export function GoalsPanel(): ReactElement {
 
   const reloadAll = async () => { await Promise.all([runs.reload(), pending.reload()]); };
 
-  const actionsFor = (run: WorkflowRun): GoalRunActions => ({
-    busy,
-    onCancel: () => void act(() => cancelWorkflowRun(r, run.id)).then(reloadAll),
-    onPause: () => void act(() => pauseWorkflowRun(r, run.id)).then(reloadAll),
-    onResume: () => void act(() => resumeWorkflowRun(r, run.id)).then(reloadAll),
-    onRetry: () => {
-      // A run that stopped on a limit needs a higher ceiling to go on.
-      const stopped = run.error?.startsWith('Stopped: ') && run.budget;
-      const raise: Partial<RunBudget> | undefined = stopped && run.budget
-        ? run.error?.includes('Cost')
-          ? { max_cost_usd: Math.ceil((run.budget.max_cost_usd ?? 1) * 1.5 * 100) / 100 }
-          : run.error?.includes('Token') ? { max_tokens: Math.ceil(run.budget.max_tokens * 1.5) } : undefined
-        : undefined;
-      void act(() => retryWorkflowRun(r, run.id, raise)).then(reloadAll);
-    },
-    onSavePlan: async (steps: WorkflowStepDef[]) => {
-      const ok = await act(() => editGoalPlan(r, run.id, steps));
-      await reloadAll();
-      return ok;
-    },
-    onApprovePlan: async () => { const ok = await act(() => decideGoalPlan(r, run.id, 'approve')); await reloadAll(); return ok; },
-    onRejectPlan: async (reason: string) => { const ok = await act(() => decideGoalPlan(r, run.id, 'reject', reason)); await reloadAll(); return ok; },
-  });
+  const actionsFor = useGoalRunActions(act, busy, reloadAll);
 
   return (
     <PanelPage title="Goals" description="Describe an objective. The platform plans it into steps, lets you review and edit the plan, delegates each step to a suitable agent, has an independent critic check the important ones, and stops at your budget. You can pause, resume or cancel at any time; failed runs resume without repeating finished steps.">
