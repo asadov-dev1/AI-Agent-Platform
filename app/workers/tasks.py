@@ -1737,6 +1737,14 @@ def purge_sync_tombstones(self: Task) -> int:
     return run_async(purge_expired_tombstones)
 
 
+@celery_app.task(name="app.workers.tasks.check_integration_health", bind=True)
+def check_integration_health(self: Task) -> int:
+    """Periodic: probe enabled marketplace integrations that are due."""
+    from app.services.integration_service import run_due_health_checks
+
+    return run_async(lambda: run_due_health_checks(get_settings().integration_health_interval_seconds))
+
+
 @celery_app.task(name="app.workers.tasks.dispatch_scheduled_workflows", bind=True)
 def dispatch_scheduled_workflows(self: Task) -> int:
     """Periodic: start a run for every enabled workflow whose schedule is due."""

@@ -96,6 +96,12 @@ celery_app.conf.update(
             "schedule": 6 * 3600,
             "options": {"queue": "chat", "expires": 12 * 3600},
         },
+        # Marketplace integration health sweep (app/services/integration_service.py).
+        "check-integration-health": {
+            "task": "app.workers.tasks.check_integration_health",
+            "schedule": settings.integration_health_interval_seconds,
+            "options": {"queue": "chat", "expires": settings.integration_health_interval_seconds},
+        },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker
         # and the workspace root. Stale ticks are dropped, as above.

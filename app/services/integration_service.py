@@ -28,10 +28,13 @@ from app.domain.marketplace.models import (
     Listing,
     Version,
 )
+from app.core.logging import get_logger
+from app.database.session import new_worker_session_context
 from app.marketplace import safe_http
 from app.marketplace.secret_box import SecretBoxError, hint, seal, unseal
 from app.services.marketplace_install_service import MarketplaceInstallService
 
+logger = get_logger(__name__)
 _STATE_TTL_SECONDS = 600
 _TOKEN_REFRESH_MARGIN = timedelta(seconds=60)
 
@@ -242,13 +245,11 @@ class IntegrationService:
             blob = self._open(await self._credential(install.id))
         return {auth["header"]: f"{auth['prefix']}{blob['access_token']}"}
 
-    async def health_check(self, install_id: int, user_id: int) -> dict:
-        install, _, content = await self._context(install_id, user_id)
-        self._require_enabled(install)
-        headers = await self._auth_headers(install, content)
+    async def _probe(self, install: Install, content: dict) -> None:
         check = content["health_check"]
         status, detail = "unhealthy", ""
         try:
+            headers = await self._auth_headers(install, content)
             result = await safe_http.request("GET", content["base_url"].rstrip("/") + check["path"], headers=headers)
             if result.status in check["expected_status"]:
                 status = "healthy"
@@ -256,8 +257,47 @@ class IntegrationService:
                 detail = f"Unexpected status {result.status}"
         except safe_http.ConnectorHttpError as exc:
             detail = str(exc)[:200]
+        except (ConflictError, ValidationAppError) as exc:
+            detail = exc.message[:200]
         install.health_status = status
         install.health_detail = detail or None
         install.health_checked_at = datetime.now(timezone.utc)
         await self._session.flush()
+
+    async def health_check(self, install_id: int, user_id: int) -> dict:
+        install, _, content = await self._context(install_id, user_id)
+        self._require_enabled(install)
+        await self._auth_headers(install, content)  # surfaces "no credentials" to the caller
+        await self._probe(install, content)
         return await self.status(install_id, user_id)
+
+
+async def run_due_health_checks(interval_seconds: int, batch: int = 50) -> int:
+    """Scheduled sweep: probes enabled integration installs never checked
+    or last checked more than ``interval_seconds`` ago. Each install is
+    probed in its own transaction so one failure cannot affect another;
+    installs missing credentials are recorded unhealthy, not skipped."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=interval_seconds)
+    async with new_worker_session_context() as session:
+        ids = list((await session.execute(
+            select(Install.id).join(Listing, Listing.id == Install.listing_id)
+            .where(Listing.kind == "integration", Install.status == InstallStatus.enabled.value,
+                   (Install.health_checked_at.is_(None)) | (Install.health_checked_at < cutoff))
+            .order_by(Install.health_checked_at.asc().nullsfirst()).limit(batch)
+        )).scalars())
+    done = 0
+    for install_id in ids:
+        try:
+            async with new_worker_session_context() as session:
+                install = (await session.execute(
+                    select(Install).where(Install.id == install_id).with_for_update(skip_locked=True)
+                )).scalar_one_or_none()
+                if install is None or install.status != InstallStatus.enabled.value:
+                    continue
+                version = (await session.execute(select(Version).where(Version.id == install.version_id))).scalar_one()
+                await IntegrationService(session)._probe(install, version.content)
+                await session.commit()
+                done += 1
+        except Exception:  # noqa: BLE001 - one bad install must not stop the sweep
+            logger.warning("integration_health_sweep_failed", exc_info=True)
+    return done

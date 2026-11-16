@@ -22,6 +22,8 @@ from app.schemas.marketplace import (
     InstallResponse,
     InstallUpdateRequest,
     InstallUpgradeRequest,
+    ToolInvokeRequest,
+    ToolInvokeResponse,
     ListingDetail,
     ListingResponse,
     ReviewRequest,
@@ -29,6 +31,7 @@ from app.schemas.marketplace import (
 )
 from app.services.marketplace_discovery_service import MarketplaceDiscoveryService
 from app.services.marketplace_install_service import MarketplaceInstallService
+from app.services.marketplace_tool_service import MarketplaceToolService
 
 router = APIRouter(prefix="/api/v1/marketplace", tags=["marketplace"])
 _settings = get_settings()
@@ -204,3 +207,18 @@ async def uninstall(
 ) -> None:
     await MarketplaceInstallService(session).uninstall(install_id, current_user.id)
     await session.commit()
+
+
+@router.post("/installs/{install_id}/invoke", response_model=ToolInvokeResponse, status_code=status.HTTP_202_ACCEPTED)
+async def invoke_tool(
+    install_id: IdPath, payload: ToolInvokeRequest, current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate: None = Depends(rate_limiter("sandbox_create", _settings.rate_limit_sandbox_create_per_minute)),
+) -> dict:
+    """Runs an installed tool package in the sandbox; poll
+    ``GET /api/v1/sandbox/{sandbox_id}`` for the result."""
+    sandbox = await MarketplaceToolService(session).invoke(
+        install_id, current_user.id, payload.project_id, payload.input
+    )
+    await session.commit()
+    return {"sandbox_id": sandbox.id, "status": sandbox.status}

@@ -186,6 +186,7 @@ class Settings(BaseSettings):
     # database round-trip, so a live execution is never reaped.
     sandbox_reaper_grace_seconds: float = Field(default=120.0, ge=60)
     sandbox_reaper_interval_seconds: float = Field(default=60.0, gt=0)
+    integration_health_interval_seconds: int = Field(default=900, ge=60)
     sandbox_reaper_batch_size: int = Field(default=20, gt=0, le=100)
 
     # Maximum simultaneously open SSE streams per user (see

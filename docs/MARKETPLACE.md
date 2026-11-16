@@ -31,9 +31,24 @@ verify publishers; every action is in `marketplace_moderation_events`
   surface; only discovery/install use the existing `agents` scope.
 * Paid listings carry price metadata only; installing one returns 402.
 
+## Tool packages and health sweeps
+* `POST /api/v1/marketplace/installs/{id}/invoke` (`{project_id, input}`)
+  validates the input against the package `input_schema`, checks the
+  install is enabled and holds `sandbox:execute`, requires a project the
+  caller can access, and queues an ordinary sandbox run (offline,
+  confined, platform timeout of 30 s, max 3 active runs per user). The
+  tool reads `TOOL_INPUT_FILE` (also `argv[1]`) and prints its result;
+  poll `GET /api/v1/sandbox/{sandbox_id}`. Runs are recorded as
+  `tool_run` usage events.
+* Celery beat task `check-integration-health` probes enabled integration
+  installs not checked within `INTEGRATION_HEALTH_INTERVAL_SECONDS`
+  (default 900), one transaction per install; missing credentials are
+  recorded as unhealthy.
+
 ## Known limits
-* Marketplace **tool** packages can be published, moderated and installed
-  but have no invocation path yet (the sandbox bridge is a follow-up).
-* Integration health checks run on demand, not on a schedule.
+* Marketplace tools are invoked explicitly by the user/API; they are not
+  yet offered to agents as callable tools.
+* Result retrieval for tool runs reuses the sandbox endpoints (no
+  tool-specific result schema).
 * No payments, payouts or usage-based billing; usage events are
   attribution records only.

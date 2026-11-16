@@ -273,3 +273,14 @@ class ListingAnalytics(BaseModel):
 class PublisherAnalytics(BaseModel):
     listings: list[ListingAnalytics]
     daily_usage_30d: list[dict]
+
+
+class ToolInvokeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: int = Field(ge=1)
+    input: dict = Field(default_factory=dict)
+
+
+class ToolInvokeResponse(BaseModel):
+    sandbox_id: int
+    status: str

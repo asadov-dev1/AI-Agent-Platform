@@ -492,3 +492,90 @@ async def test_agent_run_is_attributed_to_publisher(client, db_session):
     await db_session.commit()
     usage = (await client.get("/api/v1/publisher/analytics", headers=pub)).json()["listings"][0]["usage_30d"]
     assert usage == {"install": 1, "agent_run": 1}
+
+
+TOOL = {"runtime": "sandbox", "language": "python", "description": "echo", "code": "print('hi')",
+        "input_schema": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}}
+
+
+async def test_tool_package_invocation_runs_in_sandbox(client, db_session):
+    from tests.platform_helpers import create_project
+
+    pub, other, buyer, admin = await _people(client, db_session)
+    tid = (await _listing(client, pub, slug="echo-tool", kind="tool"))["id"]
+    await _publish(client, pub, admin, tid, content=TOOL, caps=["sandbox:execute"])
+    # Consent to sandbox execution is required to install.
+    await _install(client, buyer, tid, caps=[], expect=422)
+    install = await _install(client, buyer, tid, caps=["sandbox:execute"])
+    url = f"/api/v1/marketplace/installs/{install['id']}/invoke"
+    project = await create_project(client, buyer)
+
+    # Input is validated against the package schema; the project must be the caller's.
+    assert (await client.post(url, json={"project_id": project, "input": {}}, headers=buyer)).status_code == 422
+    assert (await client.post(url, json={"project_id": project, "input": {"text": 5}}, headers=buyer)).status_code == 422
+    other_project = await create_project(client, other)
+    assert (await client.post(url, json={"project_id": other_project, "input": {"text": "x"}}, headers=buyer)).status_code == 404
+    # Other users cannot invoke someone else's install.
+    assert (await client.post(url, json={"project_id": other_project, "input": {"text": "x"}}, headers=other)).status_code == 404
+
+    ok = await client.post(url, json={"project_id": project, "input": {"text": "hello"}}, headers=buyer)
+    assert ok.status_code == 202, ok.text
+    sandbox = (await db_session.execute(
+        text("SELECT runtime, files, environment, user_id, project_id, status FROM sandboxes WHERE id=:i"),
+        {"i": ok.json()["sandbox_id"]})).one()
+    assert sandbox.runtime == "python" and sandbox.status == "queued" and sandbox.project_id == project
+    assert set(sandbox.files) == {"tool.py", "input.json"} and "TOOL_INPUT_FILE" in sandbox.environment
+    usage = (await db_session.execute(text("SELECT count(*) FROM marketplace_usage_events WHERE event='tool_run'"))).scalar_one()
+    assert usage == 1
+    queued = (await db_session.execute(text("SELECT count(*) FROM outbox WHERE sandbox_id=:i"), {"i": ok.json()["sandbox_id"]})).scalar_one()
+    assert queued == 1
+
+    # A disabled install cannot run.
+    await client.patch(f"/api/v1/marketplace/installs/{install['id']}", json={"enabled": False}, headers=buyer)
+    assert (await client.post(url, json={"project_id": project, "input": {"text": "x"}}, headers=buyer)).status_code == 409
+
+
+def test_tool_input_validation_rules():
+    from app.core.exceptions import ValidationAppError
+    from app.services.marketplace_tool_service import validate_input
+
+    schema = {"required": ["n"], "properties": {"n": {"type": "integer"}, "f": {"type": "boolean"}}}
+    assert validate_input(schema, {"n": 3, "f": True}) == {"n": 3, "f": True}
+    for bad in ([], "x", {}, {"n": True}, {"n": 1.5}, {"n": 1, "f": 1}, {"n": 1, "pad": "x" * 70000}):
+        with pytest.raises(ValidationAppError):
+            validate_input(schema, bad)
+
+
+async def test_scheduled_integration_health_sweep(client, db_session, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.services import integration_service
+    from app.services.integration_service import run_due_health_checks
+
+    @asynccontextmanager
+    async def shared_session():  # worker sessions cannot see the test's open transaction
+        yield db_session
+    monkeypatch.setattr(integration_service, "new_worker_session_context", shared_session)
+
+    pub, _, buyer, admin = await _people(client, db_session)
+    lid = (await _listing(client, pub, slug="svc-sweep", kind="integration"))["id"]
+    await _publish(client, pub, admin, lid, content=INTEGRATION_CONTENT, caps=INTEGRATION_CAPS)
+    install = await _install(client, buyer, lid, caps=INTEGRATION_CAPS)
+    iid = install["id"]
+    await client.put(f"/api/v1/integrations/{iid}/credentials", json={"api_key": "sk-test-SWEEPKEY-9999"}, headers=buyer)
+    await db_session.commit()
+
+    async def ok(*a, **k):
+        return safe_http.HttpResult(200, "ok")
+    monkeypatch.setattr(safe_http, "request", ok)
+    assert await run_due_health_checks(900) == 1
+    assert (await client.get(f"/api/v1/integrations/{iid}", headers=buyer)).json()["health_status"] == "healthy"
+    # Fresh result: not due again until the interval passes.
+    assert await run_due_health_checks(900) == 0
+
+    # Credentials removed: the sweep records unhealthy instead of failing.
+    await client.delete(f"/api/v1/integrations/{iid}/credentials", headers=buyer)
+    await db_session.commit()
+    assert await run_due_health_checks(0) == 1
+    status = (await client.get(f"/api/v1/integrations/{iid}", headers=buyer)).json()
+    assert status["health_status"] == "unhealthy" and status["health_detail"]
