@@ -46,3 +46,32 @@ cd frontend && npx tsc --noEmit && npm run lint && npm test && npm run build
 PLAYWRIGHT_SKIP_WEBSERVER=1 npx playwright test tests/platform-pages.spec.ts   # needs the stack + `next start -p 3000`
 ```
 Never run pytest against the live `.env` (the suite truncates tables). LLM and embedding providers are blocked/stubbed in tests.
+
+## Autonomous goal runs (Phase 2)
+
+`POST /api/v1/workflow-runs/goal` `{goal, project_id?, budget?}` queues a run with
+`trigger='goal'` (no stored workflow). The `workflow_run` job handler:
+
+1. **Plans** (`app/agents/planner.py`): one LLM call decomposes the goal into a
+   `WorkflowDefinition` DAG, delegating each step to an agent from the user's own
+   catalog (`AgentCatalogService.list_usable`). An invalid plan is repaired once,
+   then the run fails (`Planning failed: ...`); no default plan is invented.
+2. **Shares context**: every delegated agent receives the goal, the live plan and
+   recalled project memory (delimited as data). The outcome of a successful run is
+   saved back as a `summary` memory for the project.
+3. **Reviews**: a step with `review: {criteria, max_revisions}` is checked by an
+   independent critic (`Reviewer`) that is given the platform's own tool-call record
+   as evidence. A rejection re-runs the step with the feedback, up to `max_revisions`;
+   then the step fails.
+4. **Enforces budgets** before each wave and each revision: `max_tokens`,
+   `max_duration_seconds` (absolute `deadline_at`), user quota. Ceilings/defaults:
+   `GOAL_*` settings; concurrent goal runs per user: `GOAL_MAX_ACTIVE_RUNS_PER_USER`.
+   Cancellation uses the existing run cancel. Steps already in flight when a token
+   budget is reached may overshoot by their own usage.
+5. **Recovers**: plan and step outputs are durable; `POST /workflow-runs/{id}/retry`
+   (optional `{budget}`) and the stale-job reaper resume without re-planning or
+   re-running completed steps. Every plan, delegation, review verdict, budget stop and
+   resume is appended to `workflow_runs.decisions`.
+
+Frontend: `/goals` (plan, per-step status/review, budget meter, decision log, cancel,
+resume). Migration `c2d6e5f7a8b9`.

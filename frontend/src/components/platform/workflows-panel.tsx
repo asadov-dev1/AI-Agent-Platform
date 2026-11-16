@@ -4,7 +4,7 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
 import {
-  cancelWorkflowRun, createWorkflow, deleteWorkflow, listWorkflowRuns, listWorkflows, runWorkflow, updateWorkflow,
+  cancelWorkflowRun, createWorkflow, deleteWorkflow, listWorkflowRuns, listWorkflows, retryWorkflowRun, runWorkflow, updateWorkflow,
 } from '@/lib/api/platform';
 import { useAction, useLoader } from '@/lib/use-loader';
 import type { WorkflowRun, WorkflowStepDef } from '@/types/platform';
@@ -111,6 +111,9 @@ export function WorkflowsPanel(): ReactElement {
             <RunView run={run} />
             {run.status === 'queued' || run.status === 'running'
               ? <div><button type="button" className="button-secondary panel-button-sm" disabled={busy} onClick={() => void act(() => cancelWorkflowRun(r, run.id)).then(() => runs.reload())}>Cancel run</button></div>
+              : null}
+            {run.status === 'failed'
+              ? <div><button type="button" className="button-secondary panel-button-sm" disabled={busy} onClick={() => void act(() => retryWorkflowRun(r, run.id)).then(() => runs.reload())}>Retry (keeps finished steps)</button></div>
               : null}
           </div>
         ))}

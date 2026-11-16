@@ -242,3 +242,13 @@ async def test_goal_run_limits_isolation_and_cancel(independent_session_client, 
     ).status_code == 422
     cancelled = await client.post(f"/api/v1/workflow-runs/{first['id']}/cancel", headers=headers)
     assert cancelled.json()["status"] == "cancelled"
+
+
+async def test_list_runs_filters_by_trigger(independent_session_client, independent_session):
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "goal_filter")
+    run, _ = await _start(client, session, headers)
+    goal_only = (await client.get("/api/v1/workflow-runs?trigger=goal", headers=headers)).json()
+    manual_only = (await client.get("/api/v1/workflow-runs?trigger=manual", headers=headers)).json()
+    assert [r["id"] for r in goal_only] == [run["id"]] and manual_only == []
+    assert (await client.get("/api/v1/workflow-runs?trigger=bogus", headers=headers)).status_code == 422

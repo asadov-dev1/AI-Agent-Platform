@@ -92,9 +92,16 @@ class WorkflowRepository:
         return result.scalar_one_or_none()
 
     async def list_runs(
-        self, user_id: int, workflow_id: int | None, before_id: int | None, limit: int
+        self,
+        user_id: int,
+        workflow_id: int | None,
+        before_id: int | None,
+        limit: int,
+        trigger: str | None = None,
     ) -> list[WorkflowRun]:
         statement = select(WorkflowRun).where(WorkflowRun.user_id == user_id)
+        if trigger is not None:
+            statement = statement.where(WorkflowRun.trigger == trigger)
         if workflow_id is not None:
             statement = statement.where(WorkflowRun.workflow_id == workflow_id)
         if before_id is not None:

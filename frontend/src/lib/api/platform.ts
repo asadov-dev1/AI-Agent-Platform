@@ -14,6 +14,7 @@ import type {
   Me,
   NotificationItem,
   QuotaStatus,
+  RunBudget,
   SystemOverview,
   ToolCatalogItem,
   WorkflowItem,
@@ -104,9 +105,13 @@ export const updateWorkflow = (r: Req, id: number, input: Partial<WorkflowInput>
 export const deleteWorkflow = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/workflows/${id}`);
 export const runWorkflow = (r: Req, id: number, input: string) =>
   send<WorkflowRun>(r, 'POST', `/api/v1/workflows/${id}/runs`, { input });
-export const listWorkflowRuns = (r: Req, workflowId?: number) =>
-  get<WorkflowRun[]>(r, `/api/v1/workflow-runs?limit=30${workflowId ? `&workflow_id=${workflowId}` : ''}`);
+export const listWorkflowRuns = (r: Req, workflowId?: number, trigger?: 'manual' | 'schedule' | 'goal') =>
+  get<WorkflowRun[]>(r, `/api/v1/workflow-runs?limit=30${workflowId ? `&workflow_id=${workflowId}` : ''}${trigger ? `&trigger=${trigger}` : ''}`);
 export const getWorkflowRun = (r: Req, id: number) => get<WorkflowRun>(r, `/api/v1/workflow-runs/${id}`);
+export const startGoalRun = (r: Req, goal: string, projectId: number | null, budget: Partial<RunBudget>) =>
+  send<WorkflowRun>(r, 'POST', '/api/v1/workflow-runs/goal', { goal, project_id: projectId, budget });
+export const retryWorkflowRun = (r: Req, id: number, budget?: Partial<RunBudget>) =>
+  send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/retry`, budget ? { budget } : undefined);
 export const cancelWorkflowRun = (r: Req, id: number) => send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/cancel`);
 
 // --- evaluations ---------------------------------------------------------------

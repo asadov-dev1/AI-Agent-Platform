@@ -107,6 +107,7 @@ export interface WorkflowStepDef {
   prompt: string;
   depends_on: string[];
   model?: string | null;
+  review?: { criteria: string; max_revisions: number } | null;
 }
 
 export interface WorkflowItem {
@@ -133,11 +134,38 @@ export interface WorkflowStepResult {
   error: string | null;
   tokens: number;
   latency_ms: number | null;
+  revisions?: number;
+  review?: { outcome: 'passed' | 'rejected' | 'skipped'; rounds: number; feedback?: string };
+}
+
+export interface RunDecision {
+  at: string;
+  kind: 'plan' | 'plan_failed' | 'delegation' | 'review' | 'budget_stop' | 'step_failed' | 'resume' | 'memory_saved';
+  step?: string;
+  agent_id?: string;
+  reason?: string;
+  rationale?: string;
+  outcome?: string;
+  feedback?: string;
+  tokens?: number;
+  [key: string]: unknown;
+}
+
+export interface RunBudget {
+  max_tokens: number;
+  max_duration_seconds: number;
+  max_revisions: number;
 }
 
 export interface WorkflowRun {
   id: number;
-  workflow_id: number;
+  workflow_id: number | null;
+  goal: string | null;
+  project_id: number | null;
+  budget: RunBudget | null;
+  deadline_at: string | null;
+  decisions: RunDecision[];
+  definition: { steps: WorkflowStepDef[] } | null;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   trigger: string;
   input: string;

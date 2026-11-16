@@ -1,5 +1,5 @@
 """Workflows: CRUD, start a run, follow and cancel runs."""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,13 +138,14 @@ async def start_goal_run(
 @runs_router.get("", response_model=list[WorkflowRunResponse])
 async def list_runs(
     workflow_id: int | None = Query(default=None, ge=1, le=POSTGRES_INTEGER_MAX),
+    trigger: Literal["manual", "schedule", "goal"] | None = None,
     before_id: BeforeIdQuery = None,
     limit: int = Query(default=30, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[WorkflowRunResponse]:
     runs = await WorkflowRepository(session).list_runs(
-        current_user.id, workflow_id, before_id, limit
+        current_user.id, workflow_id, before_id, limit, trigger
     )
     return [WorkflowRunResponse.model_validate(r) for r in runs]
 
