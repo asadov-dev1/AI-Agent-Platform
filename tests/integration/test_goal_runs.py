@@ -167,7 +167,12 @@ async def test_review_exhaustion_fails_the_step(independent_session_client, inde
     done = await _get(client, headers, run["id"])
     assert done["status"] == "failed" and "Rejected by reviewer: wrong" in done["error"]
     assert [s["status"] for s in done["step_results"]] == ["failed", "skipped"]
-    assert len(fake.step_prompts) == 2  # initial + the one allowed revision
+    # specialist: initial + the one allowed revision; then ONE re-delegation
+    # to the general agent with its own bounded revision, then the step fails.
+    assert len(fake.step_prompts) == 4
+    redelegations = [d for d in done["decisions"] if d["kind"] == "redelegation"]
+    assert len(redelegations) == 1 and redelegations[0]["cause"] == "review_rejected"
+    assert done["step_results"][0]["agent_id"] == "general_agent"
 
 
 async def test_token_budget_stops_then_retry_resumes_without_repeating(

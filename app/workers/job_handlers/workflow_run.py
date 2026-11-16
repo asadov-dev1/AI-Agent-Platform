@@ -43,7 +43,9 @@ from app.agents.model_router import ModelRouter
 from app.agents.planner import Planner
 from app.agents.research_analyst import ResearchError
 from app.agents.research_planner import ResearchPlanner
+from app.agents.context_assembler import fit_step_context
 from app.agents.critic import CriticPanel
+from app.agents.verifier import RequirementsVerifier
 from app.agents.merger import Merger
 from app.clients.llm.base import LLMUsage
 from app.clients.llm.fallback_client import FallbackLLMClient
@@ -578,10 +580,29 @@ async def _run(session, job) -> None:
             agent = make_agent(agent_def, result["name"])
             review_spec = step.get("review")
             max_revisions = int(review_spec["max_revisions"]) if review_spec else 0
-            base_prompt = render_prompt(step["prompt"], run.input, outputs)
+            render_outputs, step_memory = outputs, memory_text
+            if is_goal:
+                # Context engineering: fit memory + upstream outputs into
+                # the step's token budget (compressing the least relevant
+                # material, on the record) instead of passing it all through.
+                fitted = fit_step_context(
+                    budget_tokens=settings.goal_step_context_max_tokens,
+                    instruction=step["prompt"],
+                    goal=run.goal or run.input,
+                    memory=memory_text,
+                    upstream={d: outputs[d] for d in step.get("depends_on", []) if d in outputs},
+                    chars_per_token=settings.chars_per_token_estimate,
+                )
+                if fitted.compressed:
+                    render_outputs, step_memory = {**outputs, **fitted.upstream}, fitted.memory
+                    result["context"] = {"tokens": fitted.tokens, "compressed": fitted.compressed}
+                    decisions.append(
+                        decision("context_compressed", step=step["id"], sections=fitted.compressed, tokens=fitted.tokens)
+                    )
+            base_prompt = render_prompt(step["prompt"], run.input, render_outputs)
             if is_goal:
                 base_prompt = (
-                    build_step_preamble(run.goal or run.input, steps, results, step["id"], memory_text)
+                    build_step_preamble(run.goal or run.input, steps, results, step["id"], step_memory)
                     + base_prompt
                 )
             prompt = base_prompt
@@ -667,6 +688,32 @@ async def _run(session, job) -> None:
                         await persist()
                         prompt = _revision_prompt(base_prompt, reply, verdict.feedback[:1500])
                 except (_Deadline, _Rejected) as exc:
+                    fallback_agent = settings.goal_fallback_agent_id
+                    if (
+                        isinstance(exc, _Rejected)
+                        and is_goal
+                        and not redelegated
+                        and step["agent_id"] != fallback_agent
+                        and not budget.stop_reason(spent(), spent_cost())
+                    ):
+                        # The specialist's revision budget is spent and the
+                        # reviewer still rejects: give the step to the
+                        # general agent once, with the reviewer's feedback and
+                        # a fresh (bounded) revision allowance.
+                        redelegated = True
+                        feedback = ((result.get("review") or {}).get("feedback")) or str(exc)
+                        agent_def = await catalog.resolve(fallback_agent, run.user_id)
+                        agent = make_agent(agent_def, result["name"])
+                        decisions.append(
+                            decision(
+                                "redelegation", step=step["id"], from_agent=result["agent_id"],
+                                to_agent=fallback_agent, error=str(exc)[:300], cause="review_rejected",
+                            )
+                        )
+                        result["agent_id"] = fallback_agent
+                        revisions = 0
+                        prompt = _revision_prompt(base_prompt, reply, feedback[:1500])
+                        continue
                     result["status"] = "failed"
                     result["error"] = str(exc)
                     break
@@ -738,6 +785,68 @@ async def _run(session, job) -> None:
                 result["continued"] = True
                 outputs[step["id"]] = ""
             await persist()
+
+    verify_enabled = settings.goal_verification_enabled and run_config.get("verify_output") is not False
+
+    async def verify_output(output: str) -> tuple[str, str | None]:
+        """Evidence-based completion gate for a goal run: the output is
+        checked against the goal's requirements (see app/agents/verifier.py).
+        Unmet requirements trigger a bounded remediation by the general
+        agent; what is still unmet after that fails the run with an explicit
+        report. Returns (possibly improved output, failure message | None)."""
+        verifier = RequirementsVerifier(critic.client, model=critic.model)
+        extra_evidence: list[dict] = []
+        rounds = 0
+        while True:
+            digests = [e for r in results.values() for e in (r.get("evidence") or [])] + extra_evidence
+            report = await verifier.verify(run.goal or run.input, output, digests)
+            if report is None:
+                decisions.append(decision("verification", outcome="skipped", reason=verifier.last_failure or "error"))
+                return output, None
+            total.input_tokens += report.usage.input_tokens
+            total.output_tokens += report.usage.output_tokens
+            total.total_tokens += report.usage.total_tokens
+            entry = {"round": rounds + 1, "requirements": report.requirements}
+            if report.passed:
+                decisions.append(decision("verification", outcome="passed", **entry))
+                return output, None
+            summary = (
+                f"Verification failed: {len(report.unmet)} of {len(report.requirements)} "
+                f"requirement(s) not met:\n{report.feedback()}"
+            )
+            stop = budget.stop_reason(spent(), spent_cost())
+            if rounds >= settings.goal_verification_max_rounds or stop:
+                decisions.append(
+                    decision("verification", outcome="failed", unmet=len(report.unmet), stopped=stop, **entry)
+                )
+                return output, summary[:2000]
+            decisions.append(decision("verification", outcome="unmet", unmet=len(report.unmet), **entry))
+            rounds += 1
+            recorder = _EvidenceRecorder()
+            agent = make_agent(await catalog.resolve(settings.goal_fallback_agent_id, run.user_id), "Verification")
+            prompt = (
+                f"<goal>\n{run.goal or run.input}\n</goal>\n"
+                f"<current_output>\n{output[:6000]}\n</current_output>\n"
+                f"An independent verifier found these requirements unmet:\n{report.feedback()}\n"
+                "Produce a corrected, COMPLETE final answer that satisfies every requirement. "
+                "Use tools where an action is required; do not claim actions you did not perform."
+            )
+            left = budget.seconds_left()
+            try:
+                call = agent.respond_with_tools(
+                    [{"role": "user", "content": prompt}], _TOOL_REGISTRY, model=default_model, on_tool_call=recorder
+                )
+                reply, usage = await (
+                    asyncio.wait_for(call, timeout=max(left, 1.0)) if left is not None else call
+                )
+            except (ProviderError, asyncio.TimeoutError) as exc:
+                decisions.append(decision("verification", outcome="remediation_failed", error=str(exc)[:300]))
+                return output, summary[:2000]
+            total.input_tokens += usage.input_tokens
+            total.output_tokens += usage.output_tokens
+            total.total_tokens += usage.total_tokens
+            extra_evidence += _evidence_digest(recorder.items)
+            output = reply[:_STEP_OUTPUT_MAX_CHARS]
 
     pending = {step["id"]: step for step in steps if step["id"] not in outputs}
     failed_step: dict | None = None
@@ -826,6 +935,12 @@ async def _run(session, job) -> None:
         decisions.append(decision("code_review", outcome=review_outcome))
     elif is_goal and succeeded:
         output = await _merge_branches(steps, results, outputs, output or "", run, critic, decisions, total, default_model)
+        if verify_enabled:
+            output, verification_error = await verify_output(output)
+            if verification_error:
+                # The unverified draft stays on the run for the owner to
+                # read, but the run does not complete.
+                succeeded, finalize_error = False, verification_error
     if is_goal:
         if failed_step:
             decisions.append(decision("step_failed", step=failed_step["id"], error=failed_step["error"]))
@@ -879,7 +994,7 @@ async def _run(session, job) -> None:
             run.user_id,
             kind="workflow.completed" if succeeded else "workflow.failed",
             title=f"{wf_name} {'completed' if succeeded else 'failed'}",
-            body="" if succeeded else (failed_step or {}).get("error") or stop_reason or "",
+            body="" if succeeded else (failed_step or {}).get("error") or stop_reason or (finalize_error or "")[:500],
             resource_type="workflow_run",
             resource_id=run.id,
         )

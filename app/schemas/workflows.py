@@ -261,6 +261,9 @@ class GoalRunRequest(BaseModel):
     require_plan_approval: bool | None = None
     # A model for the independent critic (must be an allowed model).
     critic_model: str | None = Field(default=None, max_length=128)
+    # Evidence-based completion check of the final output against the
+    # goal's requirements. None = the platform default (on).
+    verify_output: bool | None = None
 
 
 class RunRetryRequest(BaseModel):

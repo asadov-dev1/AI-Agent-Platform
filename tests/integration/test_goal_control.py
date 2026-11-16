@@ -342,7 +342,8 @@ async def test_per_run_critic_model_is_used_and_recorded(independent_session_cli
     assert done["status"] == "completed" and done["config"]["critic_model"] == critic_model
     review = next(d for d in done["decisions"] if d["kind"] == "review")
     assert review["critic"] == "critic" and review["critic_model"] == critic_model
-    assert fake.review_models == [critic_model]
+    # the step review and the final verification both run on the critic model
+    assert fake.review_models and set(fake.review_models) == {critic_model}
 
 
 async def test_critic_outage_falls_back_and_is_recorded(independent_session_client, independent_session):

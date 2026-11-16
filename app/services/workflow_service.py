@@ -259,6 +259,7 @@ class WorkflowService:
                 else payload.require_plan_approval
             ),
             "critic_model": payload.critic_model,
+            **({"verify_output": payload.verify_output} if payload.verify_output is not None else {}),
             # Set by callers built on goal runs (the Research Lab's
             # ``mode``); never taken from the request body.
             **(config_extra or {}),
