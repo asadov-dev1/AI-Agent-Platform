@@ -3,6 +3,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workflows.models import OPEN_RUN_STATUSES, RunStatus, Workflow, WorkflowRun
 
+_TERMINAL = (RunStatus.completed.value, RunStatus.failed.value, RunStatus.cancelled.value)
+_PARKED = (RunStatus.planned.value, RunStatus.paused.value)
+
 
 class WorkflowRepository:
     """Workflows and runs are private to their owner."""
@@ -123,20 +126,73 @@ class WorkflowRepository:
         return result.first() is not None
 
     async def transition(
-        self, run_id: int, status: str, *, expected: tuple[str, ...], **values
+        self,
+        run_id: int,
+        status: str,
+        *,
+        expected: tuple[str, ...],
+        attempt: int | None = None,
+        **values,
     ) -> bool:
         """Status-guarded update: only applies while the run is in one of
-        ``expected``, so a cancelled run is never overwritten."""
+        ``expected``, so a cancelled run is never overwritten. ``attempt``
+        (a worker's fencing token) additionally requires the run to still
+        belong to that attempt: a superseded worker changes nothing."""
         if status == RunStatus.running.value:
             values.setdefault("started_at", func.now())
-        if status in (RunStatus.completed.value, RunStatus.failed.value, RunStatus.cancelled.value):
+        if status in _TERMINAL:
             values.setdefault("completed_at", func.now())
+        if status in _PARKED:
+            values.setdefault("pause_requested", False)
+        conditions = [WorkflowRun.id == run_id, WorkflowRun.status.in_(expected)]
+        if attempt is not None:
+            conditions.append(WorkflowRun.attempt == attempt)
+        result = await self._session.execute(
+            update(WorkflowRun).where(*conditions).values(status=status, **values)
+        )
+        return result.rowcount == 1
+
+    async def requeue(
+        self, run_id: int, *, expected: tuple[str, ...], job_id: int, **values
+    ) -> int | None:
+        """Parked/failed -> queued under a NEW attempt number (the fencing
+        token, returned) in one guarded update. None if the run was not in
+        ``expected``."""
         result = await self._session.execute(
             update(WorkflowRun)
             .where(WorkflowRun.id == run_id, WorkflowRun.status.in_(expected))
-            .values(status=status, **values)
+            .values(
+                status=RunStatus.queued.value,
+                attempt=WorkflowRun.attempt + 1,
+                job_id=job_id,
+                pause_requested=False,
+                error=None,
+                completed_at=None,
+                **values,
+            )
+            .returning(WorkflowRun.attempt)
+        )
+        row = result.first()
+        return None if row is None else int(row[0])
+
+    async def request_pause(self, run_id: int) -> bool:
+        result = await self._session.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.id == run_id, WorkflowRun.status == RunStatus.running.value)
+            .values(pause_requested=True)
         )
         return result.rowcount == 1
+
+    async def control_state(self, run_id: int) -> tuple[str, int, bool] | None:
+        """(status, attempt, pause_requested) read fresh from the database:
+        how a worker learns it was cancelled, superseded or asked to pause."""
+        result = await self._session.execute(
+            select(WorkflowRun.status, WorkflowRun.attempt, WorkflowRun.pause_requested).where(
+                WorkflowRun.id == run_id
+            )
+        )
+        row = result.one_or_none()
+        return None if row is None else (row[0], int(row[1]), bool(row[2]))
 
     async def save_progress(
         self,
@@ -144,15 +200,42 @@ class WorkflowRepository:
         step_results: list,
         total_tokens: int,
         decisions: list | None = None,
+        *,
+        attempt: int | None = None,
+        cost_usd: str | None = None,
     ) -> None:
         values: dict = {"step_results": step_results, "total_tokens": total_tokens}
         if decisions is not None:
             values["decisions"] = decisions
-        await self._session.execute(
-            update(WorkflowRun)
-            .where(WorkflowRun.id == run_id, WorkflowRun.status == RunStatus.running.value)
-            .values(**values)
+        if cost_usd is not None:
+            values["cost_usd"] = cost_usd
+        conditions = [WorkflowRun.id == run_id, WorkflowRun.status == RunStatus.running.value]
+        if attempt is not None:
+            conditions.append(WorkflowRun.attempt == attempt)
+        await self._session.execute(update(WorkflowRun).where(*conditions).values(**values))
+
+    async def save_definition(
+        self, run_id: int, definition: dict, *, expected: tuple[str, ...], attempt: int | None = None
+    ) -> bool:
+        conditions = [WorkflowRun.id == run_id, WorkflowRun.status.in_(expected)]
+        if attempt is not None:
+            conditions.append(WorkflowRun.attempt == attempt)
+        result = await self._session.execute(
+            update(WorkflowRun).where(*conditions).values(definition=definition)
         )
+        return result.rowcount == 1
+
+    async def count_live_goal_runs(self, user_id: int) -> int:
+        from app.domain.workflows.models import LIVE_RUN_STATUSES
+
+        result = await self._session.execute(
+            select(func.count(WorkflowRun.id)).where(
+                WorkflowRun.user_id == user_id,
+                WorkflowRun.trigger == "goal",
+                WorkflowRun.status.in_(LIVE_RUN_STATUSES),
+            )
+        )
+        return int(result.scalar_one())
 
     async def count_open_goal_runs(self, user_id: int) -> int:
         result = await self._session.execute(

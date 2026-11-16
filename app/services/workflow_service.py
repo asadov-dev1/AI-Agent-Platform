@@ -16,7 +16,14 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import ConflictError, NotFoundError, QuotaExceededError, ValidationAppError
 from app.core.logging import get_logger
 from app.database.session import new_worker_session_context
-from app.domain.workflows.models import OPEN_RUN_STATUSES, RunStatus, Workflow, WorkflowRun
+from app.domain.approvals.models import ApprovalStatus
+from app.domain.workflows.models import (
+    LIVE_RUN_STATUSES,
+    OPEN_RUN_STATUSES,
+    RunStatus,
+    Workflow,
+    WorkflowRun,
+)
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.job_repository import JobRepository
 from app.repositories.workflow_repository import WorkflowRepository
@@ -25,7 +32,7 @@ from app.schemas.workflows import GoalRunRequest, WorkflowDefinition
 from app.services.agent_catalog_service import AgentCatalogService
 from app.services.audit_service import AuditService
 from app.services.quota_service import QuotaService
-from app.workers.goal_support import resolve_budget
+from app.workers.goal_support import PLAN_APPROVAL_TOOL, decision, issue_plan_approval, resolve_budget
 
 logger = get_logger(__name__)
 
@@ -142,7 +149,7 @@ class WorkflowService:
             definition=workflow.definition,
         )
         job = await JobRepository(self._session).enqueue(
-            WORKFLOW_RUN_JOB, {"run_id": run.id}, workflow.owner_id
+            WORKFLOW_RUN_JOB, {"run_id": run.id, "attempt": run.attempt}, workflow.owner_id
         )
         run.job_id = job.id
         await self._session.flush()
@@ -168,12 +175,19 @@ class WorkflowService:
             member = await ProjectMemberRepository(self._session).get(payload.project_id, user_id)
             if member is None:
                 raise NotFoundError("Project not found")
-        if await self._repo.count_open_goal_runs(user_id) >= self._settings.goal_max_active_runs_per_user:
-            raise ConflictError(
-                f"You already have {self._settings.goal_max_active_runs_per_user} goal runs in progress"
-            )
+        await self._ensure_goal_capacity(user_id, extra_live=True)
+        if payload.critic_model is not None and not self._critic_model_allowed(payload.critic_model):
+            raise ValidationAppError(f"Critic model not permitted: {payload.critic_model}")
         await QuotaService(self._session, self._settings).ensure_within_quota(user_id)
         budget = resolve_budget(payload.budget.model_dump(exclude_none=True), self._settings)
+        config = {
+            "require_plan_approval": (
+                self._settings.goal_require_plan_approval
+                if payload.require_plan_approval is None
+                else payload.require_plan_approval
+            ),
+            "critic_model": payload.critic_model,
+        }
         run = await self._repo.add_run(
             workflow_id=None,
             user_id=user_id,
@@ -183,10 +197,13 @@ class WorkflowService:
             goal=payload.goal,
             project_id=payload.project_id,
             budget=budget,
+            config=config,
             deadline_at=func.now() + func.make_interval(0, 0, 0, 0, 0, 0, budget["max_duration_seconds"]),
             definition={"steps": []},
         )
-        job = await JobRepository(self._session).enqueue(WORKFLOW_RUN_JOB, {"run_id": run.id}, user_id)
+        job = await JobRepository(self._session).enqueue(
+            WORKFLOW_RUN_JOB, {"run_id": run.id, "attempt": run.attempt}, user_id
+        )
         run.job_id = job.id
         await self._session.flush()
         await AuditService(self._session).record(
@@ -194,7 +211,7 @@ class WorkflowService:
             actor_user_id=user_id,
             resource_type="workflow_run",
             resource_id=run.id,
-            details={"project_id": payload.project_id, "budget": budget},
+            details={"project_id": payload.project_id, "budget": budget, "config": config},
             request=request,
         )
         return run
@@ -205,16 +222,209 @@ class WorkflowService:
             raise NotFoundError("Workflow run not found")
         return run
 
+    async def _ensure_goal_capacity(self, user_id: int, *, extra_live: bool = False) -> None:
+        """Caps: goal runs a worker is on (queued/running), and all
+        unfinished ones including parked plans and paused runs."""
+        if await self._repo.count_open_goal_runs(user_id) >= self._settings.goal_max_active_runs_per_user:
+            raise ConflictError(
+                f"You already have {self._settings.goal_max_active_runs_per_user} goal runs in progress"
+            )
+        if extra_live and await self._repo.count_live_goal_runs(user_id) >= self._settings.goal_max_live_runs_per_user:
+            raise ConflictError(
+                f"You already have {self._settings.goal_max_live_runs_per_user} unfinished goal runs; "
+                "finish or cancel some first"
+            )
+
+    def _critic_model_allowed(self, model: str) -> bool:
+        # With a separate critic endpoint the model id belongs to that
+        # provider and cannot be checked against this platform's list.
+        return bool(self._settings.goal_critic_base_url) or ModelRouter(self._settings).is_allowed_model(model)
+
+    async def _goal_run(self, run_id: int, user_id: int) -> WorkflowRun:
+        run = await self.get_run(run_id, user_id)
+        if run.trigger != "goal":
+            raise ConflictError("This action applies to goal runs only")
+        return run
+
+    def _seconds_allowance(self, run: WorkflowRun) -> int:
+        """Wall-clock time a resumed run still has: what was left when it
+        was parked (waiting for a human never burns the deadline)."""
+        config = run.config or {}
+        budget = run.budget or {}
+        left = config.get("seconds_left")
+        return max(int(left if left is not None else budget.get("max_duration_seconds", 60)), 30)
+
+    async def _requeue(
+        self, run: WorkflowRun, user_id: int, *, expected: tuple[str, ...], **values
+    ) -> int:
+        """Parked/failed -> queued under a new attempt, with a fresh job."""
+        await QuotaService(self._session, self._settings).ensure_within_quota(user_id)
+        # Read before the UPDATE: the ORM synchronises the identity-mapped
+        # row, so run.attempt already holds the new value afterwards.
+        next_attempt = run.attempt + 1
+        job = await JobRepository(self._session).enqueue(
+            WORKFLOW_RUN_JOB, {"run_id": run.id, "attempt": next_attempt}, user_id
+        )
+        attempt = await self._repo.requeue(run.id, expected=expected, job_id=job.id, **values)
+        if attempt is None:
+            raise ConflictError("This run can no longer be changed")
+        # The payload carries next_attempt; it must equal the row's new
+        # token (it does unless a concurrent requeue won, which the
+        # guarded update above has already refused).
+        if attempt != next_attempt:
+            raise ConflictError("This run was changed concurrently; try again")
+        return attempt
+
     async def cancel_run(self, run_id: int, user_id: int) -> WorkflowRun:
         run = await self.get_run(run_id, user_id)
         if not await self._repo.transition(
-            run.id, RunStatus.cancelled.value, expected=OPEN_RUN_STATUSES, error="Cancelled by user"
+            run.id, RunStatus.cancelled.value, expected=LIVE_RUN_STATUSES, error="Cancelled by user"
         ):
             raise ConflictError("This run has already finished")
         await ApprovalRepository(self._session).expire_for_workflow_run(run.id)
         if run.job_id is not None:
             # The worker's job heartbeat sees this and stops the run.
             await JobRepository(self._session).cancel(run.job_id)
+        return await self.get_run(run_id, user_id)
+
+    # --- plan approval ------------------------------------------------------
+
+    async def edit_plan(self, run_id: int, user_id: int, definition: WorkflowDefinition, request=None) -> WorkflowRun:
+        """Replaces the generated plan while it awaits approval. The edited
+        plan is validated like any workflow (known agents, allowed models,
+        acyclic, step cap) and a fresh approval is issued, so an approval
+        can never apply to a plan the user has not seen."""
+        run = await self._goal_run(run_id, user_id)
+        if run.status != RunStatus.planned.value:
+            raise ConflictError("Only a plan awaiting approval can be edited")
+        validated = await self._validate_definition(definition, user_id)
+        if not await self._repo.save_definition(
+            run.id, validated, expected=(RunStatus.planned.value,), attempt=run.attempt
+        ):
+            raise ConflictError("This plan can no longer be edited")
+        run.definition = validated
+        approval_id = await issue_plan_approval(self._session, self._settings, run, validated)
+        config = {**(run.config or {}), "plan_approval_id": approval_id}
+        await self._repo.transition(
+            run.id,
+            RunStatus.planned.value,
+            expected=(RunStatus.planned.value,),
+            config=config,
+            decisions=[*run.decisions, decision("plan_edited", steps=len(validated["steps"]), approval_id=approval_id)],
+        )
+        await AuditService(self._session).record(
+            "workflow.plan.edit",
+            actor_user_id=user_id,
+            resource_type="workflow_run",
+            resource_id=run.id,
+            details={"steps": len(validated["steps"])},
+            request=request,
+        )
+        return await self.get_run(run_id, user_id)
+
+    async def decide_plan(
+        self, run_id: int, user_id: int, approve: bool, reason: str | None = None, request=None
+    ) -> WorkflowRun:
+        """Approve or reject the pending plan through the approvals
+        infrastructure (same compare-and-set, expiry and audit trail as a
+        tool approval), then resume or end the run accordingly."""
+        run = await self._goal_run(run_id, user_id)
+        approval_id = (run.config or {}).get("plan_approval_id")
+        if run.status != RunStatus.planned.value or approval_id is None:
+            raise ConflictError("This run has no plan awaiting approval")
+        approvals = ApprovalRepository(self._session)
+        if not await approvals.decide(
+            approval_id,
+            user_id,
+            ApprovalStatus.approved.value if approve else ApprovalStatus.rejected.value,
+            reason,
+        ):
+            raise ConflictError(
+                "The plan approval was already decided or has expired; edit the plan to request it again"
+            )
+        await AuditService(self._session).record(
+            f"approval.{'approved' if approve else 'rejected'}",
+            actor_user_id=user_id,
+            resource_type="approval",
+            resource_id=approval_id,
+            details={"tool_id": PLAN_APPROVAL_TOOL, "workflow_run_id": run.id},
+            request=request,
+        )
+        await self.apply_plan_decision(run, approve, reason)
+        return await self.get_run(run_id, user_id)
+
+    async def apply_plan_decision(self, run: WorkflowRun, approve: bool, reason: str | None) -> None:
+        """Moves a run whose plan approval was just decided (here or via
+        POST /approvals/{id}/approve|reject) out of ``planned``."""
+        if approve:
+            deadline = func.now() + func.make_interval(0, 0, 0, 0, 0, 0, self._seconds_allowance(run))
+            await self._requeue(
+                run,
+                run.user_id,
+                expected=(RunStatus.planned.value,),
+                deadline_at=deadline,
+                decisions=[*run.decisions, decision("plan_approved")],
+            )
+        else:
+            await self._repo.transition(
+                run.id,
+                RunStatus.cancelled.value,
+                expected=(RunStatus.planned.value,),
+                error=f"Plan rejected{': ' + reason if reason else ''}",
+                decisions=[*run.decisions, decision("plan_rejected", reason=reason)],
+            )
+
+    # --- pause / resume -----------------------------------------------------
+
+    async def pause_run(self, run_id: int, user_id: int, request=None) -> WorkflowRun:
+        """Queued runs park at once; a running run is asked to park and
+        does so at its next safe point (between steps/waves -- steps in
+        flight finish and their results are kept)."""
+        run = await self._goal_run(run_id, user_id)
+        if run.status == RunStatus.queued.value:
+            if run.job_id is not None:
+                await JobRepository(self._session).cancel(run.job_id)
+            await self._repo.transition(
+                run.id,
+                RunStatus.paused.value,
+                expected=(RunStatus.queued.value,),
+                decisions=[*run.decisions, decision("paused", by="user")],
+            )
+        elif run.status == RunStatus.running.value:
+            await self._repo.request_pause(run.id)
+        else:
+            raise ConflictError("Only a queued or running run can be paused")
+        await AuditService(self._session).record(
+            "workflow.run.pause",
+            actor_user_id=user_id,
+            resource_type="workflow_run",
+            resource_id=run.id,
+            details={},
+            request=request,
+        )
+        return await self.get_run(run_id, user_id)
+
+    async def resume_run(self, run_id: int, user_id: int, request=None) -> WorkflowRun:
+        run = await self._goal_run(run_id, user_id)
+        if run.status != RunStatus.paused.value:
+            raise ConflictError("Only a paused run can be resumed")
+        await self._ensure_goal_capacity(user_id)
+        deadline = func.now() + func.make_interval(0, 0, 0, 0, 0, 0, self._seconds_allowance(run))
+        await self._requeue(
+            run,
+            user_id,
+            expected=(RunStatus.paused.value,),
+            deadline_at=deadline,
+            decisions=[*run.decisions, decision("resumed", by="user")],
+        )
+        await AuditService(self._session).record(
+            "workflow.run.resume",
+            actor_user_id=user_id,
+            resource_type="workflow_run",
+            resource_id=run.id,
+            details={},
+            request=request,
+        )
         return await self.get_run(run_id, user_id)
 
     async def retry_run(
@@ -227,8 +437,11 @@ class WorkflowService:
         """Re-queues a FAILED run in place. Steps that completed keep their
         output and are not executed again; failed, skipped and unfinished
         steps run again. The run keeps its id, input and definition
-        snapshot; a new job (and outbox row) carries the retry. Cancelled
-        runs are not retried -- the user stopped them on purpose."""
+        snapshot; a new job (and outbox row) carries the retry under a new
+        attempt number, which fences any lingering worker of the failed
+        attempt out. Cancelled runs are not retried -- the user stopped
+        them on purpose. Spend is cumulative: the token/cost total carries
+        over, so a retry cannot be used to dodge the budget."""
         run = await self.get_run(run_id, user_id)
         is_goal = run.trigger == "goal"
         workflow = None if is_goal else await self._repo.get_owned(run.workflow_id, user_id)
@@ -238,8 +451,7 @@ class WorkflowService:
             raise ConflictError("Only a failed run can be retried")
         extra: dict = {}
         if is_goal:
-            if await self._repo.count_open_goal_runs(user_id) >= self._settings.goal_max_active_runs_per_user:
-                raise ConflictError("You already have too many goal runs in progress")
+            await self._ensure_goal_capacity(user_id)
             # A retry gets a fresh time allowance; a token ceiling is the
             # run's total, so a run that stopped on tokens needs a higher one.
             merged = resolve_budget({**(run.budget or {}), **(budget or {})}, self._settings)
@@ -247,32 +459,21 @@ class WorkflowService:
                 "budget": merged,
                 "deadline_at": func.now()
                 + func.make_interval(0, 0, 0, 0, 0, 0, merged["max_duration_seconds"]),
+                "decisions": [*run.decisions, decision("retry", budget=merged)],
             }
         else:
             if not workflow.is_enabled:
                 raise ConflictError("This workflow is disabled")
             if await self._repo.has_open_run(workflow.id):
                 raise ConflictError("This workflow already has a run in progress")
-        await QuotaService(self._session, self._settings).ensure_within_quota(user_id)
         kept = [
             step
             for step in run.step_results
             if step.get("status") == "completed" and step.get("output") is not None
         ]
-        job = await JobRepository(self._session).enqueue(
-            WORKFLOW_RUN_JOB, {"run_id": run.id}, user_id
+        await self._requeue(
+            run, user_id, expected=(RunStatus.failed.value,), step_results=kept, **extra
         )
-        if not await self._repo.transition(
-            run.id,
-            RunStatus.queued.value,
-            expected=(RunStatus.failed.value,),
-            job_id=job.id,
-            error=None,
-            completed_at=None,
-            step_results=kept,
-            **extra,
-        ):
-            raise ConflictError("This run can no longer be retried")
         await AuditService(self._session).record(
             "workflow.run.retry",
             actor_user_id=user_id,

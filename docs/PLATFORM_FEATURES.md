@@ -75,3 +75,47 @@ Never run pytest against the live `.env` (the suite truncates tables). LLM and e
 
 Frontend: `/goals` (plan, per-step status/review, budget meter, decision log, cancel,
 resume). Migration `c2d6e5f7a8b9`.
+
+### Autonomous execution control (Phase 2, checkpoint 2)
+
+Migration `d3e7f6a8b9c0` adds statuses `planned` and `paused`, `attempt`
+(fencing token), `pause_requested` and `config` to `workflow_runs`.
+
+* **Plan approval** (default on, `GOAL_REQUIRE_PLAN_APPROVAL`, per run
+  `require_plan_approval`): after planning the job ends and the run parks in
+  `planned`; no worker waits. The request is a `tool_approvals` row
+  (`tool_id='goal.plan'`, expiry `GOAL_PLAN_APPROVAL_TTL_SECONDS`, id in
+  `config.plan_approval_id`). Decide via `POST /api/v1/approvals/{id}/approve|reject`
+  or `POST /api/v1/workflow-runs/{id}/plan/approve|reject`; approve re-queues,
+  reject cancels. `PUT /api/v1/workflow-runs/{id}/plan` replaces the steps
+  (validated like a workflow) and issues a fresh approval, so an approval always
+  matches the plan the user saw.
+* **Pause / resume**: `POST .../pause` parks a queued run at once, a running run
+  at its next safe point (steps in flight finish and are kept; not mid-step).
+  `POST .../resume` re-queues; time left when parked is preserved
+  (`config.seconds_left`), so waiting never burns the deadline.
+* **Fencing**: every (re)queue bumps `attempt`; the job payload carries it and all
+  worker writes are conditional on it. A stale worker (superseded, cancelled) stops
+  at its next wave check and changes nothing. Tool side effects already in flight
+  inside a step cannot be recalled (at-least-once, as before).
+* **Budgets** are cumulative across planning, steps, critics, merger and retries:
+  tokens, deadline and `max_cost_usd` (`GOAL_MAX_COST_USD` ceiling; needs
+  `MODEL_PRICING`, an unpriced model counts as 0).
+* **Multi-model critic**: `critic_model` per run or `GOAL_CRITIC_MODEL`; a different
+  provider via `GOAL_CRITIC_BASE_URL` + `GOAL_CRITIC_API_KEY` (own key, required
+  together). Critic sees only task, draft and the platform's tool record. If it fails,
+  the review retries on the primary provider with `GOAL_CRITIC_FALLBACK_MODEL`
+  (decision labelled `critic: fallback`); if that fails too the review is skipped.
+* **Collaboration**: delegated agents get only the goal, their own role, their
+  dependencies and project memory (no sibling/downstream plan). A step that fails
+  with a provider/tool error is re-delegated once to `GOAL_FALLBACK_AGENT_ID`.
+  Several independent final branches are merged by an evidence-based review
+  (`app/agents/merger.py`): conflicts are listed, resolved in favour of successful
+  tool evidence, else reported unresolved; failure falls back to concatenation.
+* Frontend `/goals`: plan editor (agent, instructions, dependencies, critic),
+  approve/reject, live progress, agent-activity table, execution history,
+  pause/resume/cancel/retry, merged result with conflicts.
+
+Not done / limits: pause is cooperative (between waves); parked runs are not
+auto-expired; verified only with mocked wire transport and scripted LLMs, no live
+provider call; no Playwright E2E for the new UI.

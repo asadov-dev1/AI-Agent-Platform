@@ -93,8 +93,12 @@ def _render_evidence(tool_evidence: list[ToolEvidence]) -> str:
 
 
 class Reviewer:
-    def __init__(self, llm_client: LLMClient):
+    def __init__(self, llm_client: LLMClient, model: str | None = None):
         self._client = llm_client
+        self._model = model
+        # Why the last review() returned None: "provider" (the call
+        # failed) or "malformed" (unusable verdict); None otherwise.
+        self.last_failure: str | None = None
         # Tokens spent by the most recent review() call, so a caller with a
         # budget can account for the critic's own cost.
         self.last_usage = LLMUsage()
@@ -120,6 +124,8 @@ class Reviewer:
         trusted.
         """
         evidence = tool_evidence or []
+        self.last_failure = None
+        self.last_usage = LLMUsage()
         messages: list[ChatMessage] = [
             {
                 "role": "user",
@@ -131,9 +137,13 @@ class Reviewer:
 
         try:
             # LLMClient.complete() returns (text, usage).
-            raw, self.last_usage = await self._client.complete(messages, temperature=0.0)
+            options = {"model": self._model} if self._model else {}
+            raw, self.last_usage = await self._client.complete(
+                messages, temperature=0.0, **options
+            )
         except ProviderError:
             logger.warning("self_review_provider_failed")
+            self.last_failure = "provider"
             return None
 
         try:
@@ -141,6 +151,7 @@ class Reviewer:
             result = ReviewResult.model_validate(data)
         except (json.JSONDecodeError, ValueError):
             logger.warning("self_review_malformed_response")
+            self.last_failure = "malformed"
             return None
 
         if result.passed:
@@ -151,6 +162,7 @@ class Reviewer:
             # agent nothing to correct; acting on it only burns a
             # regeneration. Treat it like any other unusable verdict.
             logger.warning("self_review_rejection_without_feedback")
+            self.last_failure = "malformed"
             return None
 
         if result.disputes_tool_result and any(item.succeeded for item in evidence):

@@ -135,12 +135,23 @@ export interface WorkflowStepResult {
   tokens: number;
   latency_ms: number | null;
   revisions?: number;
-  review?: { outcome: 'passed' | 'rejected' | 'skipped'; rounds: number; feedback?: string };
+  review?: {
+    outcome: 'passed' | 'rejected' | 'skipped';
+    rounds: number;
+    feedback?: string;
+    critic?: 'critic' | 'primary' | 'fallback';
+    critic_model?: string;
+    note?: string;
+  };
+  evidence?: Array<{ tool_id: string; succeeded: boolean; output: string }>;
 }
 
 export interface RunDecision {
   at: string;
-  kind: 'plan' | 'plan_failed' | 'delegation' | 'review' | 'budget_stop' | 'step_failed' | 'resume' | 'memory_saved';
+  kind:
+    | 'plan' | 'plan_failed' | 'plan_awaiting_approval' | 'plan_edited' | 'plan_approved' | 'plan_rejected'
+    | 'delegation' | 'redelegation' | 'review' | 'merge' | 'budget_stop' | 'step_failed'
+    | 'resume' | 'resumed' | 'paused' | 'retry' | 'memory_saved';
   step?: string;
   agent_id?: string;
   reason?: string;
@@ -155,6 +166,22 @@ export interface RunBudget {
   max_tokens: number;
   max_duration_seconds: number;
   max_revisions: number;
+  max_cost_usd?: number;
+}
+
+export interface GoalRunOptions {
+  budget?: Partial<RunBudget>;
+  require_plan_approval?: boolean;
+  critic_model?: string | null;
+}
+
+export type RunStatus = 'queued' | 'running' | 'planned' | 'paused' | 'completed' | 'failed' | 'cancelled';
+
+export interface GoalRunConfig {
+  require_plan_approval?: boolean;
+  critic_model?: string | null;
+  plan_approval_id?: number;
+  seconds_left?: number | null;
 }
 
 export interface WorkflowRun {
@@ -165,8 +192,11 @@ export interface WorkflowRun {
   budget: RunBudget | null;
   deadline_at: string | null;
   decisions: RunDecision[];
+  config: GoalRunConfig | null;
+  attempt: number;
+  pause_requested: boolean;
   definition: { steps: WorkflowStepDef[] } | null;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: RunStatus;
   trigger: string;
   input: string;
   step_results: WorkflowStepResult[];

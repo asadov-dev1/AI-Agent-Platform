@@ -30,7 +30,10 @@ REAL_POST_MARKER = "real_openrouter_post"
 # Paths relative to the pytest rootdir. Keep this list minimal: every
 # entry is a module trusted to exercise the real ``_post`` safely.
 REAL_POST_ALLOWED_MODULES = frozenset(
-    {"tests/unit/test_openrouter_client_usage_logging.py"}
+    {
+        "tests/unit/test_openrouter_client_usage_logging.py",
+        "tests/unit/test_goal_provider_wire.py",
+    }
 )
 
 

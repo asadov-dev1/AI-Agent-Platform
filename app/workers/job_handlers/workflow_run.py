@@ -17,6 +17,15 @@ template with ``{{input}}`` and ``{{steps.<id>.output}}`` filled in.
   mechanism serves a user retry of a failed run
   (WorkflowService.retry_run). A step that was mid-execution when the
   worker died is therefore at-least-once.
+* Fenced: the run row carries an ``attempt`` number that is bumped every
+  time the run is re-queued (approval, resume, retry) and is copied into
+  the job payload. Every write of this handler is conditional on it, and
+  the handler re-checks it (and cancel / pause requests) before each wave
+  of steps, so a worker that outlived its attempt cannot change -- or even
+  keep working on -- a newer one.
+* Parks instead of blocking: a goal run whose plan needs approval ends this
+  job in ``planned`` and a run asked to pause ends it in ``paused``; no
+  worker waits for a human. Approving/resuming enqueues a fresh job.
 * All steps share one provider client, so model fallback applies and
   the run's usage is recorded once, costed per model actually used.
 """
@@ -30,14 +39,15 @@ from sqlalchemy import update
 from app.agents.base_agent import BaseAgent
 from app.agents.model_router import ModelRouter
 from app.agents.planner import Planner
-from app.agents.reviewer import Reviewer
+from app.agents.critic import CriticPanel
+from app.agents.merger import Merger
 from app.clients.llm.base import LLMUsage
 from app.clients.llm.fallback_client import FallbackLLMClient
 from app.clients.llm.openrouter_client import OpenRouterClient
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ProviderError, QuotaExceededError
 from app.core.logging import get_logger
-from app.domain.workflows.models import OPEN_RUN_STATUSES, RunStatus, WorkflowRun
+from app.domain.workflows.models import LIVE_RUN_STATUSES, OPEN_RUN_STATUSES, RunStatus, WorkflowRun
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.services.agent_catalog_service import AgentCatalogService
@@ -53,6 +63,8 @@ from app.workers.goal_support import (
     RunBudget,
     build_step_preamble,
     decision,
+    estimate_cost,
+    issue_plan_approval,
     recall_project_context,
     remember_outcome,
 )
@@ -62,6 +74,8 @@ logger = get_logger(__name__)
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 _STEP_OUTPUT_MAX_CHARS = 20_000
+_EVIDENCE_ITEMS = 6
+_EVIDENCE_OUTPUT_CHARS = 400
 _TOOL_REGISTRY = ToolRegistry()
 
 
@@ -102,6 +116,14 @@ def _revision_prompt(prompt: str, previous: str, feedback: str) -> str:
     )
 
 
+class _Deadline(Exception):
+    """The run's wall-clock deadline passed while a step was running."""
+
+
+class _Rejected(Exception):
+    """The critic rejected a step and no revision is left (or allowed)."""
+
+
 class _EvidenceRecorder:
     """on_tool_call callback collecting the platform's own tool-call
     record, which the critic uses as authoritative evidence."""
@@ -120,6 +142,30 @@ class _EvidenceRecorder:
         )
 
 
+def _evidence_digest(items: list[ToolEvidence]) -> list[dict]:
+    """Compact tool-call record kept on the step result: what the merger
+    and the user can later use to see why an output is trusted."""
+    return [
+        {
+            "tool_id": item.tool_id,
+            "succeeded": item.succeeded,
+            "output": item.output[:_EVIDENCE_OUTPUT_CHARS],
+        }
+        for item in items[-_EVIDENCE_ITEMS:]
+    ]
+
+
+def _merge_usage(*maps: dict) -> dict:
+    merged: dict[str, LLMUsage] = {}
+    for usage_map in maps:
+        for model, usage in usage_map.items():
+            total = merged.setdefault(model, LLMUsage())
+            total.input_tokens += usage.input_tokens
+            total.output_tokens += usage.output_tokens
+            total.total_tokens += usage.total_tokens
+    return merged
+
+
 async def _run(session, job) -> None:
     settings = get_settings()
     repo = WorkflowRepository(session)
@@ -127,9 +173,19 @@ async def _run(session, job) -> None:
     run = await repo.get_run(run_id) if isinstance(run_id, int) else None
     if run is None or run.status not in OPEN_RUN_STATUSES:
         return
+    # The fencing token this job was queued with (jobs queued before
+    # fencing existed carry none: they belong to the row's current attempt).
+    payload_attempt = job.payload.get("attempt")
+    attempt: int = run.attempt if payload_attempt is None else int(payload_attempt)
+    if attempt != run.attempt:
+        logger.warning(
+            "workflow_run_stale_job_ignored",
+            extra={"run_id": run.id, "job_attempt": attempt, "run_attempt": run.attempt},
+        )
+        return
     if run.status == RunStatus.queued.value:
         if not await repo.transition(
-            run.id, RunStatus.running.value, expected=(RunStatus.queued.value,)
+            run.id, RunStatus.running.value, expected=(RunStatus.queued.value,), attempt=attempt
         ):
             await session.rollback()
             return
@@ -146,6 +202,7 @@ async def _run(session, job) -> None:
         if workflow is not None
         else f"Goal run #{run.id}" if is_goal else f"#{run.workflow_id}"
     )
+    run_config = dict(run.config or {})
     budget = RunBudget.from_run(run)
     decisions: list[dict] = list(run.decisions or [])
     # Requests left by a previous attempt (its worker died) are moot.
@@ -155,15 +212,99 @@ async def _run(session, job) -> None:
     router = ModelRouter(settings)
     default_model = settings.model_for_medium_complexity
     llm = FallbackLLMClient(OpenRouterClient(settings), settings)
+    # Goal runs use the separately configured critic (if any); stored
+    # workflows keep reviewing on the primary provider and model.
+    critic = CriticPanel(
+        settings,
+        llm,
+        model=run_config.get("critic_model"),
+        default_model=default_model,
+        isolated=is_goal,
+    )
     total = LLMUsage()
-    # Tokens already paid for by earlier attempts (planning, completed steps).
-    base_tokens = sum(int(d.get("tokens") or 0) for d in decisions if d.get("kind") == "plan")
+    # Spend of earlier attempts (planning, steps incl. failed ones, critics)
+    # is already in the row; this attempt adds to it, so the budget is
+    # cumulative across the run's whole life.
+    base_tokens = int(run.total_tokens or 0)
     base_cost = Decimal(run.cost_usd or "0")
     memory_text = ""
+    state = {"recorded": False}
+
+    def spent() -> int:
+        return base_tokens + total.total_tokens
+
+    def usage_maps() -> dict:
+        extra = [c.usage_by_model for c in critic.usage_clients]
+        return _merge_usage(llm.usage_by_model, *extra)
+
+    def spent_cost() -> Decimal:
+        return base_cost + estimate_cost(settings, usage_maps())
+
+    async def superseded() -> str | None:
+        """Why this worker must stop: cancelled, taken over by a newer
+        attempt, or asked to pause ('pause'). None = carry on."""
+        current = await repo.control_state(run.id)
+        await session.commit()  # end the read transaction; nothing pending
+        if current is None or current[0] != RunStatus.running.value or current[1] != attempt:
+            return "superseded"
+        return "pause" if current[2] and is_goal else None
+
+    async def record_spend() -> str:
+        """Records this attempt's usage once (quota / usage history) and
+        returns the run's cumulative cost."""
+        if state["recorded"] or not total.total_tokens:
+            return f"{base_cost:.6f}"
+        state["recorded"] = True
+        try:
+            async with session.begin_nested():
+                record = await UsageService(session).record_usage(
+                    user_id=run.user_id,
+                    conversation_id=None,
+                    message_id=None,
+                    model_id=default_model,
+                    agent_id=None,
+                    input_tokens=total.input_tokens,
+                    output_tokens=total.output_tokens,
+                    total_tokens=total.total_tokens,
+                    usage_by_model=usage_maps(),
+                    source={"type": "workflow_run", "id": run.id},
+                )
+                return f"{base_cost + Decimal(record.cost_usd):.6f}"
+        except Exception:
+            logger.error("workflow_usage_record_failed", exc_info=True, extra={"run_id": run.id})
+            return f"{spent_cost():.6f}"
+
+    async def park(status: str, results_list: list, *, extra_config: dict | None = None, **fields) -> bool:
+        """Ends this attempt in a parked state, saving the remaining time
+        allowance so waiting for a human never burns the deadline."""
+        left = budget.seconds_left()
+        config = {
+            **run_config,
+            **(extra_config or {}),
+            "seconds_left": int(max(left, 30)) if left is not None else None,
+        }
+        cost = await record_spend()
+        return await repo.transition(
+            run.id,
+            status,
+            expected=(RunStatus.running.value,),
+            attempt=attempt,
+            step_results=results_list,
+            total_tokens=spent(),
+            cost_usd=cost,
+            decisions=decisions,
+            config=config,
+            **fields,
+        )
 
     async def persist_decisions() -> None:
         await repo.save_progress(
-            run.id, list(run.step_results or []), base_tokens + total.total_tokens, decisions
+            run.id,
+            list(run.step_results or []),
+            spent(),
+            decisions,
+            attempt=attempt,
+            cost_usd=f"{spent_cost():.6f}",
         )
         await session.commit()
 
@@ -173,7 +314,9 @@ async def _run(session, job) -> None:
             # Planning phase: decompose, delegate and persist the plan
             # once. A resumed attempt finds it and skips this block.
             try:
-                plan = await Planner(llm, model=default_model).plan(
+                plan = await Planner(
+                    llm, model=settings.goal_planner_model or default_model
+                ).plan(
                     run.goal or run.input,
                     await catalog.list_usable(run.user_id),
                     max_steps=settings.workflow_max_steps,
@@ -185,6 +328,7 @@ async def _run(session, job) -> None:
                     run.id,
                     RunStatus.failed.value,
                     expected=(RunStatus.running.value,),
+                    attempt=attempt,
                     error=f"Planning failed: {exc.message}",
                     decisions=[*decisions, decision("plan_failed", error=exc.message)],
                 )
@@ -221,9 +365,24 @@ async def _run(session, job) -> None:
             total.input_tokens += plan.usage.input_tokens
             total.output_tokens += plan.usage.output_tokens
             total.total_tokens += plan.usage.total_tokens
-            await session.execute(
-                update(WorkflowRun).where(WorkflowRun.id == run.id).values(definition=plan.definition)
-            )
+            if not await repo.save_definition(
+                run.id, plan.definition, expected=(RunStatus.running.value,), attempt=attempt
+            ):
+                await session.rollback()
+                return  # cancelled or superseded while planning
+            if run_config.get("require_plan_approval"):
+                # Park for the owner's review: no worker waits for a human.
+                approval_id = await issue_plan_approval(
+                    session, settings, run, plan.definition, plan.rationale
+                )
+                decisions.append(decision("plan_awaiting_approval", approval_id=approval_id))
+                await park(
+                    RunStatus.planned.value,
+                    [],
+                    extra_config={"plan_approval_id": approval_id},
+                )
+                await session.commit()
+                return
             await persist_decisions()
 
     steps: list[dict] = run.definition["steps"]
@@ -249,14 +408,14 @@ async def _run(session, job) -> None:
     }
     outputs: dict[str, str] = {}
 
-    # Resume: keep every step that already completed. Tokens/cost of those
-    # steps are already part of the run's totals (carried as the base).
+    # Resume: keep every step that already completed. Their tokens/cost
+    # are already part of the run's totals (the base), so they are not
+    # counted again.
     for prior in run.step_results or []:
         step_id = prior.get("id")
         if step_id in results and prior.get("status") == "completed" and prior.get("output") is not None:
             results[step_id] = {**results[step_id], **prior}
             outputs[step_id] = prior["output"]
-            base_tokens += int(prior.get("tokens") or 0)
     if outputs:
         logger.info(
             "workflow_run_resumed",
@@ -267,9 +426,6 @@ async def _run(session, job) -> None:
                 decision("resume", reused_steps=sorted(outputs), total_steps=len(steps))
             )
 
-    def spent() -> int:
-        return base_tokens + total.total_tokens
-
     async def persist() -> None:
         async with db_lock:
             await repo.save_progress(
@@ -277,6 +433,8 @@ async def _run(session, job) -> None:
                 [results[step["id"]] for step in steps],
                 spent(),
                 decisions if is_goal else None,
+                attempt=attempt,
+                cost_usd=f"{spent_cost():.6f}",
             )
             await session.commit()
 
@@ -285,6 +443,17 @@ async def _run(session, job) -> None:
         total.output_tokens += usage.output_tokens
         total.total_tokens += usage.total_tokens
         result["tokens"] += usage.total_tokens
+
+    def make_agent(agent_def, step_name: str) -> BaseAgent:
+        return BaseAgent(
+            llm,
+            system_prompt=agent_def.system_prompt,
+            allowed_tool_ids=agent_def.allowed_tool_ids,
+            tool_context=context,
+            approval_gate=WorkflowApprovalGate(
+                run.id, run.user_id, f"Workflow '{wf_name}', step '{step_name}'"
+            ),
+        )
 
     async def execute(step: dict) -> None:
         result = results[step["id"]]
@@ -296,15 +465,7 @@ async def _run(session, job) -> None:
             model = step.get("model")
             if not (model and router.is_allowed_model(model)):
                 model = default_model
-            agent = BaseAgent(
-                llm,
-                system_prompt=agent_def.system_prompt,
-                allowed_tool_ids=agent_def.allowed_tool_ids,
-                tool_context=context,
-                approval_gate=WorkflowApprovalGate(
-                    run.id, run.user_id, f"Workflow '{wf_name}', step '{results[step['id']]['name']}'"
-                ),
-            )
+            agent = make_agent(agent_def, result["name"])
             review_spec = step.get("review")
             max_revisions = int(review_spec["max_revisions"]) if review_spec else 0
             base_prompt = render_prompt(step["prompt"], run.input, outputs)
@@ -315,79 +476,137 @@ async def _run(session, job) -> None:
                 )
             prompt = base_prompt
             revisions = 0
-            try:
-                while True:
-                    recorder = _EvidenceRecorder()
-                    call = agent.respond_with_tools(
-                        [{"role": "user", "content": prompt}],
-                        _TOOL_REGISTRY,
-                        model=model,
-                        on_tool_call=recorder,
-                    )
-                    left = budget.seconds_left()
-                    try:
-                        reply, usage = await (
-                            asyncio.wait_for(call, timeout=max(left, 1.0)) if left is not None else call
+            redelegated = False
+            while True:  # one pass per delegation (at most one re-delegation)
+                try:
+                    while True:
+                        recorder = _EvidenceRecorder()
+                        call = agent.respond_with_tools(
+                            [{"role": "user", "content": prompt}],
+                            _TOOL_REGISTRY,
+                            model=model,
+                            on_tool_call=recorder,
                         )
-                    except asyncio.TimeoutError:
-                        raise ProviderError("Deadline reached while the step was running")
-                    add_usage(usage, result)
-                    reply = reply[:_STEP_OUTPUT_MAX_CHARS]
-                    if not review_spec:
-                        break
-                    critic = Reviewer(llm)
-                    verdict = await critic.review(
-                        task=(
+                        left = budget.seconds_left()
+                        try:
+                            reply, usage = await (
+                                asyncio.wait_for(call, timeout=max(left, 1.0)) if left is not None else call
+                            )
+                        except asyncio.TimeoutError:
+                            raise _Deadline("Deadline reached while the step was running")
+                        add_usage(usage, result)
+                        reply = reply[:_STEP_OUTPUT_MAX_CHARS]
+                        result["evidence"] = _evidence_digest(recorder.items)
+                        if not review_spec:
+                            break
+                        task = (
                             f"{base_prompt}\n\nAcceptance criteria: "
                             f"{review_spec.get('criteria') or 'The answer is correct, complete and relevant.'}"
-                        ),
-                        draft=reply,
-                        tool_evidence=recorder.items,
-                    )
-                    add_usage(critic.last_usage, result)
-                    entry = {"step": step["id"], "round": revisions + 1, "tool_calls": len(recorder.items)}
-                    if verdict is None:
-                        decisions.append(decision("review", outcome="skipped", **entry))
-                        result["review"] = {"outcome": "skipped", "rounds": revisions + 1}
-                        break
-                    if verdict.passed:
-                        decisions.append(decision("review", outcome="passed", **entry))
-                        result["review"] = {"outcome": "passed", "rounds": revisions + 1}
-                        break
-                    decisions.append(
-                        decision("review", outcome="rejected", feedback=verdict.feedback[:500], **entry)
-                    )
-                    result["review"] = {
-                        "outcome": "rejected",
-                        "rounds": revisions + 1,
-                        "feedback": verdict.feedback[:500],
-                    }
-                    stop = budget.stop_reason(spent())
-                    if revisions >= max_revisions or stop:
-                        raise ProviderError(
-                            f"Rejected by reviewer: {verdict.feedback[:300]}"
-                            + (f" ({stop}; no further revision)" if stop and revisions < max_revisions else "")
                         )
-                    revisions += 1
-                    result["revisions"] = revisions
-                    await persist()
-                    prompt = _revision_prompt(base_prompt, reply, verdict.feedback[:1500])
-            except ProviderError as exc:
-                result["status"] = "failed"
-                result["error"] = exc.message
-            else:
-                outputs[step["id"]] = reply
-                result["status"] = "completed"
-                result["output"] = reply
+                        outcome = await critic.review(
+                            task=task, draft=reply, tool_evidence=recorder.items
+                        )
+                        verdict = outcome.verdict
+                        add_usage(outcome.usage, result)
+                        provenance = (
+                            {
+                                "critic": outcome.source,
+                                **({"critic_model": outcome.model} if outcome.model else {}),
+                                **({"note": outcome.note} if outcome.note else {}),
+                            }
+                            if is_goal
+                            else {}
+                        )
+                        entry = {
+                            "step": step["id"],
+                            "round": revisions + 1,
+                            "tool_calls": len(recorder.items),
+                            **provenance,
+                        }
+                        if verdict is None:
+                            decisions.append(decision("review", outcome="skipped", **entry))
+                            result["review"] = {"outcome": "skipped", "rounds": revisions + 1, **provenance}
+                            break
+                        if verdict.passed:
+                            decisions.append(decision("review", outcome="passed", **entry))
+                            result["review"] = {"outcome": "passed", "rounds": revisions + 1, **provenance}
+                            break
+                        decisions.append(
+                            decision("review", outcome="rejected", feedback=verdict.feedback[:500], **entry)
+                        )
+                        result["review"] = {
+                            "outcome": "rejected",
+                            "rounds": revisions + 1,
+                            "feedback": verdict.feedback[:500],
+                            **provenance,
+                        }
+                        stop = budget.stop_reason(spent(), spent_cost())
+                        if revisions >= max_revisions or stop:
+                            raise _Rejected(
+                                f"Rejected by reviewer: {verdict.feedback[:300]}"
+                                + (f" ({stop}; no further revision)" if stop and revisions < max_revisions else "")
+                            )
+                        revisions += 1
+                        result["revisions"] = revisions
+                        await persist()
+                        prompt = _revision_prompt(base_prompt, reply, verdict.feedback[:1500])
+                except (_Deadline, _Rejected) as exc:
+                    result["status"] = "failed"
+                    result["error"] = str(exc)
+                    break
+                except ProviderError as exc:
+                    fallback_agent = settings.goal_fallback_agent_id
+                    if (
+                        is_goal
+                        and not redelegated
+                        and step["agent_id"] != fallback_agent
+                        and "revisions" not in result
+                    ):
+                        # The specialist could not do it (provider/tool
+                        # failure): hand the step to the general agent once,
+                        # on the record, instead of failing the whole goal.
+                        redelegated = True
+                        agent_def = await catalog.resolve(fallback_agent, run.user_id)
+                        agent = make_agent(agent_def, result["name"])
+                        decisions.append(
+                            decision(
+                                "redelegation",
+                                step=step["id"],
+                                from_agent=result["agent_id"],
+                                to_agent=fallback_agent,
+                                error=exc.message[:300],
+                            )
+                        )
+                        result["agent_id"] = fallback_agent
+                        prompt = base_prompt
+                        continue
+                    result["status"] = "failed"
+                    result["error"] = exc.message
+                    break
+                else:
+                    outputs[step["id"]] = reply
+                    result["status"] = "completed"
+                    result["output"] = reply
+                    break
             result["latency_ms"] = int((time.monotonic() - started) * 1000)
             await persist()
 
     pending = {step["id"]: step for step in steps if step["id"] not in outputs}
     failed_step: dict | None = None
     stop_reason: str | None = None
+    parked: str | None = None
     while pending and failed_step is None:
+        control = await superseded()
+        if control == "superseded":
+            # Cancelled, or a newer attempt owns the run: touch nothing.
+            logger.info("workflow_run_worker_superseded", extra={"run_id": run.id, "attempt": attempt})
+            return
+        if control == "pause":
+            parked = RunStatus.paused.value
+            decisions.append(decision("paused", by="user", completed=sorted(outputs)))
+            break
         if is_goal and budget.active:
-            stop_reason = budget.stop_reason(spent())
+            stop_reason = budget.stop_reason(spent(), spent_cost())
             if stop_reason is None:
                 try:
                     await QuotaService(session, settings).ensure_within_quota(run.user_id)
@@ -410,41 +629,33 @@ async def _run(session, job) -> None:
             (results[s["id"]] for s in ready if results[s["id"]]["status"] == "failed"), None
         )
 
+    if parked is not None:
+        # Steps that never started stay pending (not skipped): they run on resume.
+        if await park(parked, [results[step["id"]] for step in steps]):
+            await session.commit()
+        else:
+            await session.rollback()
+        return
+
     for step_id in pending:
         results[step_id]["status"] = "skipped"
-
-    cost_usd = f"{base_cost:.6f}"
-    if total.total_tokens:
-        try:
-            async with session.begin_nested():
-                record = await UsageService(session).record_usage(
-                    user_id=run.user_id,
-                    conversation_id=None,
-                    message_id=None,
-                    model_id=default_model,
-                    agent_id=None,
-                    input_tokens=total.input_tokens,
-                    output_tokens=total.output_tokens,
-                    total_tokens=total.total_tokens,
-                    usage_by_model=llm.usage_by_model,
-                    source={"type": "workflow_run", "id": run.id},
-                )
-                cost_usd = f"{base_cost + Decimal(record.cost_usd):.6f}"
-        except Exception:
-            logger.error("workflow_usage_record_failed", exc_info=True, extra={"run_id": run.id})
 
     step_results = [results[step["id"]] for step in steps]
     succeeded = failed_step is None and not pending
     output = final_output(steps, outputs) if succeeded else None
+    if is_goal and succeeded:
+        output = await _merge_branches(steps, results, outputs, output or "", run, critic, decisions, total, default_model)
     if is_goal:
         if failed_step:
             decisions.append(decision("step_failed", step=failed_step["id"], error=failed_step["error"]))
         if succeeded and await remember_outcome(session, settings, run, output or ""):
             decisions.append(decision("memory_saved", project_id=run.project_id))
+    cost_usd = await record_spend()
     changed = await repo.transition(
         run.id,
         RunStatus.completed.value if succeeded else RunStatus.failed.value,
         expected=(RunStatus.running.value,),
+        attempt=attempt,
         step_results=step_results,
         total_tokens=spent(),
         cost_usd=cost_usd,
@@ -459,8 +670,8 @@ async def _run(session, job) -> None:
         ),
         **({"decisions": decisions} if is_goal else {}),
     )
-    await ApprovalRepository(session).expire_for_workflow_run(run.id)
     if changed:
+        await ApprovalRepository(session).expire_for_workflow_run(run.id)
         await NotificationService(session).notify(
             run.user_id,
             kind="workflow.completed" if succeeded else "workflow.failed",
@@ -472,16 +683,59 @@ async def _run(session, job) -> None:
     await session.commit()
 
 
+async def _merge_branches(steps, results, outputs, concatenated, run, critic, decisions, total, default_model) -> str:
+    """Several independent final branches are merged by an evidence-based
+    review rather than glued together; the plain concatenation is the
+    fallback if the merge cannot run."""
+    depended_on = {dep for step in steps for dep in step.get("depends_on", [])}
+    sinks = [s for s in steps if s["id"] not in depended_on and s["id"] in outputs]
+    if len(sinks) < 2:
+        return concatenated
+    merged = await Merger(critic.client, model=critic.model).merge(
+        run.goal or run.input,
+        [
+            {
+                "id": s["id"],
+                "name": results[s["id"]]["name"],
+                "agent_id": results[s["id"]]["agent_id"],
+                "output": outputs[s["id"]],
+                "evidence": results[s["id"]].get("evidence"),
+            }
+            for s in sinks
+        ],
+    )
+    if merged is None:
+        decisions.append(decision("merge", outcome="skipped", branches=[s["id"] for s in sinks]))
+        return concatenated
+    total.input_tokens += merged.usage.input_tokens
+    total.output_tokens += merged.usage.output_tokens
+    total.total_tokens += merged.usage.total_tokens
+    decisions.append(
+        decision(
+            "merge",
+            outcome="merged",
+            branches=[s["id"] for s in sinks],
+            conflicts=merged.conflicts,
+            unresolved=sum(1 for c in merged.conflicts if c["basis"] != "evidence"),
+        )
+    )
+    return merged.output
+
+
 async def _on_failure(session, job, status: str, error: str) -> None:
     repo = WorkflowRepository(session)
     run_id = job.payload.get("run_id")
     run = await repo.get_run(run_id) if isinstance(run_id, int) else None
     if run is None:
         return
+    payload_attempt = job.payload.get("attempt")
     changed = await repo.transition(
         run.id,
         RunStatus.cancelled.value if status == "cancelled" else RunStatus.failed.value,
         expected=OPEN_RUN_STATUSES,
+        # A superseded job's failure/cancellation must not touch the run's
+        # newer attempt.
+        attempt=int(payload_attempt) if payload_attempt is not None else None,
         error=error,
     )
     await ApprovalRepository(session).expire_for_workflow_run(run.id)

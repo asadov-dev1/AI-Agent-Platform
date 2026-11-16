@@ -6,6 +6,7 @@ import type {
   EvaluationCase,
   EvaluationRun,
   EvaluationSuite,
+  GoalRunOptions,
   FileItem,
   LeaderboardEntry,
   MarketplaceAgent,
@@ -108,8 +109,20 @@ export const runWorkflow = (r: Req, id: number, input: string) =>
 export const listWorkflowRuns = (r: Req, workflowId?: number, trigger?: 'manual' | 'schedule' | 'goal') =>
   get<WorkflowRun[]>(r, `/api/v1/workflow-runs?limit=30${workflowId ? `&workflow_id=${workflowId}` : ''}${trigger ? `&trigger=${trigger}` : ''}`);
 export const getWorkflowRun = (r: Req, id: number) => get<WorkflowRun>(r, `/api/v1/workflow-runs/${id}`);
-export const startGoalRun = (r: Req, goal: string, projectId: number | null, budget: Partial<RunBudget>) =>
-  send<WorkflowRun>(r, 'POST', '/api/v1/workflow-runs/goal', { goal, project_id: projectId, budget });
+export const startGoalRun = (r: Req, goal: string, projectId: number | null, options: GoalRunOptions = {}) =>
+  send<WorkflowRun>(r, 'POST', '/api/v1/workflow-runs/goal', {
+    goal,
+    project_id: projectId,
+    budget: options.budget ?? {},
+    ...(options.require_plan_approval === undefined ? {} : { require_plan_approval: options.require_plan_approval }),
+    ...(options.critic_model ? { critic_model: options.critic_model } : {}),
+  });
+export const editGoalPlan = (r: Req, id: number, steps: WorkflowStepDef[]) =>
+  send<WorkflowRun>(r, 'PUT', `/api/v1/workflow-runs/${id}/plan`, { definition: { steps } });
+export const decideGoalPlan = (r: Req, id: number, decision: 'approve' | 'reject', reason?: string) =>
+  send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/plan/${decision}`, reason ? { reason } : {});
+export const pauseWorkflowRun = (r: Req, id: number) => send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/pause`);
+export const resumeWorkflowRun = (r: Req, id: number) => send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/resume`);
 export const retryWorkflowRun = (r: Req, id: number, budget?: Partial<RunBudget>) =>
   send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/retry`, budget ? { budget } : undefined);
 export const cancelWorkflowRun = (r: Req, id: number) => send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/cancel`);

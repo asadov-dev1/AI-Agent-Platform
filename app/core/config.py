@@ -9,7 +9,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -352,7 +352,42 @@ class Settings(BaseSettings):
     goal_max_tokens: int = Field(default=1_000_000, ge=1000)
     goal_default_max_revisions: int = Field(default=1, ge=0, le=3)
     goal_max_active_runs_per_user: int = Field(default=2, ge=1, le=20)
+    # Unfinished goal runs per user including parked (planned/paused) ones.
+    goal_max_live_runs_per_user: int = Field(default=10, ge=1, le=100)
     goal_project_memory_limit: int = Field(default=6, ge=0, le=20)
+    # Plan approval: a new goal run stops at ``planned`` for the owner's
+    # review unless the request opts out. The approval (a tool_approvals
+    # row) expires after GOAL_PLAN_APPROVAL_TTL_SECONDS; editing the plan
+    # re-issues it.
+    goal_require_plan_approval: bool = True
+    goal_plan_approval_ttl_seconds: int = Field(default=86_400, ge=60, le=2_592_000)
+    # Cost ceilings (USD, needs MODEL_PRICING; an unpriced model counts 0).
+    goal_default_max_cost_usd: float | None = Field(default=None, gt=0)
+    goal_max_cost_usd: float = Field(default=50.0, gt=0)
+    # Planner model (default: the medium-complexity model).
+    goal_planner_model: str | None = None
+    # Independent critic. GOAL_CRITIC_MODEL selects the model; setting
+    # GOAL_CRITIC_BASE_URL (+ GOAL_CRITIC_API_KEY) points the critic at a
+    # different OpenAI-compatible provider than the executors. If the
+    # critic provider is unavailable the review falls back to
+    # GOAL_CRITIC_FALLBACK_MODEL on the primary provider (or, with none
+    # configured, to the platform's default model), and only then is skipped.
+    goal_critic_model: str | None = None
+    goal_critic_base_url: str | None = None
+    goal_critic_api_key: str | None = None
+    goal_critic_fallback_model: str | None = None
+    # Agent a failed step is re-delegated to (once) for a goal run.
+    goal_fallback_agent_id: str = "general_agent"
+
+    @model_validator(mode="after")
+    def _critic_provider_is_complete(self) -> "Settings":
+        # The primary provider's key must never be sent to a different
+        # endpoint, so a separate critic endpoint needs its own key.
+        if self.goal_critic_base_url and not self.goal_critic_api_key:
+            raise ValueError("GOAL_CRITIC_BASE_URL requires GOAL_CRITIC_API_KEY")
+        if self.goal_critic_api_key and not self.goal_critic_base_url:
+            raise ValueError("GOAL_CRITIC_API_KEY requires GOAL_CRITIC_BASE_URL")
+        return self
 
     # Evaluations
     evaluation_max_cases: int = Field(default=25, gt=0, le=100)

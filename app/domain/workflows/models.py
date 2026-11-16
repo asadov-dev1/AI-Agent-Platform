@@ -25,9 +25,17 @@ class RunStatus(str, enum.Enum):
     completed = "completed"
     failed = "failed"
     cancelled = "cancelled"
+    # Parked (no worker holds them): ``planned`` waits for the owner's
+    # decision on the generated plan, ``paused`` for an explicit resume.
+    planned = "planned"
+    paused = "paused"
 
 
+# A worker owns (or is about to own) the run.
 OPEN_RUN_STATUSES = (RunStatus.queued.value, RunStatus.running.value)
+PARKED_RUN_STATUSES = (RunStatus.planned.value, RunStatus.paused.value)
+# Not finished: the user may still cancel these.
+LIVE_RUN_STATUSES = OPEN_RUN_STATUSES + PARKED_RUN_STATUSES
 
 
 class Workflow(Base):
@@ -83,7 +91,7 @@ class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued','running','completed','failed','cancelled')",
+            "status IN ('queued','running','completed','failed','cancelled','planned','paused')",
             name="ck_workflow_runs_status",
         ),
         CheckConstraint(
@@ -140,6 +148,18 @@ class WorkflowRun(Base):
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decisions: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # Goal run options: {require_plan_approval, critic_model, max_cost_usd...}.
+    config: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Fencing token. Bumped every time the run is (re)queued; the job
+    # payload carries the value it was queued with and every worker write
+    # is conditional on it, so a stale worker can never modify a newer
+    # attempt. ``pause_requested`` asks the running worker to park the run.
+    attempt: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    pause_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

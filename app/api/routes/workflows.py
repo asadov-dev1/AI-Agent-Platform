@@ -13,6 +13,8 @@ from app.domain.users.models import User
 from app.repositories.workflow_repository import WorkflowRepository
 from app.schemas.workflows import (
     GoalRunRequest,
+    PlanDecisionRequest,
+    PlanEditRequest,
     RunRetryRequest,
     WorkflowCreateRequest,
     WorkflowResponse,
@@ -191,3 +193,79 @@ async def cancel_run(
     response = WorkflowRunResponse.model_validate(run)
     await session.commit()
     return response
+
+
+async def _respond(session: AsyncSession, run) -> WorkflowRunResponse:
+    response = WorkflowRunResponse.model_validate(run)
+    await session.commit()
+    return response
+
+
+@runs_router.put("/{run_id}/plan", response_model=WorkflowRunResponse)
+async def edit_plan(
+    run_id: RunIdPath,
+    payload: PlanEditRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowRunResponse:
+    """Replaces the plan of a goal run that awaits approval (validated
+    like a stored workflow). A fresh approval request is issued."""
+    run = await WorkflowService(session).edit_plan(run_id, current_user.id, payload.definition, request)
+    return await _respond(session, run)
+
+
+@runs_router.post("/{run_id}/plan/approve", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED)
+async def approve_plan(
+    run_id: RunIdPath,
+    request: Request,
+    payload: PlanDecisionRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> WorkflowRunResponse:
+    run = await WorkflowService(session).decide_plan(
+        run_id, current_user.id, True, payload.reason if payload else None, request
+    )
+    return await _respond(session, run)
+
+
+@runs_router.post("/{run_id}/plan/reject", response_model=WorkflowRunResponse)
+async def reject_plan(
+    run_id: RunIdPath,
+    request: Request,
+    payload: PlanDecisionRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowRunResponse:
+    run = await WorkflowService(session).decide_plan(
+        run_id, current_user.id, False, payload.reason if payload else None, request
+    )
+    return await _respond(session, run)
+
+
+@runs_router.post("/{run_id}/pause", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED)
+async def pause_run(
+    run_id: RunIdPath,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowRunResponse:
+    """Parks a goal run: immediately if queued, at the next safe point
+    (steps in flight finish and are kept) if running."""
+    return await _respond(session, await WorkflowService(session).pause_run(run_id, current_user.id, request))
+
+
+@runs_router.post("/{run_id}/resume", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED)
+async def resume_run(
+    run_id: RunIdPath,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> WorkflowRunResponse:
+    return await _respond(session, await WorkflowService(session).resume_run(run_id, current_user.id, request))

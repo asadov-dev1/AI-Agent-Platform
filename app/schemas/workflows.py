@@ -140,18 +140,34 @@ class GoalBudget(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1000, le=5_000_000)
     max_duration_seconds: int | None = Field(default=None, ge=30, le=86_400)
     max_revisions: int | None = Field(default=None, ge=0, le=3)
+    max_cost_usd: float | None = Field(default=None, gt=0, le=10_000)
 
 
 class GoalRunRequest(BaseModel):
     goal: str = Field(min_length=8, max_length=4000)
     project_id: int | None = Field(default=None, ge=1, le=POSTGRES_INTEGER_MAX)
     budget: GoalBudget = Field(default_factory=GoalBudget)
+    # None = operator default (GOAL_REQUIRE_PLAN_APPROVAL).
+    require_plan_approval: bool | None = None
+    # A model for the independent critic (must be an allowed model).
+    critic_model: str | None = Field(default=None, max_length=128)
 
 
 class RunRetryRequest(BaseModel):
     """Optional fresh allowance for a run that stopped on its budget."""
 
     budget: GoalBudget | None = None
+
+
+class PlanEditRequest(BaseModel):
+    """The user's edited plan. Same DAG contract as a stored workflow;
+    steps may be added, removed, reordered, re-delegated or re-worded."""
+
+    definition: WorkflowDefinition
+
+
+class PlanDecisionRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class WorkflowRunResponse(BaseModel):
@@ -162,6 +178,9 @@ class WorkflowRunResponse(BaseModel):
     budget: dict | None = None
     deadline_at: datetime | None = None
     decisions: list = []
+    config: dict | None = None
+    attempt: int = 0
+    pause_requested: bool = False
     definition: dict | None = None
     status: str
     trigger: str

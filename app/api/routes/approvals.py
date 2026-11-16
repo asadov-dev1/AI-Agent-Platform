@@ -15,6 +15,8 @@ from app.domain.users.models import User
 from app.repositories.approval_repository import ApprovalRepository
 from app.schemas.approvals import ApprovalDecisionRequest, ApprovalResponse
 from app.services.audit_service import AuditService
+from app.services.workflow_service import WorkflowService
+from app.workers.goal_support import PLAN_APPROVAL_TOOL
 
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 
@@ -59,6 +61,15 @@ async def _decide(
     if not await repo.decide(approval_id, user.id, decision, reason):
         raise ConflictError("This approval was already decided or has expired")
     approval = await repo.get_owned(approval_id, user.id)
+    if approval.tool_id == PLAN_APPROVAL_TOOL and approval.workflow_run_id is not None:
+        # A goal run's plan: the decision resumes or ends the run itself
+        # (no worker is waiting on this one).
+        service = WorkflowService(session)
+        run = await service.get_run(approval.workflow_run_id, user.id)
+        if run.status == "planned" and (run.config or {}).get("plan_approval_id") == approval.id:
+            await service.apply_plan_decision(
+                run, decision == ApprovalStatus.approved.value, reason
+            )
     await AuditService(session).record(
         f"approval.{decision}",
         actor_user_id=user.id,

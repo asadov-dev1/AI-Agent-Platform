@@ -81,7 +81,7 @@ def scripted(fake: Fake):
 
 async def _start(client, session, headers, **body):
     r = await client.post(
-        "/api/v1/workflow-runs/goal", json={"goal": "Summarise the topic", **body}, headers=headers
+        "/api/v1/workflow-runs/goal", json={"goal": "Summarise the topic", "require_plan_approval": False, **body}, headers=headers
     )
     assert r.status_code == 202, r.text
     job_id = (
@@ -116,9 +116,13 @@ async def test_goal_run_plans_delegates_reviews_and_remembers(
     # research ran twice (one revision driven by the critic's feedback)
     assert len(fake.step_prompts) == 3
     assert "cite a source" in fake.step_prompts[1]
-    # shared context: goal + plan outline reach every delegated agent
+    # minimal shared context: the goal and the agent's own role reach it;
+    # downstream steps of the plan do not
     assert "<goal>\nSummarise the topic" in fake.step_prompts[0]
-    assert "> research: Research" in fake.step_prompts[0]
+    assert "<your_role>Research</your_role>" in fake.step_prompts[0]
+    assert "Write" not in fake.step_prompts[0].split("--- Your task ---")[0]
+    # the dependent step is told which upstream step it builds on
+    assert "<inputs_from>\n- research: Research [completed]" in fake.step_prompts[2]
     assert "result-2" in fake.step_prompts[2]
     kinds = [d["kind"] for d in done["decisions"]]
     assert kinds.count("delegation") == 2 and "plan" in kinds and "memory_saved" in kinds
