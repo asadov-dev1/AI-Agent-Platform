@@ -13,7 +13,7 @@ import {
 } from 'react';
 
 import { apiRequest, ApiClientError } from '@/lib/api/client';
-import { loginUser, logoutUser, refreshToken, registerUser } from '@/lib/api/auth';
+import { completeSso, loginUser, logoutUser, refreshToken, registerUser } from '@/lib/api/auth';
 import { clearStoredTokens, readNativeRefreshToken, readStoredTokens, storeTokens } from '@/lib/auth/session';
 import type { AuthTokens, TokenResponse } from '@/types/api';
 
@@ -25,7 +25,8 @@ interface AuthContextValue {
   refreshToken: string | null;
   tokenType: string | null;
   isAuthenticated: boolean;
-  login: (payload: { username: string; password: string }) => Promise<void>;
+  login: (payload: { username: string; password: string; mfa_code?: string }) => Promise<void>;
+  ssoLogin: (payload: { code: string; state: string; redirect_uri: string }) => Promise<void>;
   register: (payload: { username: string; password: string }) => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -112,9 +113,15 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
     await refreshLockRef.current;
   }, [clearAuth, tokens?.refreshToken]);
 
-  const login = useCallback(async (payload: { username: string; password: string }) => {
+  const login = useCallback(async (payload: { username: string; password: string; mfa_code?: string }) => {
     const tokenResponse = await loginUser(payload);
     const persisted = persistAuth(tokenResponse);
+    setTokens(persisted);
+    setStatus('authenticated');
+  }, []);
+
+  const ssoLogin = useCallback(async (payload: { code: string; state: string; redirect_uri: string }) => {
+    const persisted = persistAuth(await completeSso(payload));
     setTokens(persisted);
     setStatus('authenticated');
   }, []);
@@ -178,13 +185,14 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
       tokenType: tokens?.tokenType ?? null,
       isAuthenticated: status === 'authenticated' && Boolean(tokens?.accessToken),
       login,
+      ssoLogin,
       register,
       logout,
       refreshSession,
       requestAuthenticated,
       getAccessToken,
     }),
-    [login, logout, refreshSession, register, requestAuthenticated, status, tokens, getAccessToken],
+    [login, ssoLogin, logout, refreshSession, register, requestAuthenticated, status, tokens, getAccessToken],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

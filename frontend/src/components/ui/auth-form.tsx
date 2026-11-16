@@ -7,16 +7,19 @@ interface AuthFormProps {
   mode: 'login' | 'register';
   loading: boolean;
   error: string | null;
-  onSubmit: (values: { username: string; password: string }) => Promise<void>;
+  onSubmit: (values: { username: string; password: string; mfaCode?: string }) => Promise<void>;
+  /** Set after the server asks for a second factor on login. */
+  mfaRequired?: boolean;
 }
 
-export function AuthForm({ mode, loading, error, onSubmit }: AuthFormProps): ReactElement {
+export function AuthForm({ mode, loading, error, onSubmit, mfaRequired = false }: AuthFormProps): ReactElement {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await onSubmit({ username: username.trim(), password });
+    await onSubmit({ username: username.trim(), password, ...(mfaRequired ? { mfaCode: mfaCode.trim() } : {}) });
   };
 
   const isRegister = mode === 'register';
@@ -78,6 +81,26 @@ export function AuthForm({ mode, loading, error, onSubmit }: AuthFormProps): Rea
             required
           />
         </div>
+        {mfaRequired ? (
+          <div>
+            <label className="auth-label" htmlFor="mfa-code">
+              Verification code
+            </label>
+            <input
+              id="mfa-code"
+              name="mfa-code"
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              value={mfaCode}
+              onChange={(event) => setMfaCode(event.target.value)}
+              maxLength={32}
+              className="field-control"
+              placeholder="6-digit code or recovery code"
+              required
+              autoFocus
+            />
+          </div>
+        ) : null}
       </div>
 
       {error ? (

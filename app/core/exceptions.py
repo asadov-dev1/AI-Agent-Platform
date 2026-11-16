@@ -123,6 +123,9 @@ class MfaCodeRequiredError(AuthenticationError):
 
     error_code = "mfa_code_required"
 
+    def __init__(self, message: str = "A verification code is required to sign in."):
+        super().__init__(message)
+
 
 class SessionPolicyExpiredError(AuthenticationError):
     """The session outlived an organization's maximum session age."""

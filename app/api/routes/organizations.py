@@ -10,10 +10,11 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.auth import get_current_user, require_permission
 from app.api.dependencies.rate_limit import rate_limiter
 from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
+from app.core.permissions import Permission
 from app.core.org_permissions import OrgPermission, org_permissions_for_role
 from app.database.session import get_db_session
 from app.domain.organizations.models import Organization
@@ -32,6 +33,7 @@ from app.services.organization_service import OrganizationService
 from app.services.organization_share_service import OrganizationShareService
 
 router = APIRouter(prefix="/api/v1/organizations", tags=["organizations"])
+admin_router = APIRouter(prefix="/api/v1/admin/organizations", tags=["organizations-admin"])
 invitations_router = APIRouter(prefix="/api/v1/organization-invitations", tags=["organizations"])
 _settings = get_settings()
 
@@ -499,3 +501,23 @@ async def clone_shared_workflow(
     result = {"workflow_id": copy.id, "name": copy.name}
     await session.commit()
     return result
+
+
+# ----- platform administration ----------------------------------------------
+
+
+@admin_router.post("/{org_id}/{action}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_set_org_status(
+    org_id: int, action: str, request: Request,
+    admin: User = Depends(require_permission(Permission.admin_users_write)),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    """Platform administrators suspend or reinstate an organization (all
+    member access stops while suspended; data is retained)."""
+    if action not in ("suspend", "reinstate"):
+        raise NotFoundError("Unknown action")
+    await OrganizationService(session).set_status(
+        org_id, "suspended" if action == "suspend" else "active", admin, request
+    )
+    await session.commit()
+    return Response(status_code=204)

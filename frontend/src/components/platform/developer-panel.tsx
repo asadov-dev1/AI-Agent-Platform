@@ -7,6 +7,7 @@ import { DeveloperKeys } from '@/components/platform/developer-keys';
 import { DeveloperMarketplace } from '@/components/platform/developer-marketplace';
 import { DeveloperPublisher } from '@/components/platform/developer-publisher';
 import { DeveloperUsage } from '@/components/platform/developer-usage';
+import { DeveloperTeam } from '@/components/platform/developer-team';
 import { DeveloperWebhooks } from '@/components/platform/developer-webhooks';
 import { PanelPage } from '@/components/ui/panel';
 import { getMe } from '@/lib/api/platform';
@@ -19,6 +20,7 @@ const TABS = [
   { id: 'usage', label: 'Usage' },
   { id: 'marketplace', label: 'Marketplace' },
   { id: 'publish', label: 'Publish' },
+  { id: 'team', label: 'Team' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
 
@@ -44,6 +46,7 @@ export function DeveloperPanel(): ReactElement {
         {tab === 'webhooks' ? <DeveloperWebhooks /> : null}
         {tab === 'usage' ? <DeveloperUsage /> : null}
         {tab === 'marketplace' ? <DeveloperMarketplace /> : null}
+        {tab === 'team' ? <DeveloperTeam /> : null}
         {tab === 'publish' ? <DeveloperPublisher isAdmin={me.data?.role === 'admin'} /> : null}
       </div>
     </PanelPage>

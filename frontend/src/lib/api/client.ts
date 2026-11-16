@@ -1,12 +1,15 @@
 export class ApiClientError extends Error {
   status: number;
   detail: string;
+  /** Machine-readable error code from the API (e.g. `mfa_code_required`). */
+  code: string | null;
 
-  constructor(status: number, message: string, detail?: string) {
+  constructor(status: number, message: string, detail?: string, code?: string | null) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.detail = detail ?? message;
+    this.code = code ?? null;
   }
 }
 
@@ -84,7 +87,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   if (!response.ok) {
     const statusText = getErrorMessage(payload);
-    throw new ApiClientError(response.status, statusText, statusText);
+    const code = payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).error === 'string'
+      ? ((payload as Record<string, unknown>).error as string)
+      : null;
+    throw new ApiClientError(response.status, statusText, statusText, code);
   }
 
   if (response.status === 204 || text.length === 0) {

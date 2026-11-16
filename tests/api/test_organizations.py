@@ -269,3 +269,44 @@ async def test_delete_org_requires_slug_and_password_and_hides_data(client):
     assert (await client.get(f"{ORG}/{org['id']}", headers=owner)).status_code == 404
     assert (await client.get(f"/api/v1/projects/{project_id}", headers=owner)).status_code == 404
     assert (await client.get(ORG, headers=owner)).json() == []
+
+
+async def test_platform_admin_can_suspend_and_reinstate(client, db_session):
+    from tests.platform_helpers import make_admin
+
+    owner = await register_and_login(client, "susp_owner")
+    org = await _make_org(client, owner)
+    _, project_id = await _org_project(client, owner, org["id"])
+    admin = await register_and_login(client, "susp_admin")
+    await make_admin(db_session, await user_id_of(client, admin))
+    url = f"/api/v1/admin/organizations/{org['id']}"
+    assert (await client.post(f"{url}/suspend", headers=owner)).status_code == 403
+    assert (await client.post(f"{url}/suspend", headers=admin)).status_code == 204
+    assert (await client.get(f"{ORG}/{org['id']}", headers=owner)).status_code == 403
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=owner)).status_code == 404
+    assert (await client.post(f"{url}/reinstate", headers=admin)).status_code == 204
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=owner)).status_code == 200
+    audit = (await client.get(f"{ORG}/{org['id']}/audit", headers=owner)).json()
+    assert {"org.suspended", "org.reinstated"} <= {e["action"] for e in audit}
+
+
+async def test_integration_allowlist_blocks_marketplace_tool_in_org_project(client, db_session):
+    from app.services.organization_policy_service import OrganizationPolicyService  # noqa: F401
+
+    owner = await register_and_login(client, "int_owner")
+    org = await _make_org(client, owner)
+    _, project_id = await _org_project(client, owner, org["id"])
+    put = await client.put(
+        f"{ORG}/{org['id']}/policies",
+        json={"integration_policy_mode": "allowlist", "allowed_integrations": ["marketplace:approved-tool"]}, headers=owner,
+    )
+    assert put.status_code == 200
+    # The policy service is the single decision point used by the tool path.
+    from app.core.exceptions import AuthorizationError
+    from app.services.organization_policy_service import OrganizationPolicyService as Svc
+
+    owner_id = org["owner_id"]
+    with pytest.raises(AuthorizationError):
+        await Svc(db_session).ensure_integration_allowed(owner_id, project_id, "marketplace:other-tool")
+    await Svc(db_session).ensure_integration_allowed(owner_id, project_id, "marketplace:approved-tool")
+    await Svc(db_session).ensure_integration_allowed(owner_id, None, "marketplace:other-tool")  # personal: unrestricted
