@@ -41,6 +41,7 @@ from app.domain.agents.models import AgentInstall, CustomAgent  # noqa: F401
 from app.domain.workflows.models import Workflow, WorkflowRun  # noqa: F401
 from app.domain.browser.models import BrowserAction, BrowserSession  # noqa: F401
 from app.domain.evaluations.models import EvaluationRun, EvaluationSuite  # noqa: F401
+from app.domain.autonomy.models import AutonomousProject  # noqa: F401
 from app.domain.research.models import ResearchClaim, ResearchSession, ResearchSource  # noqa: F401
 from app.domain.code.models import (  # noqa: F401
     CodeChunk, CodeCommand, CodeEdge, CodeFile, CodeProject, CodeReview, CodeSymbol, CodeTask, GitConnection,

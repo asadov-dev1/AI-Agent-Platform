@@ -1781,6 +1781,15 @@ def dispatch_scheduled_workflows(self: Task) -> int:
     return run_async(dispatch_due_workflows)
 
 
+@celery_app.task(name="app.workers.tasks.reconcile_autonomous_projects", bind=True)
+def reconcile_autonomous_projects_task(self: Task) -> int:
+    """Periodic: advance every live autonomous project (recovery of lost
+    hooks, deferred launches, budget/approval changes)."""
+    from app.services.autonomy_service import reconcile_autonomous_projects
+
+    return run_async(reconcile_autonomous_projects)
+
+
 @celery_app.task(name="app.workers.tasks.dispatch_webhooks", bind=True)
 def dispatch_webhooks(self: Task) -> int:
     """Periodic: send every due webhook delivery (retries included)."""

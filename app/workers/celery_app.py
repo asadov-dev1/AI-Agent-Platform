@@ -96,6 +96,16 @@ celery_app.conf.update(
                 "expires": settings.proactive_dispatch_interval_seconds * 2,
             },
         },
+        # Autonomous projects (app/services/autonomy_service.py): advance every
+        # live project so a lost completion hook or a restart never strands one.
+        "reconcile-autonomous-projects": {
+            "task": "app.workers.tasks.reconcile_autonomous_projects",
+            "schedule": settings.autonomy_reconcile_interval_seconds,
+            "options": {
+                "queue": settings.queue_control,
+                "expires": settings.autonomy_reconcile_interval_seconds * 2,
+            },
+        },
         # Sync deletion tombstones older than the retention window.
         "purge-sync-tombstones": {
             "task": "app.workers.tasks.purge_sync_tombstones",

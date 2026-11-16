@@ -60,6 +60,7 @@ from app.repositories.research_repository import ResearchRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.services.agent_catalog_service import AgentCatalogService
 from app.schemas.review import ToolEvidence
+from app.services.autonomy_service import advance_for_run
 from app.services.notification_service import NotificationService
 from app.services.quota_service import QuotaService
 from app.services.usage_service import UsageService
@@ -985,6 +986,9 @@ async def _run(session, job) -> None:
                 MEMORY_INGEST_JOB, {"source_type": "goal_run", "source_id": run.id}, run.user_id
             )
         await ApprovalRepository(session).expire_for_workflow_run(run.id)
+        if is_goal:
+            # A milestone of an autonomous project: let the project move on.
+            await advance_for_run(session, run)
         if not is_goal:
             await WorkflowService(session).start_chained(
                 run, "completed" if succeeded else "failed",
@@ -1057,6 +1061,8 @@ async def _on_failure(session, job, status: str, error: str) -> None:
         error=error,
     )
     await ApprovalRepository(session).expire_for_workflow_run(run.id)
+    if changed:
+        await advance_for_run(session, run)
     if changed and status != "cancelled":
         await NotificationService(session).notify(
             run.user_id,
