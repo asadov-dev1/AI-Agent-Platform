@@ -2,6 +2,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.notifications.models import Notification
+from app.services.push_service import schedule_after_commit
 
 
 class NotificationRepository:
@@ -14,6 +15,13 @@ class NotificationRepository:
         notification = Notification(**fields)
         self._session.add(notification)
         await self._session.flush()
+        schedule_after_commit(
+            self._session,
+            notification.user_id,
+            notification.title,
+            notification.body,
+            f"/notifications#{notification.id}",
+        )
         return notification
 
     async def list_page(

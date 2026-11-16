@@ -15,6 +15,7 @@ from app.api.routes import (
     approvals,
     auth,
     browser,
+    devices,
     media,
     proactive,
     catalog,
@@ -155,6 +156,8 @@ def create_app() -> FastAPI:
     app.include_router(memory.router)
     app.include_router(knowledge.router)
     app.include_router(notifications.router)
+    app.include_router(devices.router)
+    app.include_router(devices.sync_router)
     app.include_router(agents.router)
     app.include_router(agents.marketplace_router)
     app.include_router(workflows.router)

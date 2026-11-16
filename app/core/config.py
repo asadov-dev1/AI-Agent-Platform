@@ -283,6 +283,12 @@ class Settings(BaseSettings):
     s3_allow_insecure_endpoint: bool = False
     s3_timeout_seconds: float = Field(default=30.0, gt=0)
     max_upload_bytes: int = Field(default=10_000_000, gt=0)
+
+    # Web Push (VAPID). All three unset = push delivery disabled; devices can
+    # still register and clients still receive notifications over SSE/sync.
+    vapid_public_key: str | None = None
+    vapid_private_key: str | None = None
+    vapid_subject: str | None = None
     max_files_per_project: int = Field(default=200, gt=0)
     # Upper bound on the text kept from one file (characters).
     max_extracted_text_chars: int = Field(default=200_000, gt=0)
