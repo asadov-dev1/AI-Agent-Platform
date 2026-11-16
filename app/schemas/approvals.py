@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field
 
 class ApprovalResponse(BaseModel):
     id: int
-    execution_id: int
+    execution_id: int | None
+    workflow_run_id: int | None = None
     tool_id: str
     risk_level: str
     arguments: dict

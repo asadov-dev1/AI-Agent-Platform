@@ -1,4 +1,4 @@
-"""Human-in-the-loop gate for one chat execution.
+"""Human-in-the-loop gate for one chat execution or one workflow run.
 
 When an agent calls a tool that requires approval, the worker:
 
@@ -14,6 +14,13 @@ The wait uses short-lived sessions of its own, so no transaction is held
 open while a human thinks. The execution's heartbeat keeps running
 during the wait; cancelling the execution cancels the wait with it.
 An unanswered request expires and is treated as "not approved".
+
+Workflow runs are unattended: ``WorkflowApprovalGate`` applies the same
+protocol with no live stream -- the owner learns of the request from the
+notification (and the approvals list) -- and adds a per-run cap on
+requests. Every non-approval (rejected, expired, over the cap, approvals
+disabled) is a denial the agent sees and continues from; nothing an
+absent human did not explicitly approve ever runs.
 """
 import asyncio
 import time
@@ -29,11 +36,25 @@ from app.services.notification_service import NotificationService
 logger = get_logger(__name__)
 
 
-class ExecutionApprovalGate:
-    def __init__(self, progress, execution_id: int, user_id: int):
-        self._progress = progress
+class _ApprovalGate:
+    def __init__(
+        self,
+        progress,
+        user_id: int,
+        *,
+        execution_id: int | None = None,
+        workflow_run_id: int | None = None,
+        context: str = "",
+    ):
+        self._progress = progress  # None: no live stream (workflow runs)
         self._execution_id = execution_id
+        self._workflow_run_id = workflow_run_id
         self._user_id = user_id
+        self._context = context
+
+    async def _emit(self, event_type: str, payload: dict) -> None:
+        if self._progress is not None:
+            await self._progress.emit(event_type, payload)
 
     async def __call__(self, tool, arguments: dict) -> tuple[bool, str]:
         settings = get_settings()
@@ -41,6 +62,7 @@ class ExecutionApprovalGate:
         async with new_worker_session_context() as session:
             approval = await ApprovalRepository(session).add(
                 execution_id=self._execution_id,
+                workflow_run_id=self._workflow_run_id,
                 user_id=self._user_id,
                 tool_id=tool.id,
                 risk_level=tool.risk_level.value,
@@ -53,13 +75,17 @@ class ExecutionApprovalGate:
                 self._user_id,
                 kind="approval.requested",
                 title=f"Approval needed: {tool.id}",
-                body="An agent wants to run a tool that needs your approval.",
+                body=(
+                    f"{self._context}: an agent wants to run a tool that needs your approval."
+                    if self._context
+                    else "An agent wants to run a tool that needs your approval."
+                ),
                 resource_type="approval",
                 resource_id=approval_id,
             )
             await session.commit()
 
-        await self._progress.emit(
+        await self._emit(
             "approval_requested",
             {
                 "approval_id": approval_id,
@@ -94,7 +120,7 @@ class ExecutionApprovalGate:
                     )
                 await session.commit()
 
-        await self._progress.emit(
+        await self._emit(
             "approval_resolved",
             {"approval_id": approval_id, "tool_id": tool.id, "status": status},
         )
@@ -105,3 +131,30 @@ class ExecutionApprovalGate:
         if status == ApprovalStatus.approved.value:
             return True, "approved"
         return False, "rejected" if status == ApprovalStatus.rejected.value else "no answer in time"
+
+
+class ExecutionApprovalGate(_ApprovalGate):
+    def __init__(self, progress, execution_id: int, user_id: int):
+        super().__init__(progress, user_id, execution_id=execution_id)
+
+
+class WorkflowApprovalGate(_ApprovalGate):
+    """Gate for the steps of one workflow run (see module docstring)."""
+
+    def __init__(self, run_id: int, user_id: int, context: str):
+        super().__init__(None, user_id, workflow_run_id=run_id, context=context)
+        self._run_id = run_id
+
+    async def __call__(self, tool, arguments: dict) -> tuple[bool, str]:
+        settings = get_settings()
+        if settings.workflow_approval_mode != "ask":
+            return False, "approvals are disabled for workflows"
+        async with new_worker_session_context() as session:
+            requested = await ApprovalRepository(session).count_for_workflow_run(self._run_id)
+        if requested >= settings.workflow_max_approvals_per_run:
+            logger.warning(
+                "workflow_approval_cap_reached",
+                extra={"run_id": self._run_id, "tool_id": tool.id},
+            )
+            return False, "too many approval requests in this run"
+        return await super().__call__(tool, arguments)

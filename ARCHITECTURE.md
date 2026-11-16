@@ -13,7 +13,7 @@ A production-grade modular monolith implementing an AI chat platform with an int
 | Web framework | FastAPI + Pydantic v2 | Async-native, typed request/response validation |
 | Database | PostgreSQL 16 + pgvector | Concurrent-write safe, real constraint/index support |
 | ORM | SQLAlchemy 2.x (async) | Typed models, async session management |
-| Migrations | Alembic | Versioned, reversible schema changes; single head `a0b4c3d5e6f7` |
+| Migrations | Alembic | Versioned, reversible schema changes; single head `b1c5d4e6f7a8` |
 | Cache/broker | Redis | Rate limiting (atomic Lua token bucket), Celery broker, token revocation blacklist |
 | Background jobs | Celery (threads pool) + Celery Beat | I/O-bound LLM calls off the request path, dispatched through a transactional outbox |
 | Auth | Argon2id + JWT + opaque refresh tokens | Modern password hashing, short-lived access tokens, rotating refresh tokens |
@@ -266,9 +266,9 @@ covered by tests. Full API list: `docs/PLATFORM_FEATURES.md`.
 rate-limit buckets, the token blacklist, SSE slot counters and the Celery
 broker; losing it loses no data (outbox rows are re-published).
 
-**Migrations** (head `a0b4c3d5e6f7`, 23 revisions): `d7e1f0a2b3c4` roles/audit/
+**Migrations** (head `b1c5d4e6f7a8`, 24 revisions): `d7e1f0a2b3c4` roles/audit/
 quotas/notifications; `e8f2a1b3c4d5` jobs/files/approvals/cancellation;
-`f9a3b2c4d5e6` pgvector memory; `a0b4c3d5e6f7` agents/workflows/evaluations.
+`f9a3b2c4d5e6` pgvector memory; `a0b4c3d5e6f7` agents/workflows/evaluations; `b1c5d4e6f7a8` approvals for workflow runs.
 
 ## 12. Known limitations
 

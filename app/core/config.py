@@ -259,6 +259,29 @@ class Settings(BaseSettings):
     # that the API and the chat worker both mount; Compose backs it with
     # a named volume. Uploads are limited per file and by type.
     file_storage_root: str = "/var/lib/ai-agent/files"
+    # "local" (the default; file_storage_root on a shared volume) or "s3"
+    # (any S3-compatible store: AWS S3, MinIO, ...). Object keys are the
+    # same server-generated keys in both, so switching backends needs the
+    # blobs copied (python -m app.maintenance.migrate_file_storage) but no
+    # database change.
+    file_storage_backend: Literal["local", "s3"] = "local"
+    s3_bucket: str = ""
+    # Empty = AWS. Set for MinIO / other S3-compatible endpoints.
+    s3_endpoint_url: str = ""
+    s3_region: str = "us-east-1"
+    # Empty keys = the AWS default credential chain (instance/task role).
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    # Optional key prefix inside the bucket (no leading slash).
+    s3_key_prefix: str = ""
+    # MinIO and most self-hosted stores need path-style addressing.
+    s3_use_path_style: bool = False
+    # Server-side encryption requested on every write: "", "AES256" or "aws:kms".
+    s3_server_side_encryption: Literal["", "AES256", "aws:kms"] = ""
+    # Production refuses a plain-http endpoint unless this is set explicitly
+    # (e.g. MinIO reachable only on a private Compose network).
+    s3_allow_insecure_endpoint: bool = False
+    s3_timeout_seconds: float = Field(default=30.0, gt=0)
     max_upload_bytes: int = Field(default=10_000_000, gt=0)
     max_files_per_project: int = Field(default=200, gt=0)
     # Upper bound on the text kept from one file (characters).
@@ -303,10 +326,20 @@ class Settings(BaseSettings):
     job_heartbeat_interval_seconds: float = Field(default=15.0, gt=0)
     job_stale_after_seconds: float = Field(default=180.0, gt=0)
     job_recovery_interval_seconds: float = Field(default=60.0, gt=0)
+    # Resumable jobs (workflow runs) whose worker died are re-queued by the
+    # reaper instead of failed, until this many attempts have been started.
+    job_max_attempts: int = Field(default=3, ge=1, le=10)
 
     # Workflows
     workflow_max_steps: int = Field(default=12, gt=0, le=50)
     workflow_run_timeout_seconds: float = Field(default=900.0, gt=0)
+    # Unattended runs: "ask" notifies the owner and waits up to
+    # APPROVAL_TIMEOUT_SECONDS for a decision on each approval-gated tool
+    # call (no answer = denied); "deny" refuses such calls outright.
+    workflow_approval_mode: Literal["ask", "deny"] = "ask"
+    # Cap on approval requests per run, so a looping step cannot spam the
+    # owner or stall a run request after request.
+    workflow_max_approvals_per_run: int = Field(default=5, ge=0, le=50)
     workflow_max_parallel_steps: int = Field(default=3, gt=0, le=8)
     workflow_scheduler_interval_seconds: float = Field(default=60.0, gt=0)
     rate_limit_workflow_run_per_minute: int = 10
@@ -468,8 +501,44 @@ def ensure_valid_runtime_config(settings: Settings) -> None:
             "otherwise an execution waiting for approval always hits its deadline."
         )
 
+    if (
+        settings.workflow_approval_mode == "ask"
+        and settings.approval_timeout_seconds >= settings.workflow_run_timeout_seconds
+    ):
+        raise RuntimeError(
+            "APPROVAL_TIMEOUT_SECONDS must be smaller than WORKFLOW_RUN_TIMEOUT_SECONDS "
+            "(or set WORKFLOW_APPROVAL_MODE=deny), otherwise a run waiting for approval "
+            "always hits its deadline."
+        )
+
     if not settings.file_storage_root.startswith("/"):
         raise RuntimeError("FILE_STORAGE_ROOT must be an absolute path")
+
+    if settings.file_storage_backend == "s3":
+        if not settings.s3_bucket.strip():
+            raise RuntimeError("S3_BUCKET is required when FILE_STORAGE_BACKEND=s3")
+        if bool(settings.s3_access_key_id) != bool(settings.s3_secret_access_key):
+            raise RuntimeError(
+                "S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be set together "
+                "(or both left empty to use the AWS credential chain)"
+            )
+        if settings.s3_endpoint_url and not settings.s3_access_key_id:
+            raise RuntimeError(
+                "S3_ENDPOINT_URL (a non-AWS store) requires S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY"
+            )
+        if settings.s3_key_prefix.startswith("/") or ".." in settings.s3_key_prefix.split("/"):
+            raise RuntimeError("S3_KEY_PREFIX must be relative and must not contain '..'")
+        if (
+            settings.is_production
+            and not settings.s3_allow_insecure_endpoint
+            and settings.s3_endpoint_url
+            and not settings.s3_endpoint_url.lower().startswith("https://")
+        ):
+            raise RuntimeError(
+                "S3_ENDPOINT_URL must use https:// in production: object data and "
+                "credentials would otherwise cross the network in clear text "
+                "(set S3_ALLOW_INSECURE_ENDPOINT=true only for a private network)"
+            )
 
     if settings.execution_stale_after_seconds < 3 * settings.execution_heartbeat_interval_seconds:
         raise RuntimeError(

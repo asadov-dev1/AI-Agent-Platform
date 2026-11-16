@@ -9,14 +9,21 @@ template with ``{{input}}`` and ``{{steps.<id>.output}}`` filled in.
   are marked ``skipped`` and the run fails with that step's error.
 * Progress is durable: ``step_results`` is saved after every step, so
   the API shows a run advancing while it executes.
-* Runs are unattended, so there is no approval gate: a tool that needs
-  human approval is denied inside a workflow (ToolExecutor).
+* Resumable: the handler is registered ``resumable``, so if the worker
+  dies mid-run the stale-job reaper re-queues the job and the next attempt
+  continues from ``step_results`` -- completed steps keep their output and
+  are not re-executed (no repeated provider spend or tool side effects);
+  steps that were in flight, failed or skipped run again. The same
+  mechanism serves a user retry of a failed run
+  (WorkflowService.retry_run). A step that was mid-execution when the
+  worker died is therefore at-least-once.
 * All steps share one provider client, so model fallback applies and
   the run's usage is recorded once, costed per model actually used.
 """
 import asyncio
 import re
 import time
+from decimal import Decimal
 
 from app.agents.base_agent import BaseAgent
 from app.agents.model_router import ModelRouter
@@ -27,6 +34,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ProviderError
 from app.core.logging import get_logger
 from app.domain.workflows.models import OPEN_RUN_STATUSES, RunStatus
+from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.services.agent_catalog_service import AgentCatalogService
 from app.services.notification_service import NotificationService
@@ -34,6 +42,7 @@ from app.services.usage_service import UsageService
 from app.services.workflow_service import WORKFLOW_RUN_JOB
 from app.tools.base import ToolContext
 from app.tools.registry import ToolRegistry
+from app.workers.approval_gate import WorkflowApprovalGate
 from app.workers.jobs import JobHandler, register_job_handler
 
 logger = get_logger(__name__)
@@ -76,13 +85,15 @@ async def _run(session, job) -> None:
     repo = WorkflowRepository(session)
     run_id = job.payload.get("run_id")
     run = await repo.get_run(run_id) if isinstance(run_id, int) else None
-    if run is None:
+    if run is None or run.status not in OPEN_RUN_STATUSES:
         return
-    if not await repo.transition(
-        run.id, RunStatus.running.value, expected=(RunStatus.queued.value,)
-    ):
-        await session.rollback()
-        return
+    if run.status == RunStatus.queued.value:
+        if not await repo.transition(
+            run.id, RunStatus.running.value, expected=(RunStatus.queued.value,)
+        ):
+            await session.rollback()
+            return
+    # else: 'running' -- a previous attempt's worker died; resume below.
     await session.commit()
 
     steps: list[dict] = run.definition["steps"]
@@ -90,6 +101,9 @@ async def _run(session, job) -> None:
 
     workflow = await session.get(Workflow, run.workflow_id)
     project_id = workflow.project_id if workflow is not None else None
+    wf_name = workflow.name if workflow is not None else f"#{run.workflow_id}"
+    # Requests left by a previous attempt (its worker died) are moot.
+    await ApprovalRepository(session).expire_for_workflow_run(run.id)
     catalog = AgentCatalogService(session, settings)
     agents = {step["id"]: await catalog.resolve(step["agent_id"], run.user_id) for step in steps}
     await session.commit()
@@ -117,10 +131,28 @@ async def _run(session, job) -> None:
     outputs: dict[str, str] = {}
     total = LLMUsage()
 
+    # Resume: keep every step that already completed. Tokens/cost of those
+    # steps are already part of the run's totals (carried as the base).
+    base_tokens = 0
+    base_cost = Decimal(run.cost_usd or "0")
+    for prior in run.step_results or []:
+        step_id = prior.get("id")
+        if step_id in results and prior.get("status") == "completed" and prior.get("output") is not None:
+            results[step_id] = {**results[step_id], **prior}
+            outputs[step_id] = prior["output"]
+            base_tokens += int(prior.get("tokens") or 0)
+    if outputs:
+        logger.info(
+            "workflow_run_resumed",
+            extra={"run_id": run.id, "reused_steps": len(outputs), "total_steps": len(steps)},
+        )
+
     async def persist() -> None:
         async with db_lock:
             await repo.save_progress(
-                run.id, [results[step["id"]] for step in steps], total.total_tokens
+                run.id,
+                [results[step["id"]] for step in steps],
+                base_tokens + total.total_tokens,
             )
             await session.commit()
 
@@ -139,6 +171,9 @@ async def _run(session, job) -> None:
                 system_prompt=agent_def.system_prompt,
                 allowed_tool_ids=agent_def.allowed_tool_ids,
                 tool_context=context,
+                approval_gate=WorkflowApprovalGate(
+                    run.id, run.user_id, f"Workflow '{wf_name}', step '{results[step['id']]['name']}'"
+                ),
             )
             prompt = render_prompt(step["prompt"], run.input, outputs)
             try:
@@ -159,7 +194,7 @@ async def _run(session, job) -> None:
             result["latency_ms"] = int((time.monotonic() - started) * 1000)
             await persist()
 
-    pending = {step["id"]: step for step in steps}
+    pending = {step["id"]: step for step in steps if step["id"] not in outputs}
     failed_step: dict | None = None
     while pending and failed_step is None:
         ready = [
@@ -179,7 +214,7 @@ async def _run(session, job) -> None:
     for step_id in pending:
         results[step_id]["status"] = "skipped"
 
-    cost_usd = "0.000000"
+    cost_usd = f"{base_cost:.6f}"
     if total.total_tokens:
         try:
             async with session.begin_nested():
@@ -195,7 +230,7 @@ async def _run(session, job) -> None:
                     usage_by_model=llm.usage_by_model,
                     source={"type": "workflow_run", "id": run.id},
                 )
-                cost_usd = record.cost_usd
+                cost_usd = f"{base_cost + Decimal(record.cost_usd):.6f}"
         except Exception:
             logger.error("workflow_usage_record_failed", exc_info=True, extra={"run_id": run.id})
 
@@ -206,7 +241,7 @@ async def _run(session, job) -> None:
         RunStatus.completed.value if succeeded else RunStatus.failed.value,
         expected=(RunStatus.running.value,),
         step_results=step_results,
-        total_tokens=total.total_tokens,
+        total_tokens=base_tokens + total.total_tokens,
         cost_usd=cost_usd,
         output=final_output(steps, outputs) if succeeded else None,
         error=(
@@ -217,6 +252,7 @@ async def _run(session, job) -> None:
             else "The workflow could not make progress"
         ),
     )
+    await ApprovalRepository(session).expire_for_workflow_run(run.id)
     if changed:
         name = workflow.name if workflow is not None else f"#{run.workflow_id}"
         await NotificationService(session).notify(
@@ -242,6 +278,7 @@ async def _on_failure(session, job, status: str, error: str) -> None:
         expected=OPEN_RUN_STATUSES,
         error=error,
     )
+    await ApprovalRepository(session).expire_for_workflow_run(run.id)
     if changed and status != "cancelled":
         await NotificationService(session).notify(
             run.user_id,
@@ -259,5 +296,6 @@ register_job_handler(
         run=_run,
         on_failure=_on_failure,
         timeout_seconds=lambda: get_settings().workflow_run_timeout_seconds,
+        resumable=True,
     ),
 )

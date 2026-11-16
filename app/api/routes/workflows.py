@@ -139,6 +139,23 @@ async def get_run(
     )
 
 
+@runs_router.post("/{run_id}/retry", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED)
+async def retry_run(
+    run_id: RunIdPath,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> WorkflowRunResponse:
+    """Re-queues a failed run; completed steps are kept, not re-executed."""
+    run = await WorkflowService(session).retry_run(run_id, current_user.id, request)
+    response = WorkflowRunResponse.model_validate(run)
+    await session.commit()
+    return response
+
+
 @runs_router.post("/{run_id}/cancel", response_model=WorkflowRunResponse)
 async def cancel_run(
     run_id: RunIdPath,

@@ -21,7 +21,8 @@ export interface NotificationItem {
 
 export interface ApprovalItem {
   id: number;
-  execution_id: number;
+  execution_id: number | null;
+  workflow_run_id: number | null;
   tool_id: string;
   risk_level: string;
   arguments: Record<string, unknown>;

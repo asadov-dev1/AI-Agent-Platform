@@ -194,3 +194,78 @@ async def test_outbox_rejects_rows_with_zero_or_two_targets(independent_session)
         await repo.add(task_type="job", payload={})
     with pytest.raises(ValueError):
         await repo.add(task_type="job", payload={}, job_id=1, message_id=1)
+
+
+async def test_requeue_is_fenced_by_attempt_and_redispatches(independent_session, handler, monkeypatch):
+    """A resumable job is re-queued (not failed) when its worker dies; the
+    old attempt can no longer heartbeat or finish the new one."""
+    monkeypatch.setattr(get_settings(), "job_stale_after_seconds", 60.0)
+    monkeypatch.setattr(get_settings(), "job_max_attempts", 3)
+    monkeypatch.setitem(
+        jobs_module.JOB_HANDLERS,
+        "resumable_job",
+        JobHandler(
+            run=jobs_module.JOB_HANDLERS["test_job"].run,
+            on_failure=jobs_module.JOB_HANDLERS["test_job"].on_failure,
+            timeout_seconds=lambda: 5,
+            resumable=True,
+        ),
+    )
+    s = independent_session
+    job_id = await _enqueue(s, job_type="resumable_job")
+    repo = JobRepository(s)
+    # Deliver the first dispatch so a 'delivered' outbox row exists.
+    with patch.object(tasks_module.celery_app, "send_task"):
+        assert await tasks_module._process_outbox_async() == 1
+    assert await repo.claim(job_id)
+    await s.commit()
+    await s.execute(
+        text("UPDATE background_jobs SET heartbeat_at = now() - interval '1 hour' WHERE id = :id"),
+        {"id": job_id},
+    )
+    await s.commit()
+
+    assert await recover_stale_jobs() == 1
+    job = await _job(s, job_id)
+    assert job.status == "queued" and job.attempts == 1 and job.heartbeat_at is None
+    assert handler["failures"] == []
+
+    # Re-dispatched through the outbox exactly once.
+    with patch.object(tasks_module.celery_app, "send_task") as send_task:
+        assert await tasks_module._process_outbox_async() == 1
+    send_task.assert_called_once_with("app.workers.tasks.process_job", args=[job_id])
+
+    assert await repo.claim(job_id)  # attempt 2
+    await s.commit()
+    assert await repo.heartbeat(job_id, attempt=2) is True
+    assert await repo.heartbeat(job_id, attempt=1) is False  # superseded worker is fenced
+    assert await repo.finish(job_id, "completed", attempt=1) is False
+    assert (await _job(s, job_id)).status == "running"
+    assert await repo.finish(job_id, "completed", attempt=2) is True
+    await s.commit()
+
+
+async def test_resumable_job_out_of_attempts_is_failed(independent_session, handler, monkeypatch):
+    monkeypatch.setattr(get_settings(), "job_stale_after_seconds", 60.0)
+    monkeypatch.setattr(get_settings(), "job_max_attempts", 1)
+    monkeypatch.setitem(
+        jobs_module.JOB_HANDLERS,
+        "resumable_job",
+        JobHandler(
+            run=jobs_module.JOB_HANDLERS["test_job"].run,
+            on_failure=jobs_module.JOB_HANDLERS["test_job"].on_failure,
+            timeout_seconds=lambda: 5,
+            resumable=True,
+        ),
+    )
+    s = independent_session
+    job_id = await _enqueue(s, job_type="resumable_job")
+    assert await JobRepository(s).claim(job_id)
+    await s.execute(
+        text("UPDATE background_jobs SET heartbeat_at = now() - interval '1 hour' WHERE id = :id"),
+        {"id": job_id},
+    )
+    await s.commit()
+    assert await recover_stale_jobs() == 1
+    assert (await _job(s, job_id)).status == "failed"
+    assert handler["failures"] == [("failed", "The worker running this job stopped responding")]

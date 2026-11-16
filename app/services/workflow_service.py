@@ -17,6 +17,7 @@ from app.core.exceptions import ConflictError, NotFoundError, QuotaExceededError
 from app.core.logging import get_logger
 from app.database.session import new_worker_session_context
 from app.domain.workflows.models import OPEN_RUN_STATUSES, RunStatus, Workflow, WorkflowRun
+from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.job_repository import JobRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.workspace_repository import ProjectMemberRepository
@@ -167,9 +168,57 @@ class WorkflowService:
             run.id, RunStatus.cancelled.value, expected=OPEN_RUN_STATUSES, error="Cancelled by user"
         ):
             raise ConflictError("This run has already finished")
+        await ApprovalRepository(self._session).expire_for_workflow_run(run.id)
         if run.job_id is not None:
             # The worker's job heartbeat sees this and stops the run.
             await JobRepository(self._session).cancel(run.job_id)
+        return await self.get_run(run_id, user_id)
+
+    async def retry_run(
+        self, run_id: int, user_id: int, request: Request | None = None
+    ) -> WorkflowRun:
+        """Re-queues a FAILED run in place. Steps that completed keep their
+        output and are not executed again; failed, skipped and unfinished
+        steps run again. The run keeps its id, input and definition
+        snapshot; a new job (and outbox row) carries the retry. Cancelled
+        runs are not retried -- the user stopped them on purpose."""
+        run = await self.get_run(run_id, user_id)
+        workflow = await self._repo.get_owned(run.workflow_id, user_id)
+        if workflow is None:
+            raise NotFoundError("Workflow not found")
+        if run.status != RunStatus.failed.value:
+            raise ConflictError("Only a failed run can be retried")
+        if not workflow.is_enabled:
+            raise ConflictError("This workflow is disabled")
+        if await self._repo.has_open_run(workflow.id):
+            raise ConflictError("This workflow already has a run in progress")
+        await QuotaService(self._session, self._settings).ensure_within_quota(user_id)
+        kept = [
+            step
+            for step in run.step_results
+            if step.get("status") == "completed" and step.get("output") is not None
+        ]
+        job = await JobRepository(self._session).enqueue(
+            WORKFLOW_RUN_JOB, {"run_id": run.id}, user_id
+        )
+        if not await self._repo.transition(
+            run.id,
+            RunStatus.queued.value,
+            expected=(RunStatus.failed.value,),
+            job_id=job.id,
+            error=None,
+            completed_at=None,
+            step_results=kept,
+        ):
+            raise ConflictError("This run can no longer be retried")
+        await AuditService(self._session).record(
+            "workflow.run.retry",
+            actor_user_id=user_id,
+            resource_type="workflow_run",
+            resource_id=run.id,
+            details={"workflow_id": workflow.id, "kept_steps": len(kept)},
+            request=request,
+        )
         return await self.get_run(run_id, user_id)
 
 

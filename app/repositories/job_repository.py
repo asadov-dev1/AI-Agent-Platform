@@ -1,7 +1,8 @@
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.jobs.models import BackgroundJob, JobStatus
+from app.domain.conversations.models import Outbox
 from app.repositories.outbox_repository import OutboxRepository
 
 
@@ -46,25 +47,61 @@ class JobRepository:
         )
         return result.rowcount == 1
 
-    async def heartbeat(self, job_id: int) -> bool:
+    async def heartbeat(self, job_id: int, attempt: int | None = None) -> bool:
         """Refreshes the lease. False means the job is no longer running
-        (cancelled, or failed by the stale-job reaper)."""
+        (cancelled, or failed by the stale-job reaper) -- or, when
+        ``attempt`` is given, that a newer attempt owns it (the reaper
+        re-queued a presumed-dead attempt and another worker claimed it),
+        which fences a slow-but-alive worker out."""
+        conditions = [BackgroundJob.id == job_id, BackgroundJob.status == JobStatus.running.value]
+        if attempt is not None:
+            conditions.append(BackgroundJob.attempts == attempt)
         result = await self._session.execute(
-            update(BackgroundJob)
-            .where(BackgroundJob.id == job_id, BackgroundJob.status == JobStatus.running.value)
-            .values(heartbeat_at=func.now())
+            update(BackgroundJob).where(*conditions).values(heartbeat_at=func.now())
         )
         return result.rowcount == 1
 
-    async def finish(self, job_id: int, status: str, error: str | None = None) -> bool:
+    async def finish(
+        self, job_id: int, status: str, error: str | None = None, attempt: int | None = None
+    ) -> bool:
         """running -> terminal. Status-guarded, so a job the reaper or a
-        cancellation already finished is never overwritten."""
+        cancellation already finished is never overwritten; ``attempt``
+        additionally stops a superseded attempt finishing its successor."""
+        conditions = [BackgroundJob.id == job_id, BackgroundJob.status == JobStatus.running.value]
+        if attempt is not None:
+            conditions.append(BackgroundJob.attempts == attempt)
         result = await self._session.execute(
             update(BackgroundJob)
-            .where(BackgroundJob.id == job_id, BackgroundJob.status == JobStatus.running.value)
+            .where(*conditions)
             .values(status=status, error=error, completed_at=func.now())
         )
         return result.rowcount == 1
+
+    async def requeue(self, job_id: int) -> bool:
+        """running -> queued with a fresh dispatch record, in the caller's
+        transaction (same outbox guarantee as ``enqueue``). ``attempts`` is
+        kept, so the retry budget survives. False if the job is no longer
+        running (finished or cancelled in the meantime)."""
+        result = await self._session.execute(
+            update(BackgroundJob)
+            .where(BackgroundJob.id == job_id, BackgroundJob.status == JobStatus.running.value)
+            .values(status=JobStatus.queued.value, heartbeat_at=None)
+        )
+        if result.rowcount != 1:
+            return False
+        # The unique (job_id, status) index allows one row per status:
+        # drop the spent delivery records, keep an in-flight one.
+        await self._session.execute(
+            delete(Outbox).where(Outbox.job_id == job_id, Outbox.status.in_(("delivered", "failed")))
+        )
+        in_flight = await self._session.execute(
+            select(Outbox.outbox_id).where(Outbox.job_id == job_id).limit(1)
+        )
+        if in_flight.first() is None:
+            await OutboxRepository(self._session).add(
+                task_type="job", payload={"job_id": job_id}, job_id=job_id
+            )
+        return True
 
     async def cancel(self, job_id: int) -> bool:
         result = await self._session.execute(

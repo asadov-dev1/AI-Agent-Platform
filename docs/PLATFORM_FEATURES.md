@@ -28,7 +28,7 @@ keyset pagination (`before_id`, `limit`) on lists. Interactive docs are served a
 ## Agents marketplace, workflows, evaluations
 `/agents/custom[...]` (CRUD, `/publish`, `/unpublish`) · `/marketplace/agents[...]` (list, install/uninstall) ·
 `/agents/moderation/pending|{id}/review` (`admin:agents:moderate`) ·
-`/workflows[...]`, `POST /workflows/{id}/runs`, `/workflow-runs[...]` ·
+`/workflows[...]`, `POST /workflows/{id}/runs`, `/workflow-runs[...]` (`POST /workflow-runs/{id}/retry` re-queues a failed run, keeping completed steps; `/cancel`) ·
 `/evaluations/suites[...]`, `POST /evaluations/suites/{id}/runs`, `/evaluations/suites/{id}/leaderboard`, `/evaluations/runs[...]`.
 
 ## Security model (summary)

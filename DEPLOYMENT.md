@@ -507,9 +507,9 @@ Back up before upgrading an existing deployment (below), then:
 
 ```
 docker compose build
-docker compose run --rm migrate          # alembic upgrade head (a0b4c3d5e6f7)
+docker compose run --rm migrate          # alembic upgrade head (b1c5d4e6f7a8)
 docker compose up -d --no-deps api worker beat sandbox-worker
-docker compose exec api python -m app.maintenance.manage_users promote <username>   # first admin
+docker compose exec -it api python -m app.maintenance.manage_users bootstrap-admin <username>   # first admin (prompts for the password)
 ```
 No account is made admin by the migration. `manage_users` refuses to demote the last admin.
 
@@ -555,3 +555,56 @@ The admin dashboard (`/admin`) shows the same queue figures plus the audit log.
 - **Approval never answered**: it expires after `APPROVAL_TIMEOUT_SECONDS` and the tool is treated as not approved.
 - **Provider outage**: set `MODEL_FALLBACKS`; fallbacks appear as `model_fallback` events and are costed per model.
 - **User locked out / abuse**: `PATCH /admin/users/{id}` `{"is_active": false}` ends sessions immediately; check `/admin/audit-logs`.
+
+## Production-readiness additions (2026-11-16)
+
+### First administrator (no default credentials)
+`docker compose exec -it api python -m app.maintenance.manage_users bootstrap-admin <username>`
+creates the first admin on a fresh install. The password is typed at a hidden prompt (twice), or
+read from stdin (`--password-stdin`) or from `BOOTSTRAP_ADMIN_PASSWORD` for non-interactive
+provisioning (unset it afterwards); it is never an argument and never stored in the repo. It applies
+the registration rules, takes an advisory lock, **refuses once any admin exists** and never modifies an
+existing account (use `promote` for those). Audited as `cli.user.bootstrap_admin` (no actor).
+
+### Metrics token
+`scripts/provision_metrics_token.sh` generates a 192-bit `METRICS_TOKEN`, writes it to `.env` and to
+`secrets/metrics_token` (0600, git-ignored) for Prometheus' `authorization.credentials_file`
+(`deploy/monitoring/prometheus-scrape.example.yml`); the token is never printed; `--rotate` replaces it.
+Restart `api` for it to take effect. `/metrics` answers 404 with no token configured, 401 without or with a
+wrong bearer token. Do not publish `/metrics` through a public reverse-proxy route.
+
+### Rehearsing the production overlay
+`scripts/rehearse_production.sh up` builds and starts `docker-compose.yml + docker-compose.prod.yml
+(+ docker-compose.minio.yml)` as a separate Compose project `aiagent-rehearsal` (own containers, network,
+volumes, images; host port 18001 by default, refused if occupied; throw-away secrets; placeholder LLM key).
+It omits docker-socket-proxy and sandbox-worker, so the sandbox path is **not** covered. `down` removes only
+that project. The live stack is never touched.
+
+### Workflow recovery, retry and approvals
+* Worker death: the stale-job reaper **re-queues** a workflow run's job (up to `JOB_MAX_ATTEMPTS`, default 3)
+  instead of failing it; the next attempt resumes from the durable `step_results` -- completed steps are not
+  re-executed. A step that was mid-flight is re-run (at-least-once). The job's attempt number fences a
+  slow-but-alive old worker out of heartbeat/completion. Out of attempts -> the run fails.
+* `POST /api/v1/workflow-runs/{id}/retry` re-queues a **failed** run in place (completed steps kept); not for
+  cancelled runs; audited as `workflow.run.retry`.
+* Approval-gated tools inside workflows: with `WORKFLOW_APPROVAL_MODE=ask` (default) the owner is notified and
+  decides via `/api/v1/approvals/{id}/approve|reject`; silence for `APPROVAL_TIMEOUT_SECONDS`, rejection, more than
+  `WORKFLOW_MAX_APPROVALS_PER_RUN` requests, or `WORKFLOW_APPROVAL_MODE=deny` all mean denied. Pending requests are
+  closed when the run ends, is cancelled or resumed. Startup requires `APPROVAL_TIMEOUT_SECONDS < WORKFLOW_RUN_TIMEOUT_SECONDS`.
+  Known gap: tokens spent by a crashed attempt's completed steps are not recorded in usage/quota.
+
+### Object storage (S3 / MinIO)
+`FILE_STORAGE_BACKEND=local` (default) is unchanged. For `s3` set `S3_BUCKET`, `S3_ENDPOINT_URL` (MinIO),
+`S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY` (empty = AWS credential chain), optional `S3_KEY_PREFIX`,
+`S3_USE_PATH_STYLE`, `S3_SERVER_SIDE_ENCRYPTION`. Production requires an `https://` endpoint unless
+`S3_ALLOW_INSECURE_ENDPOINT=true` (private network). Switching: (1) set the S3 variables, (2) run
+`docker compose run --rm --no-deps api python -m app.maintenance.migrate_file_storage [--dry-run]` with the
+`file_data` volume still mounted (copies + SHA-256 verifies, idempotent, never deletes), (3) set
+`FILE_STORAGE_BACKEND=s3`, recreate api/worker, (4) re-run the tool for uploads made in between, (5) keep the
+local volume until verified. `docker-compose.minio.yml` adds a private MinIO (no host port); pin `MINIO_IMAGE`.
+Backups: `scripts/backup.sh` covers the `file_data` volume only -- with `s3` the bucket needs its own
+backup/versioning policy.
+
+### Build fix
+`docker-compose.yml` now builds `target: runtime`; previously the default (last) stage `test` shipped pytest
+into every container. `packaging` is now a declared dependency (kombu imports it).

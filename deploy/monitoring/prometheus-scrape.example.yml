@@ -1,0 +1,14 @@
+# Example Prometheus scrape job for the platform API (GET /metrics).
+# The token comes from a 0600 file created by scripts/provision_metrics_token.sh;
+# it is never written into this file. Scrape over the private network or via
+# the loopback-bound API port -- do not expose /metrics through a public proxy
+# route (the token is the only control, so keep the route internal).
+scrape_configs:
+  - job_name: ai-agent-platform-api
+    metrics_path: /metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_token
+    static_configs:
+      - targets: ["127.0.0.1:8001"]

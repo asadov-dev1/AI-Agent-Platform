@@ -64,7 +64,11 @@ async def _decide(
         actor_user_id=user.id,
         resource_type="approval",
         resource_id=approval_id,
-        details={"tool_id": approval.tool_id, "execution_id": approval.execution_id},
+        details={
+            "tool_id": approval.tool_id,
+            "execution_id": approval.execution_id,
+            "workflow_run_id": approval.workflow_run_id,
+        },
         request=request,
     )
     response = _response(approval)

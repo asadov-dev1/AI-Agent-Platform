@@ -80,3 +80,22 @@ class ApprovalRepository:
             .values(status=ApprovalStatus.expired.value, decided_at=func.now())
         )
         return result.rowcount
+
+    async def expire_for_workflow_run(self, run_id: int) -> int:
+        """Closes every still-pending request of a run (cancelled, ended,
+        or resumed by a new attempt), so none lingers as decidable."""
+        result = await self._session.execute(
+            update(ToolApproval)
+            .where(
+                ToolApproval.workflow_run_id == run_id,
+                ToolApproval.status == ApprovalStatus.pending.value,
+            )
+            .values(status=ApprovalStatus.expired.value, decided_at=func.now())
+        )
+        return result.rowcount
+
+    async def count_for_workflow_run(self, run_id: int) -> int:
+        result = await self._session.execute(
+            select(func.count(ToolApproval.id)).where(ToolApproval.workflow_run_id == run_id)
+        )
+        return int(result.scalar_one())

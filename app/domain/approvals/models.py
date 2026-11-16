@@ -31,6 +31,10 @@ class ToolApproval(Base):
         ),
         Index("ix_tool_approvals_user_id_id", "user_id", "id"),
         Index("ix_tool_approvals_execution_id", "execution_id"),
+        Index("ix_tool_approvals_workflow_run_id", "workflow_run_id"),
+        CheckConstraint(
+            "num_nonnulls(execution_id, workflow_run_id) = 1", name="ck_tool_approvals_one_scope"
+        ),
         Index(
             "ix_tool_approvals_user_id_pending",
             "user_id",
@@ -39,8 +43,13 @@ class ToolApproval(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    execution_id: Mapped[int] = mapped_column(
-        ForeignKey("executions.id", ondelete="CASCADE"), nullable=False
+    # Exactly one scope: a chat execution, or an (unattended) workflow run.
+    execution_id: Mapped[int | None] = mapped_column(
+        ForeignKey("executions.id", ondelete="CASCADE"), nullable=True
+    )
+    workflow_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="CASCADE", name="fk_tool_approvals_workflow_run_id"),
+        nullable=True,
     )
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False

@@ -11,7 +11,7 @@ from app.domain.usages.models import UsageRecord
 from app.domain.workflows.models import WorkflowRun
 from app.services.workflow_service import dispatch_due_workflows
 from app.workers import tasks as tasks_module
-from app.workers.jobs import run_job
+from app.workers.jobs import recover_stale_jobs, run_job
 from tests.platform_helpers import register_and_login
 
 DEFINITION = {
@@ -214,3 +214,177 @@ async def test_run_snapshot_is_unaffected_by_later_edits(independent_session_cli
     assert len(prompts) == 3 and "changed" not in prompts
     # The in-flight run still blocks deletion until it finishes.
     assert (await client.delete(f"/api/v1/workflows/{wf['id']}", headers=headers)).status_code == 204
+
+
+# --- recovery after worker interruption -------------------------------------
+
+
+async def _age_heartbeat(session, job_id):
+    await session.execute(
+        text("UPDATE background_jobs SET heartbeat_at = now() - interval '1 hour' WHERE id = :id"),
+        {"id": job_id},
+    )
+    await session.commit()
+
+
+async def _kill_worker_mid_run(session, job_id, hang_on: str):
+    """Runs the job, hangs inside the step whose prompt contains ``hang_on``
+    and kills the task from outside (no job/run bookkeeping runs: exactly
+    what SIGKILL of the worker leaves behind)."""
+    hanging = asyncio.Event()
+
+    async def respond_with_tools(self, history, registry, model=None, on_tool_call=None):
+        prompt = history[0]["content"]
+        if hang_on in prompt:
+            hanging.set()
+            await asyncio.sleep(3600)
+        return f"<<{prompt[:12]}>>", LLMUsage(10, 5, 15)
+
+    with patch.object(tasks_module.BaseAgent, "respond_with_tools", new=respond_with_tools):
+        task = asyncio.create_task(run_job(job_id))
+        await asyncio.wait_for(hanging.wait(), timeout=10)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+async def test_worker_death_requeues_the_run_and_resumes_without_repeating_steps(
+    independent_session_client, independent_session
+):
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "wf_resume")
+    wf = await _create(client, headers)
+    run, job_id = await _run(client, session, headers, wf["id"])
+
+    await _kill_worker_mid_run(session, job_id, hang_on="Write using")
+    mid = (await client.get(f"/api/v1/workflow-runs/{run['id']}", headers=headers)).json()
+    assert mid["status"] == "running"
+    done_before = {s["id"] for s in mid["step_results"] if s["status"] == "completed"}
+    assert done_before == {"research", "outline"}
+
+    # Before the lease expires nothing is touched.
+    assert await recover_stale_jobs() == 0
+    await _age_heartbeat(session, job_id)
+    assert await recover_stale_jobs() == 1
+    job = (await session.execute(select(BackgroundJob).where(BackgroundJob.id == job_id))).scalar_one()
+    await session.refresh(job)
+    assert job.status == "queued" and job.attempts == 1
+    pending = (await session.execute(
+        text("SELECT count(*) FROM outbox WHERE job_id = :j AND status = 'pending'"), {"j": job_id}
+    )).scalar_one()
+    assert pending == 1
+    await session.rollback()
+
+    prompts: list[str] = []
+    with patch_agent(prompts):
+        assert await run_job(job_id) == "completed"
+
+    # Only the unfinished step ran again, with the earlier outputs.
+    assert len(prompts) == 1 and prompts[0].startswith("Write using")
+    assert "<<Research: to>>" in prompts[0] and "<<Outline: top>>" in prompts[0]
+    final = (await client.get(f"/api/v1/workflow-runs/{run['id']}", headers=headers)).json()
+    assert final["status"] == "completed"
+    assert [s["status"] for s in final["step_results"]] == ["completed"] * 3
+    assert final["total_tokens"] == 45  # 2 reused steps + the resumed one
+    job = (await session.execute(select(BackgroundJob).where(BackgroundJob.id == job_id))).scalar_one()
+    await session.refresh(job)
+    assert job.status == "completed" and job.attempts == 2
+
+
+async def test_run_fails_once_the_attempt_budget_is_spent(
+    independent_session_client, independent_session, monkeypatch
+):
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "job_max_attempts", 2)
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "wf_budget")
+    wf = await _create(client, headers)
+    run, job_id = await _run(client, session, headers, wf["id"])
+
+    for expected_attempts in (1, 2):
+        await _kill_worker_mid_run(session, job_id, hang_on="Write using")
+        await _age_heartbeat(session, job_id)
+        assert await recover_stale_jobs() == 1
+        job = (await session.execute(select(BackgroundJob).where(BackgroundJob.id == job_id))).scalar_one()
+        await session.refresh(job)
+        assert job.attempts == expected_attempts
+        if expected_attempts == 1:
+            assert job.status == "queued"
+    assert job.status == "failed"
+    final = (await client.get(f"/api/v1/workflow-runs/{run['id']}", headers=headers)).json()
+    assert final["status"] == "failed" and "stopped responding" in final["error"]
+    assert (await client.get("/api/v1/notifications", headers=headers)).json()[0]["kind"] == "workflow.failed"
+
+
+async def test_cancelled_run_is_not_resurrected_by_recovery(
+    independent_session_client, independent_session
+):
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "wf_cancel_recover")
+    wf = await _create(client, headers)
+    run, job_id = await _run(client, session, headers, wf["id"])
+    await _kill_worker_mid_run(session, job_id, hang_on="Write using")
+    assert (await client.post(f"/api/v1/workflow-runs/{run['id']}/cancel", headers=headers)).status_code == 200
+    await _age_heartbeat(session, job_id)
+    assert await recover_stale_jobs() == 0  # job is cancelled, not running
+    prompts: list[str] = []
+    with patch_agent(prompts):
+        assert await run_job(job_id) == "skipped"
+    assert prompts == []
+
+
+async def test_retry_failed_run_keeps_completed_steps(
+    independent_session_client, independent_session
+):
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "wf_retry")
+    other = await register_and_login(client, "wf_retry_other")
+    wf = await _create(client, headers)
+    run, job_id = await _run(client, session, headers, wf["id"])
+    retry_url = f"/api/v1/workflow-runs/{run['id']}/retry"
+
+    # Not retryable while queued/running.
+    assert (await client.post(retry_url, headers=headers)).status_code == 409
+
+    with patch_agent([], fail_on="Write using"):
+        await run_job(job_id)
+    failed = (await client.get(f"/api/v1/workflow-runs/{run['id']}", headers=headers)).json()
+    assert failed["status"] == "failed"
+
+    assert (await client.post(retry_url, headers=other)).status_code == 404
+    retried = await client.post(retry_url, headers=headers)
+    assert retried.status_code == 202, retried.text
+    body = retried.json()
+    assert body["status"] == "queued" and body["error"] is None and body["completed_at"] is None
+    assert {s["id"] for s in body["step_results"]} == {"research", "outline"}
+    # A second retry while it is queued is refused.
+    assert (await client.post(retry_url, headers=headers)).status_code == 409
+
+    new_job = (
+        await session.execute(select(BackgroundJob.id).order_by(BackgroundJob.id.desc()))
+    ).scalars().first()
+    await session.rollback()
+    assert new_job != job_id
+    prompts: list[str] = []
+    with patch_agent(prompts):
+        assert await run_job(new_job) == "completed"
+    assert len(prompts) == 1 and prompts[0].startswith("Write using")
+    done = (await client.get(f"/api/v1/workflow-runs/{run['id']}", headers=headers)).json()
+    assert done["status"] == "completed" and done["total_tokens"] == 45
+    assert (await client.post(retry_url, headers=headers)).status_code == 409  # completed
+
+    audit = (await session.execute(text("SELECT count(*) FROM audit_logs WHERE action='workflow.run.retry'"))).scalar_one()
+    assert audit == 1
+    await session.rollback()
+
+
+async def test_cancelled_runs_cannot_be_retried(independent_session_client, independent_session):
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "wf_retry_cancel")
+    wf = await _create(client, headers)
+    run, _ = await _run(client, session, headers, wf["id"])
+    await client.post(f"/api/v1/workflow-runs/{run['id']}/cancel", headers=headers)
+    assert (await client.post(f"/api/v1/workflow-runs/{run['id']}/retry", headers=headers)).status_code == 409

@@ -13,10 +13,17 @@ owns the job lifecycle:
 * A heartbeat keeps the lease fresh. If it finds the job no longer
   ``running`` (cancelled by the user, or failed by the stale-job
   reaper), the attempt is cancelled at its current await.
-* Jobs are NOT retried automatically: a workflow or evaluation run
-  spends provider budget, so re-running one is the user's decision.
-  ``on_failure`` moves the domain row (file, run, ...) to its own failed
-  state so nothing user-visible stays "running" forever.
+* A job that fails by itself (error, deadline) is NOT retried
+  automatically: a workflow or evaluation run spends provider budget, so
+  re-running one is the user's decision. ``on_failure`` moves the domain
+  row (file, run, ...) to its own failed state so nothing user-visible
+  stays "running" forever.
+* Worker death is different: it is infrastructure failure, not a verdict
+  on the work. A handler registered ``resumable`` (its ``run`` continues
+  from durable progress, as workflow runs do) is re-queued by the stale-job
+  reaper, up to JOB_MAX_ATTEMPTS attempts; other jobs are failed. The
+  attempt number fences a slow-but-alive old worker out of its successor's
+  heartbeat and completion.
 """
 import asyncio
 import contextlib
@@ -43,6 +50,9 @@ class JobHandler:
     # after the attempt's own session was rolled back.
     on_failure: Callable[[AsyncSession, BackgroundJob, str, str], Awaitable[None]]
     timeout_seconds: Callable[[], float]
+    # True only if ``run`` can safely be invoked again after a worker died
+    # mid-attempt (it must resume from durable progress, not start over).
+    resumable: bool = False
 
 
 JOB_HANDLERS: dict[str, JobHandler] = {}
@@ -99,6 +109,7 @@ async def run_job(job_id: int) -> str:
             logger.info("job_claim_skipped", extra={"job_id": job_id, "status": seen_status})
             return "skipped"
         await session.commit()
+        attempt = (await repo.get(job_id)).attempts
 
         owner = asyncio.current_task()
         state = {"cancelled": False}
@@ -108,7 +119,7 @@ async def run_job(job_id: int) -> str:
                 await asyncio.sleep(settings.job_heartbeat_interval_seconds)
                 try:
                     async with new_worker_session_context() as hb_session:
-                        alive = await JobRepository(hb_session).heartbeat(job_id)
+                        alive = await JobRepository(hb_session).heartbeat(job_id, attempt)
                         await hb_session.commit()
                 except asyncio.CancelledError:
                     raise
@@ -134,7 +145,7 @@ async def run_job(job_id: int) -> str:
                         owner.uncancel()
                     raise JobCancelled() from None
                 raise
-            finished = await repo.finish(job_id, JobStatus.completed.value)
+            finished = await repo.finish(job_id, JobStatus.completed.value, attempt=attempt)
             await session.commit()
             if not finished:
                 # Cancelled/reaped between the handler's last commit and here.
@@ -175,16 +186,36 @@ async def run_job(job_id: int) -> str:
 
 
 async def recover_stale_jobs(limit: int = 50) -> int:
-    """Fails running jobs whose worker died (no heartbeat for
-    job_stale_after_seconds). Returns how many were failed."""
+    """Handles running jobs whose worker died (no heartbeat for
+    job_stale_after_seconds): resumable ones with attempts left are
+    re-queued, everything else is failed. Returns how many were handled."""
     settings = get_settings()
+    to_fail: list[int] = []
+    requeued = 0
     async with new_worker_session_context() as session:
-        stale = await JobRepository(session).lock_stale_running(
-            settings.job_stale_after_seconds, limit
-        )
-        stale_ids = [job.id for job in stale]
-        await session.rollback()  # release the locks; _finish_failed is status-guarded
-    for job_id in stale_ids:
+        repo = JobRepository(session)
+        stale = await repo.lock_stale_running(settings.job_stale_after_seconds, limit)
+        for job in stale:
+            handler = JOB_HANDLERS.get(job.job_type)
+            if (
+                handler is not None
+                and handler.resumable
+                and job.attempts < settings.job_max_attempts
+                and await repo.requeue(job.id)
+            ):
+                requeued += 1
+                logger.warning(
+                    "job_requeued_after_worker_loss",
+                    extra={"job_id": job.id, "job_type": job.job_type, "attempts": job.attempts},
+                )
+            else:
+                to_fail.append(job.id)
+        # Commits the re-queues and releases every lock; _finish_failed below
+        # is status-guarded.
+        await session.commit()
+    for job_id in to_fail:
         logger.warning("job_stale_failed", extra={"job_id": job_id})
-        await _finish_failed(job_id, JobStatus.failed.value, "The worker running this job stopped responding")
-    return len(stale_ids)
+        await _finish_failed(
+            job_id, JobStatus.failed.value, "The worker running this job stopped responding"
+        )
+    return requeued + len(to_fail)
