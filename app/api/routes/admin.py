@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import require_permission
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX, BeforeIdQuery
-from app.core.exceptions import NotFoundError
 from app.core.permissions import Permission
 from app.database.session import get_db_session
 from app.domain.users.models import User
