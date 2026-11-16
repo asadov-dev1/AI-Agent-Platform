@@ -6,7 +6,7 @@ is used only in the Authorization header and is never logged; error
 bodies are reduced to Stripe's code/message before they leave this
 module."""
 import asyncio
-from dataclasses import replace
+from urllib.parse import urlencode
 
 import httpx
 
@@ -55,17 +55,21 @@ class StripeProvider(PaymentProvider):
         if idempotency_key and method != "GET":
             headers["Idempotency-Key"] = idempotency_key[:255]
         url = self._settings.stripe_api_base.rstrip("/") + path
-        body = flatten(data) if data else None
+        pairs = flatten(data) if data else []
+        kwargs: dict = {"headers": headers}
+        if method == "GET":
+            kwargs["params"] = pairs
+        elif pairs:
+            kwargs["content"] = urlencode(pairs).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
         last: Exception | None = None
         for attempt in range(_RETRIES + 1):
             try:
                 if self._client is not None:
-                    response = await self._client.request(method, url, headers=headers, data=body if method != "GET" else None,
-                                                          params=body if method == "GET" else None)
+                    response = await self._client.request(method, url, **kwargs)
                 else:
                     async with httpx.AsyncClient(timeout=self._settings.stripe_timeout_seconds) as client:
-                        response = await client.request(method, url, headers=headers, data=body if method != "GET" else None,
-                                                        params=body if method == "GET" else None)
+                        response = await client.request(method, url, **kwargs)
             except httpx.HTTPError as exc:
                 last = exc
                 await asyncio.sleep(0.2 * (attempt + 1))
