@@ -806,19 +806,23 @@ def _publish_outbox_entry(
     task (see _sandbox_task_limit_options). Chat tasks keep the global
     limits from celery_app.py.
     """
+    traceparent = entry.payload.get("traceparent")
+    extra = {"headers": {"traceparent": traceparent}} if isinstance(traceparent, str) else {}
     if target_key == "message_id":
         celery_app.send_task(
             "app.workers.tasks.process_chat_message",
             args=[entry.payload["message_id"], entry.payload.get("request_id")],
+            **extra,
         )
     elif target_key == "job_id":
         celery_app.send_task(
-            "app.workers.tasks.process_job", args=[entry.payload["job_id"]]
+            "app.workers.tasks.process_job", args=[entry.payload["job_id"]], **extra
         )
     else:
         celery_app.send_task(
             "app.workers.tasks.process_sandbox",
             args=[entry.payload["sandbox_id"]],
+            **extra,
             **(sandbox_limits or {}),
         )
 

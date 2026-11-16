@@ -44,6 +44,17 @@ def _no_live_llm_provider_calls(request, monkeypatch):
     recorder.assert_no_unexpected_calls(request.node.nodeid)
 
 @pytest.fixture(autouse=True)
+def _fresh_circuit_breakers():
+    """Breaker state is process-global; one test's simulated outage must not
+    open the circuit for the next test."""
+    from app.core.circuit_breaker import reset_breakers_for_tests
+
+    reset_breakers_for_tests()
+    yield
+    reset_breakers_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_live_embedding_calls(monkeypatch):
     """The embedding provider is never contacted from tests: by default
     it behaves as "unavailable" (None), which is a supported state --

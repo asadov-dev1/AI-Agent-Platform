@@ -38,11 +38,15 @@ def init_engine(settings: Settings | None = None):
     settings = settings or get_settings()
     _engine = create_async_engine(
         settings.database_url,
-        pool_size=10,
-        max_overflow=10,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_seconds,
         pool_pre_ping=True,
-        pool_recycle=1800,
+        pool_recycle=settings.db_pool_recycle_seconds,
     )
+    from app.database.query_monitor import install_query_monitor
+
+    install_query_monitor(_engine, settings.db_slow_query_ms)
     _session_factory = async_sessionmaker(
         bind=_engine, expire_on_commit=False, class_=AsyncSession
     )
@@ -72,6 +76,11 @@ async def new_session_context() -> AsyncIterator[AsyncSession]:
     factory = get_session_factory()
     async with factory() as session:
         yield session
+
+
+def get_engine():
+    """The process engine, or None before init (ops introspection only)."""
+    return _engine
 
 
 async def dispose_engine() -> None:
@@ -104,6 +113,9 @@ async def new_worker_session_context() -> AsyncIterator[AsyncSession]:
 
     settings = get_settings()
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    from app.database.query_monitor import install_query_monitor
+
+    install_query_monitor(engine, settings.db_slow_query_ms)
     factory = async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
     try:
         async with factory() as session:

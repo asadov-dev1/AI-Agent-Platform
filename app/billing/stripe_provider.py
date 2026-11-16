@@ -63,6 +63,17 @@ class StripeProvider(PaymentProvider):
             kwargs["content"] = urlencode(pairs).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         last: Exception | None = None
+        from app.core.circuit_breaker import CircuitOpenError, get_breaker
+        from app.core.metrics import PROVIDER_REQUESTS
+
+        breaker = get_breaker(
+            "stripe", self._settings.circuit_failure_threshold, self._settings.circuit_reset_timeout_seconds
+        )
+        try:
+            breaker.before_call()
+        except CircuitOpenError as exc:
+            PROVIDER_REQUESTS.labels("stripe", "circuit_open").inc()
+            raise PaymentProviderError("Payment provider is temporarily unavailable; try again shortly") from exc
         for attempt in range(_RETRIES + 1):
             try:
                 if self._client is not None:
@@ -77,6 +88,12 @@ class StripeProvider(PaymentProvider):
             if response.status_code >= 500 and attempt < _RETRIES:
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
+            if response.status_code >= 500:
+                breaker.record_failure()
+                PROVIDER_REQUESTS.labels("stripe", "error").inc()
+            else:
+                breaker.record_success()
+                PROVIDER_REQUESTS.labels("stripe", "ok" if response.status_code < 400 else "client_error").inc()
             if response.status_code >= 400:
                 try:
                     error = response.json().get("error", {})
@@ -87,6 +104,8 @@ class StripeProvider(PaymentProvider):
                 })
                 raise PaymentProviderError(str(error.get("message") or "Payment provider rejected the request")[:200])
             return response.json()
+        breaker.record_failure()
+        PROVIDER_REQUESTS.labels("stripe", "unreachable").inc()
         logger.warning("stripe_request_unreachable", extra={"path": path, "error": type(last).__name__})
         raise PaymentProviderError("Payment provider is unreachable")
 

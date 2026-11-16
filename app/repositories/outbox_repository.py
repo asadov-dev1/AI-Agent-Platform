@@ -8,6 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.conversations.models import Outbox
 
 
+def _with_trace(payload: dict) -> dict:
+    """Carries the enqueuing request's W3C trace context through the durable
+    outbox, so the worker's logs join the originating API request's trace
+    even though Beat (not the API) publishes the task."""
+    from app.core.tracing import current_traceparent
+
+    traceparent = current_traceparent()
+    if traceparent and "traceparent" not in payload:
+        return {**payload, "traceparent": traceparent}
+    return payload
+
+
 class OutboxRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
@@ -30,7 +42,7 @@ class OutboxRepository:
             job_id=job_id,
             task_type=task_type,
             status="pending",
-            payload=payload,
+            payload=_with_trace(payload),
         )
         self._session.add(outbox)
         await self._session.flush()
@@ -62,7 +74,7 @@ class OutboxRepository:
                 **values,
                 task_type=task_type,
                 status="pending",
-                payload=payload,
+                payload=_with_trace(payload),
             )
             # Both unique indexes are partial, so PostgreSQL requires the
             # matching predicate to infer the conflict target.

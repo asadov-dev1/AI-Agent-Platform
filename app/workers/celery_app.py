@@ -144,5 +144,8 @@ celery_app.conf.update(
     worker_max_tasks_per_child=settings.celery_worker_max_tasks_per_child,
 )
 
+# Trace propagation, task metrics and worker liveness (signal handlers).
+import app.workers.worker_ops  # noqa: E402,F401
+
 # Ensures tasks module is registered when the worker starts.
 celery_app.autodiscover_tasks(["app.workers"], related_name="tasks")

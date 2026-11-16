@@ -73,6 +73,37 @@ class Settings(BaseSettings):
     # ProviderTimeoutError.
     llm_request_total_timeout_seconds: float = Field(default=90.0, gt=0)
 
+    # Dependency circuit breakers (app/core/circuit_breaker.py). N consecutive
+    # dependency-health failures open the circuit; it probes again after the
+    # reset timeout. 0 failures threshold is rejected at startup.
+    circuit_failure_threshold: int = Field(default=5, ge=1, le=100)
+    circuit_reset_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+
+    # Operations (Phase 15). See docs/OPERATIONS.md.
+    # Statements slower than this are logged (parameters never included) and
+    # counted in aiagent_db_slow_queries_total.
+    db_slow_query_ms: int = Field(default=500, ge=1)
+    db_pool_size: int = Field(default=10, ge=1, le=200)
+    db_max_overflow: int = Field(default=10, ge=0, le=200)
+    db_pool_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    db_pool_recycle_seconds: int = Field(default=1800, ge=30)
+    # Per-process Prometheus endpoint of a Celery worker (0 = off). Serves
+    # operational aggregates only; bind to a private network interface.
+    worker_metrics_port: int = Field(default=0, ge=0, le=65535)
+    worker_metrics_bind: str = "0.0.0.0"
+    # Liveness record each worker process refreshes in Redis (TTL = 3x).
+    worker_heartbeat_interval_seconds: float = Field(default=15.0, gt=0)
+    # Seconds the API/worker waits for in-flight work on SIGTERM.
+    shutdown_grace_seconds: float = Field(default=25.0, ge=0, le=300)
+    # Alerting (app/services/alerting_service.py).
+    alert_evaluation_interval_seconds: float = Field(default=60.0, ge=10)
+    alert_webhook_url: str = ""
+    alert_webhook_secret: str = ""
+    alert_default_cooldown_seconds: int = Field(default=900, ge=60)
+    # Deployment identity surfaced by /api/v1/admin/ops/summary (set by CI/CD).
+    release_version: str = "dev"
+    release_commit: str = ""
+
     # Task Analyzer (runs synchronously inside POST .../messages, so it is
     # bounded more tightly than a worker-side generation).
     # Model: empty = use model_for_low_complexity. Must be a model that

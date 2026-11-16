@@ -120,8 +120,8 @@ def create_app() -> FastAPI:
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             # Last-Event-ID is the SSE resume cursor; X-Request-ID lets a
             # client supply/correlate its own request id.
-            allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "X-Request-ID"],
-            expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition"],
+            allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "X-Request-ID", "traceparent"],
+            expose_headers=["X-Request-ID", "X-Trace-ID", "Retry-After", "Content-Disposition"],
             max_age=600,
         )
 

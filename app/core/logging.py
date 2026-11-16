@@ -9,6 +9,8 @@ import logging
 import sys
 from datetime import datetime, timezone
 
+from app.core.redaction import redact_text, redact_value
+
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "request_id", default="-"
 )
@@ -31,6 +33,13 @@ class JSONFormatter(logging.Formatter):
             "message": record.getMessage(),
             "request_id": request_id_var.get(),
         }
+        # Imported lazily: tracing imports this module for get_logger.
+        from app.core import tracing
+
+        trace_id = tracing.trace_id_var.get()
+        if trace_id != "-":
+            payload["trace_id"] = trace_id
+            payload["span_id"] = tracing.span_id_var.get()
         # Emit the caller's `extra` fields. They were previously dropped, so
         # security events (replay detection, rate-limit hits, denied tools)
         # reached the logs without the user/family/path needed to act on them.
@@ -38,9 +47,12 @@ class JSONFormatter(logging.Formatter):
         for key, value in record.__dict__.items():
             if key in _STANDARD_RECORD_ATTRIBUTES or key.startswith("_"):
                 continue
-            payload[f"extra_{key}" if key in payload else key] = value
+            payload[f"extra_{key}" if key in payload else key] = redact_value(value, key=key)
+        # Messages and tracebacks can embed credentials (a DSN in a connection
+        # error, a bearer token in an echoed header): mask them before any sink.
+        payload["message"] = redact_text(str(payload["message"]))
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = redact_text(self.formatException(record.exc_info))
         return json.dumps(payload, default=str)
 
 
