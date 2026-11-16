@@ -1,0 +1,36 @@
+# aiagent-platform (Python SDK, CLI, MCP server)
+
+```bash
+pip install ./sdks/python            # from this repository
+export AIAGENT_API_KEY=aap_...       # create one in the developer portal or with `aiagent login`
+export AIAGENT_BASE_URL=https://your-host
+```
+
+```python
+from aiagent_platform import Client
+
+with Client() as client:
+    conv = client.conversations.create("Hello")
+    reply = client.conversations.chat(conv.id, "Summarise the open goals")   # send + wait
+    print(reply.content)
+    for event in client.conversations.chat_stream(conv.id, "And the risks?"): # live SSE
+        print(event.event, event.data)
+```
+
+Errors are typed (`AuthenticationError`, `PermissionDeniedError`, `RateLimitError`, ...);
+429s are retried after `Retry-After`, idempotent requests are retried on 502/503/504.
+Key and webhook management needs an interactive login: use `ManagementClient`.
+
+Verify webhooks against the RAW body: `construct_event(secret, headers["X-Webhook-Signature"], body)`;
+de-duplicate on `X-Webhook-Id`.
+
+CLI: `aiagent login`, `aiagent whoami`, `aiagent keys ...`, `aiagent agents`, `aiagent ask "..."`,
+`aiagent conversations ...`, `aiagent workflows run ID --wait`, `aiagent goals ...`,
+`aiagent files upload --project-id N --path FILE`, `aiagent tasks ...`, `aiagent webhooks ...`.
+Add `--json` for machine-readable output. Only the API key is stored (`~/.config/aiagent/config.json`, mode 0600).
+
+MCP: `aiagent mcp serve` (stdio). Example client config:
+`{"mcpServers": {"aiagent": {"command": "aiagent", "args": ["mcp", "serve"], "env": {"AIAGENT_API_KEY": "aap_..."}}}}`.
+Only tools the key's scopes allow are advertised, and the platform enforces them again on every call.
+
+Tests: `python -m pytest sdks/python/tests`.
