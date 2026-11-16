@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent, type ReactElement } from 'react';
 
+import { buyListing } from '@/lib/api/billing';
 import { useAuth } from '@/components/providers/auth-provider';
 import { Badge, Card, Empty, ErrorNote, Loading } from '@/components/ui/panel';
 import {
@@ -29,14 +30,22 @@ function ConsentPanel({ listing, onDone, onCancel }: { listing: ListingDetail; o
       <p className="panel-muted">By {listing.publisher.display_name}{listing.publisher.verified ? ' (verified)' : ''} · risk: <Badge value={listing.risk_level ?? 'low'} /></p>
       <p>This item declares it needs:</p>
       <ul>{listing.capabilities.map((c) => <li key={c}><code className="panel-mono">{c}</code></li>)}</ul>
-      {paid ? <p role="status">Paid listings cannot be installed yet: payments are not enabled.</p> : null}
+      {paid ? (
+        <p role="status">
+          This is a paid listing ({price(listing)}). Buy it first; once the payment is confirmed you can install it.{' '}
+          <button type="button" className="button-secondary panel-button-sm" disabled={busy}
+            onClick={() => { void act(async () => { window.location.assign((await buyListing(requestAuthenticated, listing.id)).url); }); }}>
+            Buy for {price(listing)}
+          </button>
+        </p>
+      ) : null}
       {!listing.compatible ? <p role="status">This item needs a newer platform version.</p> : null}
       <label className="panel-row">
         <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
         I understand and grant exactly these capabilities.
       </label>
       <div className="panel-row">
-        <button type="button" className="button-primary panel-button-sm" disabled={busy || !accepted || paid || !listing.compatible}
+        <button type="button" className="button-primary panel-button-sm" disabled={busy || !accepted || !listing.compatible}
           onClick={() => { void act(async () => { await installListing(requestAuthenticated, listing.id, listing.capabilities); onDone(); }); }}>
           Install
         </button>

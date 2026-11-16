@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 
 import { AccountSecurity } from '@/components/platform/account-security';
 import { OrganizationAudit, OrganizationPolicies, OrganizationSso, OrganizationUsage } from '@/components/platform/organization-admin';
+import { BillingView } from '@/components/platform/billing-view';
 import { OrganizationMembers } from '@/components/platform/organization-members';
 import { OrganizationShared } from '@/components/platform/organization-shared';
 import { OrganizationWorkspaces } from '@/components/platform/organization-workspaces';
@@ -24,6 +25,7 @@ const TABS = [
   { id: 'policies', label: 'Policies & security', permission: 'org:read' },
   { id: 'usage', label: 'Usage & quota', permission: 'org:usage:read' },
   { id: 'audit', label: 'Audit', permission: 'org:audit:read' },
+  { id: 'billing', label: 'Billing', permission: 'org:billing:read' },
   { id: 'sso', label: 'Single sign-on', permission: 'org:sso:manage' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
@@ -145,6 +147,7 @@ export function OrganizationPanel(): ReactElement {
             {activeTab === 'policies' ? <OrganizationPolicies org={org} onChanged={() => void orgs.reload()} /> : null}
             {activeTab === 'usage' ? <OrganizationUsage org={org} /> : null}
             {activeTab === 'audit' ? <OrganizationAudit org={org} /> : null}
+            {activeTab === 'billing' ? <BillingView orgId={org.id} canManage={can(org, 'org:billing:manage') || org.owner_id === me.data?.id} /> : null}
             {activeTab === 'sso' ? <OrganizationSso org={org} /> : null}
           </div>
         </>

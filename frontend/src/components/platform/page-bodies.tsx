@@ -5,6 +5,7 @@ import type { ReactElement } from 'react';
 import { getAgents, getModels } from '@/lib/api/catalog';
 import { getMe } from '@/lib/api/platform';
 import { useLoader } from '@/lib/use-loader';
+import { AdminBilling } from '@/components/platform/billing-admin';
 import { AdminPanel } from '@/components/platform/admin-panel';
 import { AgentsPanel } from '@/components/platform/agents-panel';
 import { EvaluationsPanel } from '@/components/platform/evaluations-panel';
@@ -33,5 +34,10 @@ export function AdminPageBody(): ReactElement {
   if (!me.data?.permissions.includes('admin:system:read')) {
     return <PanelPage title="Administration"><Empty>You do not have access to this page.</Empty></PanelPage>;
   }
-  return <AdminPanel />;
+  return (
+    <>
+      <AdminPanel />
+      {me.data.permissions.includes('admin:billing:read') ? <AdminBilling /> : null}
+    </>
+  );
 }
