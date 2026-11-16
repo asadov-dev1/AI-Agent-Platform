@@ -175,7 +175,7 @@ class AlertingService:
             "summary": event.summary, "value": None if event.value is None else str(event.value),
             "threshold": None if event.threshold is None else str(event.threshold), "details": event.details,
             "incident_id": event.id, "fired_at": event.first_fired_at.isoformat() if event.first_fired_at else None,
-            "environment": self._settings.environment, "release": self._settings.release_version,
+            "environment": self._settings.environment, "release": self._settings.effective_release_version,
         })
 
     async def _notify(self, state: str, event: OpsAlertEvent, reminder: bool = False) -> None:

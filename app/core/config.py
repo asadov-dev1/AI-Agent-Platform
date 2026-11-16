@@ -117,8 +117,20 @@ class Settings(BaseSettings):
     alert_webhook_secret: str = ""
     alert_default_cooldown_seconds: int = Field(default=900, ge=60)
     # Deployment identity surfaced by /api/v1/admin/ops/summary (set by CI/CD).
-    release_version: str = "dev"
+    release_version: str = ""
     release_commit: str = ""
+    # Baked into the image at build time (Dockerfile ARGs) -- the fallback when
+    # the deployment does not set RELEASE_*.
+    build_version: str = ""
+    build_commit: str = ""
+
+    @property
+    def effective_release_version(self) -> str:
+        return self.release_version or self.build_version or "dev"
+
+    @property
+    def effective_release_commit(self) -> str:
+        return self.release_commit or self.build_commit
 
     # Task Analyzer (runs synchronously inside POST .../messages, so it is
     # bounded more tightly than a worker-side generation).

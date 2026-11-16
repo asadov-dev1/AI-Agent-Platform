@@ -12,3 +12,15 @@ scrape_configs:
       credentials_file: /etc/prometheus/secrets/metrics_token
     static_configs:
       - targets: ["127.0.0.1:8001"]
+
+  # Celery workers (per-process flow metrics: task outcomes/duration, provider
+  # calls, circuit state, slow queries). Enable with WORKER_METRICS_PORT=9100 on
+  # the worker services; the port is only reachable on the private compose
+  # network (no host port is published) so scrape from a Prometheus on that
+  # network, or via `docker compose exec`. Operational aggregates only.
+  - job_name: ai-agent-platform-workers
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: [worker, worker-jobs, worker-control, worker-billing, sandbox-worker]
+        type: A
+        port: 9100

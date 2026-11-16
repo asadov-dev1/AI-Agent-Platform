@@ -4,9 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
+
+# One run per ref: a newer push cancels the superseded run (never a release).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
@@ -41,11 +47,22 @@ jobs:
       FILE_STORAGE_ROOT: /tmp/ci-files
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the migration gate diffs against the base commit
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements-dev.txt ruff
+      - name: Lint (syntax errors, invalid comparisons)
+        run: ruff check --isolated --select E9,F63,F7 app tests scripts
+      - name: Shell scripts parse
+        run: for f in scripts/*.sh deploy/*.sh; do bash -n "$f"; done
+      - name: Migration safety gate (new migrations only)
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"; fi
+          if [ -n "$BASE" ]; then python scripts/migration_gate.py --since "$BASE"; else echo "no base commit; skipping"; fi
       - name: Migrations apply cleanly and match the models
         run: |
           alembic upgrade head
@@ -54,8 +71,17 @@ jobs:
           alembic upgrade head
       - name: Tests
         run: python -m pytest tests migration_tests -q
-      - name: Dependency audit
-        run: pip install pip-audit && pip-audit -r requirements.txt
+      - name: Dependency vulnerability report (fails on high/critical)
+        run: pip install pip-audit && python scripts/dependency_report.py --output dependency-report.md --json dependency-report.json --fail-on high
+      - name: Publish dependency report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-report
+          path: |
+            dependency-report.md
+            dependency-report.json
+          if-no-files-found: ignore
 
   frontend:
     runs-on: ubuntu-latest
@@ -78,6 +104,17 @@ jobs:
           NEXT_PUBLIC_API_URL: http://localhost:8001
       - run: npm audit --omit=dev --audit-level=high
 
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan the repository history for committed secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   images:
     runs-on: ubuntu-latest
     steps:
@@ -88,5 +125,14 @@ jobs:
           echo "POSTGRES_USER=u" >> .env; echo "POSTGRES_PASSWORD=p" >> .env; echo "POSTGRES_DB=d" >> .env
           docker compose config -q
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.scale.yml config -q
       - run: docker build --target runtime -t aiagent-api .
       - run: docker build -t aiagent-postgres deploy/postgres
+      - name: Image vulnerability scan (fails on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: aiagent-api
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          vuln-type: os,library

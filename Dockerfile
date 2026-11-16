@@ -58,9 +58,15 @@ COPY --chown=appuser:appuser app ./app
 COPY --chown=appuser:appuser alembic.ini ./alembic.ini
 COPY --chown=appuser:appuser pytest.ini ./pytest.ini
 
+# Build identity (CI passes these; see .github/workflows/release.yml).
+ARG RELEASE_VERSION=""
+ARG RELEASE_COMMIT=""
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    BUILD_VERSION=${RELEASE_VERSION} \
+    BUILD_COMMIT=${RELEASE_COMMIT}
 
 USER appuser
 

@@ -98,7 +98,7 @@ def _heartbeat_loop(settings, queues: list[str]) -> None:
                 key,
                 json.dumps({"host": socket.gethostname(), "pid": os.getpid(), "queues": queues,
                             "started_at": started, "seen_at": time.time(),
-                            "release": settings.release_version}),
+                            "release": settings.effective_release_version}),
                 ex=ttl,
             )
         except Exception as exc:  # Redis outage must not kill the worker

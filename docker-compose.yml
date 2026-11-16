@@ -122,7 +122,7 @@ x-app-env: &app-env
     ALERT_EVALUATION_INTERVAL_SECONDS: ${ALERT_EVALUATION_INTERVAL_SECONDS:-60}
     APP_SECRET_KEY_PREVIOUS: ${APP_SECRET_KEY_PREVIOUS:-}
     BACKUP_STATUS_FILE: ${BACKUP_STATUS_FILE:-}
-    RELEASE_VERSION: ${RELEASE_VERSION:-dev}
+    RELEASE_VERSION: ${RELEASE_VERSION:-}
     RELEASE_COMMIT: ${RELEASE_COMMIT:-}
 
 x-app-security: &app-security
@@ -363,7 +363,7 @@ services:
       QUEUE_BILLING: ${QUEUE_BILLING:-chat}
       WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-0}
       APP_SECRET_KEY_PREVIOUS: ${APP_SECRET_KEY_PREVIOUS:-}
-      RELEASE_VERSION: ${RELEASE_VERSION:-dev}
+      RELEASE_VERSION: ${RELEASE_VERSION:-}
       # The Docker daemon resolves bind-mount sources on the HOST, so the
       # workspace root is mounted at the identical absolute path in this
       # container. The host directory must be writable by uid 1000.

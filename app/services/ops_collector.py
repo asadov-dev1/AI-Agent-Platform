@@ -232,7 +232,7 @@ async def snapshot(session: AsyncSession, redis, broker, settings: Settings) -> 
 
     return {
         "generated_at": _utcnow().isoformat(),
-        "release": {"version": settings.release_version, "commit": settings.release_commit[:12],
+        "release": {"version": settings.effective_release_version, "commit": settings.effective_release_commit[:12],
                     "environment": settings.environment},
         "database": await _section("database", database(session), session),
         "database_pool": await _section("database_pool", database_pool()),

@@ -113,4 +113,4 @@ async def register_ops_gauges(registry: CollectorRegistry, snap: dict, session: 
     audit = await AuditIntegrityService(session, settings).stats()
     _g(registry, "aiagent_audit_unsealed_rows", "Audit rows not yet covered by a seal").set(audit["unsealed_rows"])
     release = _g(registry, "aiagent_release_info", "Deployed release", ["version", "commit"])
-    release.labels(settings.release_version[:32], settings.release_commit[:12]).set(1)
+    release.labels(settings.effective_release_version[:32], settings.effective_release_commit[:12]).set(1)
