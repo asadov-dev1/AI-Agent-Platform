@@ -21,6 +21,10 @@ def _register_builtin_tools() -> None:
     from app.tools.http_fetch_tool import HttpFetchTool
     from app.tools.memory_tools import MemorySaveTool, MemorySearchTool
     from app.tools.project_file_tools import ProjectFileReadTool, ProjectFileSearchTool
+    from app.tools.code_tools import (
+        CodeDependenciesTool, CodeEditFileTool, CodeGitStatusTool, CodeGrepTool, CodeListDirTool,
+        CodeReadFileTool, CodeRunTool, CodeSearchTool, CodeTraceTool, CodeWriteFileTool,
+    )
     from app.tools.web_search_tool import WebReadTool, WebSearchTool
 
     for tool in (
@@ -33,6 +37,16 @@ def _register_builtin_tools() -> None:
         HttpFetchTool(),
         WebSearchTool(),
         WebReadTool(),
+        CodeSearchTool(),
+        CodeTraceTool(),
+        CodeDependenciesTool(),
+        CodeListDirTool(),
+        CodeReadFileTool(),
+        CodeGrepTool(),
+        CodeWriteFileTool(),
+        CodeEditFileTool(),
+        CodeGitStatusTool(),
+        CodeRunTool(),
     ):
         register_tool(tool)
 

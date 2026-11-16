@@ -193,3 +193,82 @@ tool calls are bounded by the existing 3 tool rounds and 5 s per call per agent 
 verified only with scripted LLMs/search and no live provider or search backend; no
 Playwright E2E for the new page; nothing was deployed and no live data was touched
 (migration applied to the isolated `aiagent_test` database only).
+
+## AI Coding Environment (Phase 4)
+
+A code workspace built on the existing goal runs, sandbox, jobs/outbox, memory,
+projects, audit and notifications -- no parallel systems. All routes are
+`/api/v1/code/...`, owner-scoped (another user's ids answer 404).
+
+1. **Repositories.** `POST /code/connections` stores a GitHub/GitLab personal access
+   token (verified against the provider, Fernet-encrypted with
+   `CODE_TOKEN_ENCRYPTION_KEY` or a key derived from `APP_SECRET_KEY`; never returned,
+   only the last 4 characters). `POST /code/projects` connects an https repository on an
+   allow-listed host (`CODE_GIT_HOSTS`) to a platform project the caller can write to and
+   enqueues the `code_clone` job, which chains `code_index`. Git runs as a hardened
+   subprocess (no shell, scrubbed env, https only, no redirects, hooks/fsmonitor/filters
+   off, timeouts, bounded output; the token travels only as an env-supplied
+   Authorization header). Main checkout + one `git worktree` per task under
+   `CODE_WORKSPACE_ROOT` (a new `code_data` volume shared by `api` and `worker`).
+2. **Code intelligence** (`app/code/parsing.py`, `indexer.py`). Files, symbols
+   (classes/functions/methods), import graph (resolved to repository files) and call
+   references; text chunks with GIN full-text and best-effort pgvector embeddings
+   (`CODE_MAX_EMBEDDED_CHUNKS`; without the embedding provider search is text-only).
+   Python is parsed exactly (`ast`); JavaScript/TypeScript with conservative line
+   patterns. `GET /code/projects/{id}/search|symbols|trace|dependencies`; a deterministic
+   architecture summary is stored on the project and saved to project memory.
+   Credential-style files (`.env`, keys, ...) are never indexed, read, written or sent to
+   a model. Caller tracing is **name-based and approximate** (the API says so).
+3. **Coding tasks** (`POST /code/tasks`): a branch `ai/<slug>-<id>` in its own worktree
+   plus, optionally, a goal run (`mode: "coding"`) with a deterministic plan --
+   `code_architect_agent` (read-only) -> `code_engineer_agent` (edits + focused checks) ->
+   `code_tester_agent` -- so plan approval/editing, budgets, critic review, pause/resume/
+   retry/cancel are the goal-run endpoints. Task kinds: change, bugfix, refactor,
+   optimize, document, explain (read-only). Agents use `code_*` tools scoped by the run's
+   own `code_task_id`; the model supplies only repository-relative paths.
+4. **Execution.** `POST /code/tasks/{id}/run` and the `code_run` tool snapshot the
+   worktree into an ordinary sandbox run (offline, non-root, AppArmor/seccomp as
+   documented in C4). Only closed profiles exist: `python_unittest`, `python_compile`,
+   `python_script`, `node_script`, `node_syntax` -- parameters are validated and embedded
+   as JSON, never concatenated; there is no shell, network, pip or npm.
+5. **Git operations.** Diff (`GET .../diff`), commit (`POST .../commit`, generic
+   platform identity, never the user's email), rollback of uncommitted work or to an
+   earlier commit of the task branch, discard (removes worktree + branch). Manual edits,
+   commits and rollbacks are refused while the agents' run is `running`.
+6. **Review and approval.** `POST .../review` = static rules (secrets, eval/shell/pickle/
+   TLS-off/SQL-format patterns, syntax, deleted/shrunk/skipped tests, sensitive paths) +
+   conflicts with other open tasks (+ optional upstream merge-conflict check) + optional
+   base-vs-change test run in the sandbox (pass->fail = regression) + the independent
+   `CodeReviewer` agent (separate prompt, no tools, no authors' reasoning; own model via
+   `CODE_REVIEW_MODEL`). A successful agent run is reviewed automatically. Reviews are
+   bound to the diff hash. Committing with blocking or sensitive findings needs an explicit
+   acknowledgement; `POST .../approve` needs a clean tree, HEAD == the approved commit, a
+   review of the *current* diff, and explicit acknowledgement of critical/high findings and
+   sensitive paths. Any later edit/commit/rollback clears the approval. `POST
+   .../pull-request` prepares title/body; `POST .../publish` pushes the branch (never
+   forced, only `ai/...`) and opens a **draft** PR/MR -- the only step that leaves the
+   platform, and agents hold no tool for it.
+7. **Persistent context.** Architecture and each run's outcome become project memory
+   (existing `remember_outcome`); an interrupted task resumes through the run's
+   resume/retry (worktree and branch persist; the task returns to `running`).
+8. **Frontend** `/code` (Coding Workspace): accounts, repository connection, repository
+   browser/editor (read-only main checkout, editable task worktree), code-intelligence
+   lookups, task creation, live agent activity (shared goal-run view), diff viewer,
+   commit/rollback, terminal output, review results and the approve -> PR -> publish flow.
+
+Config: `CODE_*` in `.env.example`. Tables/migration `f5a9c3d7e1b2` (nine tables; downgrade
+drops them -- repositories themselves are not touched). Docker: `git` added to the runtime
+image and a `code_data` volume mounted on `api` and `worker` (compose edited; not deployed).
+
+Limits (disclosed): verified against a local bare repository with a scripted model and
+scripted provider REST/push calls -- no real GitHub/GitLab, no live model, and the sandbox
+containers themselves were not started in these tests (run submission, snapshot contents and
+the generated runner code are verified; the runner's unittest code was executed locally
+with python3); the sandbox is offline with stock python/node images, so pytest/npm-based
+suites cannot run there; `include_tests` (base-vs-change test run) only covers `python_unittest` and has **no automated test** because it needs the sandbox worker; embeddings were
+not exercised with a real provider; JS/TS parsing is heuristic (no Go/Java/Rust symbols);
+call tracing is name-based; per-task review cost is not yet recorded in usage records
+beyond the run's token total; multi-user access to one code project is not supported
+(owner only); nothing was deployed, the image/compose changes were not built, and the
+migration was applied to the isolated `aiagent_test` database only. Hosts other than
+github.com/gitlab.com (self-hosted GitLab) are supported via `CODE_GIT_HOSTS` but untested.

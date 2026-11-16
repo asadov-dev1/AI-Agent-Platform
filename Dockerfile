@@ -31,9 +31,11 @@ FROM python:3.12-slim AS runtime
 # asyncpg/psycopg-style connections need; curl is intentionally NOT
 # installed here -- health checks use Python's stdlib instead (see
 # docker-compose.yml), keeping the runtime image minimal.
-# docker-cli is installed for sandbox worker to spawn containers.
+# docker-cli is installed for sandbox worker to spawn containers; git is
+# used by the AI Coding Environment (clone/worktree/commit/push, run as a
+# hardened subprocess -- see app/code/git.py).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libpq5 docker.io docker-cli fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends libpq5 docker.io docker-cli fonts-dejavu-core git \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser
 
@@ -46,7 +48,9 @@ COPY --from=builder /install /usr/local
 # volume mounted over it inherits that ownership on first use (the
 # container root filesystem is read-only; only this path is writable).
 RUN mkdir -p /var/lib/ai-agent/files && chown appuser:appuser /var/lib/ai-agent/files \
-    && chmod 700 /var/lib/ai-agent/files
+    && chmod 700 /var/lib/ai-agent/files \
+    && mkdir -p /var/lib/ai-agent/code && chown appuser:appuser /var/lib/ai-agent/code \
+    && chmod 700 /var/lib/ai-agent/code
 
 WORKDIR /app
 

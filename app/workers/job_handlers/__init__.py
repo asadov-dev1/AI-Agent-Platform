@@ -2,3 +2,4 @@
 from app.workers.job_handlers import file_processing  # noqa: F401
 from app.workers.job_handlers import workflow_run  # noqa: F401
 from app.workers.job_handlers import evaluation_run  # noqa: F401
+from app.workers.job_handlers import code_jobs  # noqa: F401

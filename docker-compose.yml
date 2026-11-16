@@ -78,6 +78,7 @@ x-app-env: &app-env
     QUOTA_DEFAULT_MONTHLY_COST_USD: ${QUOTA_DEFAULT_MONTHLY_COST_USD:-0}
     QUOTA_DEFAULT_DAILY_MESSAGES: ${QUOTA_DEFAULT_DAILY_MESSAGES:-0}
     FILE_STORAGE_ROOT: /var/lib/ai-agent/files
+    CODE_WORKSPACE_ROOT: /var/lib/ai-agent/code
     MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10000000}
     MAX_FILES_PER_PROJECT: ${MAX_FILES_PER_PROJECT:-200}
     APPROVAL_TIMEOUT_SECONDS: ${APPROVAL_TIMEOUT_SECONDS:-120}
@@ -228,6 +229,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - file_data:/var/lib/ai-agent/files
+      - code_data:/var/lib/ai-agent/code
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 10s
@@ -243,6 +245,7 @@ services:
       --loglevel=info -Q chat
     volumes:
       - file_data:/var/lib/ai-agent/files
+      - code_data:/var/lib/ai-agent/code
     depends_on:
       postgres:
         condition: service_healthy
@@ -401,6 +404,7 @@ services:
 volumes:
   postgres_data:
   file_data:
+  code_data:
 
 networks:
   # Docker-socket API is reachable only from sandbox-worker over this

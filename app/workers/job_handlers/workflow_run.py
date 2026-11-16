@@ -73,6 +73,8 @@ from app.workers.goal_support import (
 )
 from app.workers.jobs import JobHandler, register_job_handler
 from app.workers.research_support import finalize_research, ingest_tool_evidence
+from app.workers.code_support import coding_plan, finalize_code_task, settle_code_task
+from app.repositories.code_repository import CodeRepository
 
 logger = get_logger(__name__)
 
@@ -219,6 +221,15 @@ async def _run(session, job) -> None:
         else None
     )
 
+    # AI Coding Environment runs: the coding task whose worktree this run edits.
+    code_task = (
+        await CodeRepository(session).get_task_by_run(run.id)
+        if is_goal and run_config.get("mode") == "coding"
+        else None
+    )
+    if code_task is not None and code_task.status in ("failed", "ready", "draft"):
+        code_task.status, code_task.error = "running", None  # a retry/resume of the same run
+
     router = ModelRouter(settings)
     default_model = settings.model_for_medium_complexity
     llm = FallbackLLMClient(OpenRouterClient(settings), settings)
@@ -338,6 +349,11 @@ async def _run(session, job) -> None:
                         ),
                     )
                     research.subquestions = plan.subquestions
+                elif code_task is not None:
+                    plan = await coding_plan(
+                        session, code_task, run_config.get("kind", "change"),
+                        int((run.budget or {}).get("max_revisions", 0)),
+                    )
                 else:
                     plan = await Planner(
                         llm, model=settings.goal_planner_model or default_model
@@ -414,7 +430,9 @@ async def _run(session, job) -> None:
     agents = {step["id"]: await catalog.resolve(step["agent_id"], run.user_id) for step in steps}
     await session.commit()
 
-    context = ToolContext(user_id=run.user_id, project_id=project_id)
+    context = ToolContext(
+        user_id=run.user_id, project_id=project_id, code_task_id=code_task.id if code_task is not None else None
+    )
     semaphore = asyncio.Semaphore(settings.workflow_max_parallel_steps)
     db_lock = asyncio.Lock()
 
@@ -696,6 +714,12 @@ async def _run(session, job) -> None:
             output = None
             finalize_error = f"Report generation failed: {exc.message}"
             decisions.append(decision("research_report_failed", error=exc.message[:300]))
+    elif is_goal and succeeded and code_task is not None:
+        review_usage, review_outcome = await finalize_code_task(session, settings, code_task, output or "", llm)
+        total.input_tokens += review_usage.input_tokens
+        total.output_tokens += review_usage.output_tokens
+        total.total_tokens += review_usage.total_tokens
+        decisions.append(decision("code_review", outcome=review_outcome))
     elif is_goal and succeeded:
         output = await _merge_branches(steps, results, outputs, output or "", run, critic, decisions, total, default_model)
     if is_goal:
@@ -725,6 +749,11 @@ async def _run(session, job) -> None:
         ),
         **({"decisions": decisions} if is_goal else {}),
     )
+    if changed and code_task is not None:
+        settle_code_task(
+            code_task, succeeded,
+            finalize_error or (f"Step '{failed_step['name']}' failed: {failed_step['error']}" if failed_step else stop_reason),
+        )
     if changed:
         await ApprovalRepository(session).expire_for_workflow_run(run.id)
         await NotificationService(session).notify(

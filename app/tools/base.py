@@ -15,6 +15,12 @@ Built-in tools (app/tools/registry.py):
 * ``web_search``, ``web_read`` -- Research Lab: provider-backed web search
   and an approval-free read of one public page (same hardened fetch path).
 
+* ``code_*`` -- AI Coding Environment (app/tools/code_tools.py): search,
+  trace, read, edit and run approved sandbox profiles inside ONE coding
+  task's isolated git worktree. Only the coding agents are granted them; no
+  tool commits, pushes or opens pull requests (that needs the user's approval
+  through the API).
+
 There is deliberately no "run arbitrary code" tool here; code execution
 exists only as the separate, container-isolated sandbox feature.
 """
@@ -49,6 +55,8 @@ class ToolContext:
     project_id: int | None = None
     conversation_id: int | None = None
     execution_id: int | None = None
+    # Set by goal runs of ``mode == "coding"`` from the run's own config.
+    code_task_id: int | None = None
 
 
 class Tool(ABC):

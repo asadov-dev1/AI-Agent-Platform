@@ -420,6 +420,49 @@ class Settings(BaseSettings):
             raise ValueError("RESEARCH_SEARCH_PROVIDER=brave requires RESEARCH_SEARCH_API_KEY")
         return self
 
+    # ------------------------------------------------------------------
+    # AI Coding Environment (app/services/code_*.py, app/code/, app/tools/code_tools.py).
+    # Repositories are cloned (https only, allow-listed hosts) into isolated
+    # directories under code_workspace_root -- a volume shared by the API and
+    # worker containers -- one main checkout per code project plus one git
+    # worktree per coding task. Provider tokens are stored encrypted
+    # (CODE_TOKEN_ENCRYPTION_KEY, or derived from APP_SECRET_KEY).
+    code_workspace_root: str = "/var/lib/ai-agent/code"
+    # "host=provider" pairs: the only git hosts that can be cloned or pushed to.
+    code_git_hosts: str = "github.com=github,gitlab.com=gitlab"
+    code_token_encryption_key: str | None = None
+    code_clone_timeout_seconds: float = Field(default=300.0, gt=0, le=1800)
+    code_git_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    code_clone_depth: int = Field(default=50, ge=1, le=1000)
+    code_max_repo_mb: int = Field(default=500, ge=10, le=5000)
+    code_max_file_bytes: int = Field(default=400_000, ge=10_000, le=5_000_000)
+    code_max_indexed_files: int = Field(default=4000, ge=100, le=50_000)
+    code_index_timeout_seconds: float = Field(default=600.0, gt=0)
+    code_max_projects_per_user: int = Field(default=10, ge=1, le=100)
+    code_max_connections_per_user: int = Field(default=5, ge=1, le=20)
+    code_max_active_tasks_per_user: int = Field(default=3, ge=1, le=20)
+    code_max_diff_bytes: int = Field(default=1_000_000, ge=10_000, le=10_000_000)
+    code_sandbox_snapshot_bytes: int = Field(default=3_000_000, ge=10_000, le=10_000_000)
+    code_sandbox_snapshot_files: int = Field(default=1500, ge=10, le=10_000)
+    code_run_timeout_seconds: int = Field(default=60, ge=1, le=300)
+    code_run_wait_seconds: float = Field(default=120.0, gt=0, le=600)
+    code_review_model: str | None = None
+    # Identity on commits made through the platform (never the user's own email).
+    code_commit_author_name: str = "AI Agent Platform"
+    code_commit_author_email: str = "noreply@ai-agent-platform.invalid"
+    # Chunks embedded per index run (needs the embedding provider; the rest
+    # stay searchable by full-text search).
+    code_max_embedded_chunks: int = Field(default=1500, ge=0, le=20_000)
+
+    @property
+    def code_hosts(self) -> dict[str, str]:
+        hosts: dict[str, str] = {}
+        for pair in self.code_git_hosts.split(","):
+            host, _, provider = pair.strip().partition("=")
+            if host and provider in ("github", "gitlab"):
+                hosts[host.lower()] = provider
+        return hosts
+
     # Evaluations
     evaluation_max_cases: int = Field(default=25, gt=0, le=100)
     evaluation_run_timeout_seconds: float = Field(default=900.0, gt=0)
