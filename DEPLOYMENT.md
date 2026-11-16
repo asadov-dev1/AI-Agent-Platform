@@ -345,11 +345,14 @@ their kernel enforcement is a host-validation step (see §13).
 ## 9. Health and readiness
 
 - `GET /health` — liveness only, no dependency checks.
-- `GET /ready` — checks real PostgreSQL and Redis connectivity, returns 503
-  if either is down.
+- `GET /ready` — checks PostgreSQL, Redis and the Celery broker (each bounded
+  to 2 s), returns 503 + `Retry-After` if any is down or the process is draining.
 
 Use `/health` for a process-liveness probe and `/ready` for traffic
 readiness behind an orchestrator.
+
+> Phase 15 (observability, alerting, scaling, backup/restore, CI/CD, rollout and
+> rollback, secret rotation, cost operations): see `docs/OPERATIONS.md`.
 
 ## 10. Graceful shutdown
 
