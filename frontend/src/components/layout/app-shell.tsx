@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 
 import { useAuth } from '@/components/providers/auth-provider';
 import { listWorkspaces, createWorkspace, listProjects, createProject } from '@/lib/api/workspaces';
+import { getMe, getUnreadCount } from '@/lib/api/platform';
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
 
 interface AppShellProps {
@@ -32,9 +33,39 @@ export function AppShell({ children }: AppShellProps): ReactElement {
   const firstFocusableRef = useRef<HTMLElement | null>(null);
   const lastFocusableRef = useRef<HTMLElement | null>(null);
 
+  const [unread, setUnread] = useState(0);
+  const [canAdmin, setCanAdmin] = useState(false);
+
+  // Unread-notification badge (polled while the tab is visible) and the
+  // admin entry. The server enforces every permission again; this only
+  // decides what to SHOW.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    void getMe(requestAuthenticated)
+      .then((me) => { if (!cancelled) setCanAdmin(me.permissions.includes('admin:system:read')); })
+      .catch(() => undefined);
+    const poll = () => {
+      if (document.visibilityState !== 'visible') return;
+      void getUnreadCount(requestAuthenticated)
+        .then((result) => { if (!cancelled) setUnread(result.unread); })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 20000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [isAuthenticated, requestAuthenticated]);
+
   const navItems = [
-    { href: '/chat', label: 'Chat', active: pathname.startsWith('/chat') },
-    { href: '/metrics', label: 'Metrics', active: pathname.startsWith('/metrics') },
+    { href: '/chat', label: 'Chat', active: pathname.startsWith('/chat'), badge: 0 },
+    { href: '/files', label: 'Files', active: pathname.startsWith('/files'), badge: 0 },
+    { href: '/memory', label: 'Memory', active: pathname.startsWith('/memory'), badge: 0 },
+    { href: '/agents', label: 'Agents', active: pathname.startsWith('/agents'), badge: 0 },
+    { href: '/workflows', label: 'Workflows', active: pathname.startsWith('/workflows'), badge: 0 },
+    { href: '/evaluations', label: 'Evaluations', active: pathname.startsWith('/evaluations'), badge: 0 },
+    { href: '/notifications', label: 'Notifications', active: pathname.startsWith('/notifications'), badge: unread },
+    { href: '/metrics', label: 'Metrics', active: pathname.startsWith('/metrics'), badge: 0 },
+    ...(canAdmin ? [{ href: '/admin', label: 'Admin', active: pathname.startsWith('/admin'), badge: 0 }] : []),
   ];
 
   const handleLogout = async (): Promise<void> => {
@@ -236,6 +267,7 @@ export function AppShell({ children }: AppShellProps): ReactElement {
                   className={`workspace-nav-link ${item.active ? 'workspace-nav-link-active' : ''}`}
                 >
                   {item.label}
+                  {item.badge > 0 ? <span className="nav-badge" aria-label={`${item.badge} unread`}>{item.badge}</span> : null}
                 </Link>
               ))}
             </nav>
@@ -428,6 +460,7 @@ export function AppShell({ children }: AppShellProps): ReactElement {
                   className={`workspace-nav-link ${item.active ? 'workspace-nav-link-active' : ''}`}
                 >
                   {item.label}
+                  {item.badge > 0 ? <span className="nav-badge" aria-label={`${item.badge} unread`}>{item.badge}</span> : null}
                 </Link>
               ))}
             </div>

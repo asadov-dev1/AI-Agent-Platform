@@ -1,0 +1,53 @@
+import { test, expect } from '@playwright/test';
+
+// Real-browser verification of the platform pages against the running API
+// (NEXT_PUBLIC_API_URL): hydration is clean, every page renders for a
+// signed-in user, the admin page is withheld from non-admins, and a file
+// can be uploaded and its extracted text read back.
+test('platform pages render without hydration errors; upload round-trip works', async ({ page }) => {
+  const problems: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  page.on('pageerror', (e) => problems.push(e.message));
+
+  await page.goto('/register');
+  await page.fill('#username', `pw_${Date.now()}`);
+  await page.fill('#password', 'testpass123');
+  await page.click('button[type="submit"]');
+  await page.waitForURL('**/chat**', { timeout: 20000 });
+
+  const nav = page.getByRole('banner');
+  for (const [label, heading] of [
+    ['Notifications', 'Notifications'], ['Memory', 'Memory'], ['Agents', 'Agents'],
+    ['Workflows', 'Workflows'], ['Evaluations', 'Evaluations'],
+  ] as const) {
+    await nav.getByRole('link', { name: label }).click();
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible({ timeout: 15000 });
+  }
+  // Non-admins are not offered the Admin page, and cannot use it by URL.
+  await expect(nav.getByRole('link', { name: 'Admin' })).toHaveCount(0);
+  await page.goto('/admin');
+  await expect(page.getByText('You do not have access to this page.')).toBeVisible({ timeout: 15000 });
+
+  // Memory: save and see it listed.
+  await page.goto('/memory');
+  await page.fill('#memory-content', 'Browser test prefers green tea');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Browser test prefers green tea').first()).toBeVisible({ timeout: 15000 });
+
+  // Files: needs a project.
+  await page.goto('/files');
+  await page.getByRole('button', { name: '+ Workspace' }).click();
+  await page.getByPlaceholder('Workspace name').fill('PW workspace');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByRole('button', { name: '+ Project' }).click();
+  await page.getByPlaceholder('Project name').fill('PW project');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.setInputFiles('#file-input', { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('browser upload kestrel') });
+  await expect(page.getByRole('cell', { name: 'note.txt' })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText('ready')).toBeVisible({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Text' }).click();
+  await expect(page.locator('pre')).toContainText('browser upload kestrel');
+
+  const hydration = problems.filter((p) => /hydrat/i.test(p));
+  expect(hydration).toEqual([]);
+});

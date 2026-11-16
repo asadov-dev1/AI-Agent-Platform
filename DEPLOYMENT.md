@@ -495,3 +495,63 @@ Backups are written outside the Docker build context, e.g.
 `../backups/aiagent_pre_<revision>_<timestamp>.dump` (`pg_dump -Fc`, mode 600),
 and validated by restoring into a scratch database on the same server and
 comparing per-table row counts before the migration is applied.
+
+---
+
+## Platform features: operations (added 2026-11-16)
+
+### Images and first start
+PostgreSQL now runs from `deploy/postgres/Dockerfile` (`postgres:16-alpine` + pgvector 0.8.0,
+same base image as before so existing data volumes are reused). `docker compose build` builds it.
+Back up before upgrading an existing deployment (below), then:
+
+```
+docker compose build
+docker compose run --rm migrate          # alembic upgrade head (a0b4c3d5e6f7)
+docker compose up -d --no-deps api worker beat sandbox-worker
+docker compose exec api python -m app.maintenance.manage_users promote <username>   # first admin
+```
+No account is made admin by the migration. `manage_users` refuses to demote the last admin.
+
+### New configuration
+See `.env.example` ("Platform features"). Notable: `MODEL_FALLBACKS`, `QUOTA_DEFAULT_*`,
+`MAX_UPLOAD_BYTES`, `APPROVAL_TIMEOUT_SECONDS` (must be < `CHAT_EXECUTION_TIMEOUT_SECONDS`),
+`EMBEDDING_*` (empty key reuses `OPENROUTER_API_KEY`), `METRICS_TOKEN` (>= 24 chars; empty disables `/metrics`).
+Uploaded files live in the `file_data` volume mounted on `api` and `worker`.
+
+### CORS
+`CORS_ALLOWED_ORIGINS` must list the frontend origin exactly. Methods GET/POST/PUT/PATCH/DELETE/OPTIONS and
+headers Authorization, Content-Type, Last-Event-ID, X-Request-ID are allowed (earlier builds omitted PATCH/PUT/DELETE).
+
+### Backup and recovery
+```
+scripts/backup.sh [dir]                 # pg_dump -Fc (verified by TOC) + file_data tar, each with .sha256
+scripts/restore_verify.sh <dump>        # restores into a scratch DB, prints table/user counts, drops it
+```
+Durable state = PostgreSQL + `file_data`. Redis is ephemeral. Schedule `backup.sh` (cron/systemd timer) and copy
+the output off-host. **Restore**: stop `api worker beat sandbox-worker`; create an empty database;
+`docker compose exec -T postgres pg_restore -U $POSTGRES_USER -d $POSTGRES_DB --clean --if-exists --no-owner < dump`;
+extract the tarball into the `file_data` volume (`docker run --rm -v <project>_file_data:/data -v $PWD:/b alpine tar -xzf /b/<tar> -C /data`);
+`alembic upgrade head`; start the services. Rehearse with `restore_verify.sh` after every change to the schema.
+Audit logs are never deleted by the application; retention is the operator's decision.
+
+### Production overlay and scaling
+`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d` adds resource limits, binds the API to
+`127.0.0.1` (`API_BIND`), and runs `WORKER_REPLICAS` chat workers (default 2). Scale with
+`--scale worker=N`; keep **exactly one** `beat`. API replicas are possible behind a load balancer only after
+`FileStorage` is moved off the single local volume (see Known limitations in ARCHITECTURE.md). Terminate TLS in a
+reverse proxy and set `TRUSTED_HOSTS` and `PROXY_TRUSTED_IPS`. The overlay has been validated with
+`docker compose config`; it has not been run on the development host.
+
+### Monitoring
+Set `METRICS_TOKEN`, scrape `GET /metrics` with `Authorization: Bearer <token>`, and load
+`deploy/monitoring/prometheus-alerts.yml`. Gauges: executions, outbox rows and oldest-pending age, background jobs,
+users; counters/histogram: HTTP requests by route template. Health: `/health` (liveness), `/ready` (DB + Redis).
+The admin dashboard (`/admin`) shows the same queue figures plus the audit log.
+
+### Runbooks
+- **Outbox backlog** (`OutboxBacklog`): `docker compose logs beat worker`; confirm beat is running and Redis is healthy; rows are never lost, they publish when the broker returns.
+- **Job/run stuck**: stale `running` jobs are failed by the reaper after `JOB_STALE_AFTER_SECONDS`; a user can cancel any run/execution.
+- **Approval never answered**: it expires after `APPROVAL_TIMEOUT_SECONDS` and the tool is treated as not approved.
+- **Provider outage**: set `MODEL_FALLBACKS`; fallbacks appear as `model_fallback` events and are costed per model.
+- **User locked out / abuse**: `PATCH /admin/users/{id}` `{"is_active": false}` ends sessions immediately; check `/admin/audit-logs`.

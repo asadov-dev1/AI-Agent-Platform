@@ -7,7 +7,19 @@ interface ExecutionTimelineProps {
   events: ExecutionEventItem[];
   getModelDisplayName: (id: string) => string;
   getAgentDisplayName: (id: string) => string;
+  /** Approve/reject a pending human-in-the-loop request. */
+  onDecideApproval?: (approvalId: number, decision: 'approve' | 'reject') => void;
+  /** Cancel the running execution. */
+  onCancel?: () => void;
 }
+
+const EXTRA_LABELS: Record<string, string> = {
+  execution_cancelled: 'Cancelled',
+  approval_requested: 'Approval needed',
+  approval_resolved: 'Approval decided',
+  memory_recalled: 'Memory recalled',
+  model_fallback: 'Model fallback',
+};
 
 // The steps the timeline knows how to draw. The durable event log also
 // holds entries that are not progress steps (`message_update` carries the
@@ -23,9 +35,17 @@ const TIMELINE_EVENT_TYPES = new Set([
   'tool_failed',
   'execution_completed',
   'execution_failed',
+  'execution_cancelled',
+  'approval_requested',
+  'approval_resolved',
+  'memory_recalled',
+  'model_fallback',
 ]);
 
-export function ExecutionTimeline({ events, getModelDisplayName, getAgentDisplayName }: ExecutionTimelineProps) {
+export function ExecutionTimeline({ events, getModelDisplayName, getAgentDisplayName, onDecideApproval, onCancel }: ExecutionTimelineProps) {
+  const resolvedApprovals = new Set(
+    events.filter(e => e.event_type === 'approval_resolved').map(e => e.payload.approval_id as number),
+  );
   function renderStep(
     evt: ExecutionEventItem,
     getModelDisplayName: (id: string) => string,
@@ -51,6 +71,21 @@ export function ExecutionTimeline({ events, getModelDisplayName, getAgentDisplay
             {(evt.payload.model as string | undefined) && <span className="model-badge">Model: {evt.payload.model as string}</span>}
             {evt.created_at && <time className="execution-step-time">{new Date(evt.created_at).toLocaleTimeString()}</time>}
           </div>
+          {EXTRA_LABELS[evt.event_type] && <div className="execution-step-label">{EXTRA_LABELS[evt.event_type]}</div>}
+          {evt.event_type === 'approval_requested' && (
+            <div className="execution-step-result">
+              <div>{String(evt.payload.tool_id)} ({String(evt.payload.risk_level)} risk) — {JSON.stringify(evt.payload.arguments)}</div>
+              {onDecideApproval && !resolvedApprovals.has(evt.payload.approval_id as number) && (
+                <div className="approval-actions">
+                  <button type="button" className="button-primary panel-button-sm" onClick={() => onDecideApproval(evt.payload.approval_id as number, 'approve')}>Approve</button>
+                  <button type="button" className="button-secondary panel-button-sm" onClick={() => onDecideApproval(evt.payload.approval_id as number, 'reject')}>Reject</button>
+                </div>
+              )}
+            </div>
+          )}
+          {evt.event_type === 'approval_resolved' && <div className="execution-step-result">{String(evt.payload.status)}</div>}
+          {evt.event_type === 'memory_recalled' && <div className="execution-step-result">{String(evt.payload.count)} memories used</div>}
+          {evt.event_type === 'model_fallback' && <div className="execution-step-result">{String(evt.payload.failed_model)} → {String(evt.payload.next_model)} ({String(evt.payload.reason)})</div>}
           {isFailed && (evt.payload.error_message as string | undefined) && <div className="execution-step-error">{String(evt.payload.error_message)}</div>}
           {isContribution && (evt.payload.contribution as string | undefined) && (
             <div className="execution-step-contribution">{String(evt.payload.contribution)}</div>
@@ -68,7 +103,7 @@ export function ExecutionTimeline({ events, getModelDisplayName, getAgentDisplay
 
   return (
     <div className="execution-timeline" aria-label="Execution timeline">
-      <div className="execution-timeline-header"><span className="execution-timeline-title">Execution</span><span className="execution-timeline-id">#{steps[0].execution_id}</span></div>
+      <div className="execution-timeline-header"><span className="execution-timeline-title">Execution</span><span className="execution-timeline-id">#{steps[0].execution_id}</span>{onCancel && !steps.some(e => ['execution_completed', 'execution_failed', 'execution_cancelled'].includes(e.event_type)) && <button type="button" className="button-secondary panel-button-sm" onClick={onCancel}>Cancel</button>}</div>
       <div className="execution-timeline-steps">{steps.map(e => renderStep(e, getModelDisplayName, getAgentDisplayName))}</div>
     </div>
   );

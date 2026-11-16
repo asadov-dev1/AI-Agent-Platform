@@ -13,6 +13,8 @@ import { createSandbox, listSandboxes, getSandboxEvents, terminateSandbox } from
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
 import { MessageItemComponent } from '@/components/chat/message-item';
 import { ExecutionTimeline } from '@/components/chat/execution-timeline';
+import { cancelExecution, decideApproval, listFiles } from '@/lib/api/platform';
+import type { FileItem } from '@/types/platform';
 import { listExecutionEvents } from '@/lib/api/executions';
 import type { ConversationItem, MessageItem, ModelCatalogEntry, AgentCatalogEntry, ExecutionEventItem, SandboxItem, SandboxEventItem } from '@/types/api';
 
@@ -54,6 +56,8 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [messageMap, setMessageMap] = useState<Record<number, MessageItem>>({});
   const [executionEvents, setExecutionEvents] = useState<ExecutionEventItem[]>([]);
   const [activeExecutionId, setActiveExecutionId] = useState<number | null>(null);
+  const [projectFiles, setProjectFiles] = useState<FileItem[]>([]);
+  const [attachedFileIds, setAttachedFileIds] = useState<number[]>([]);
   const loadMessagesControllerRef = useRef<AbortController | null>(null);
   const lastSequenceRef = useRef(0);
   const messageMapRef = useRef(messageMap);
@@ -92,6 +96,27 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     loadCatalogs();
     return () => { mounted = false; };
   }, [isAuthenticated, requestAuthenticated]);
+
+  // Files of the selected project that can be attached to a message.
+  useEffect(() => {
+    if (!isAuthenticated || !selectedProjectId) return;
+    let cancelled = false;
+    void listFiles(requestAuthenticated, selectedProjectId)
+      .then((files) => { if (!cancelled) setProjectFiles(files.filter((f) => f.status === 'ready' && f.has_text)); })
+      .catch(() => { if (!cancelled) setProjectFiles([]); });
+    return () => { cancelled = true; };
+  }, [isAuthenticated, requestAuthenticated, selectedProjectId]);
+
+  const handleApproval = useCallback(async (approvalId: number, decision: 'approve' | 'reject') => {
+    try { await decideApproval(requestAuthenticated, approvalId, decision); }
+    catch (error) { setMessageError(error instanceof Error ? error.message : 'Could not record the decision.'); }
+  }, [requestAuthenticated]);
+
+  const handleCancel = useCallback(async () => {
+    if (!activeExecutionId) return;
+    try { await cancelExecution(requestAuthenticated, activeExecutionId); }
+    catch (error) { setMessageError(error instanceof Error ? error.message : 'Could not cancel the execution.'); }
+  }, [requestAuthenticated, activeExecutionId]);
 
   const modelSelect = isLoadingModels
     ? <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="field-control" disabled><option value="">Loading models…</option></select>
@@ -271,17 +296,17 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
         error: null,
       };
       setMessageMap(c => mergeMessageMap(c, [optimisticUserMessage]));
-      await sendMessage(requestAuthenticated, { conversationId: activeConversationId, content: trimmed, preferredAgentId: preferredAgentId.trim() || null, preferredModel: preferredModel.trim() || null });
+      await sendMessage(requestAuthenticated, { conversationId: activeConversationId, content: trimmed, preferredAgentId: preferredAgentId.trim() || null, preferredModel: preferredModel.trim() || null, fileIds: attachedFileIds });
       // Replace the optimistic user message with real persisted messages from the backend.
       await loadMessages(activeConversationId);
-      setDraft(''); setPreferredAgentId(''); setPreferredModel(''); requestAnimationFrame(scrollToBottom);
+      setDraft(''); setPreferredAgentId(''); setPreferredModel(''); setAttachedFileIds([]); requestAnimationFrame(scrollToBottom);
     } catch (error) {
       // Remove the optimistic user message since the API call failed -- it was never persisted.
       setMessageMap(c => { const next = { ...c }; delete next[optimisticId]; return next; });
       setMessageError(error instanceof Error ? error.message : 'Could not send the message.');
     }
     finally { setIsSending(false); }
-  }, [isAuthenticated, requestAuthenticated, activeConversationId, draft, preferredAgentId, preferredModel, scrollToBottom, loadMessages]);
+  }, [isAuthenticated, requestAuthenticated, activeConversationId, draft, preferredAgentId, preferredModel, attachedFileIds, scrollToBottom, loadMessages]);
 
   const retryMessage = useCallback(async (assistantMessageId: number) => {
     // Recover the ORIGINAL user prompt from the persisted message map.
@@ -403,6 +428,8 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
               events={executionEvents.filter(e => e.execution_id === activeExecutionId)}
               getModelDisplayName={getModelDisplayName}
               getAgentDisplayName={getAgentDisplayName}
+              onDecideApproval={(id, decision) => void handleApproval(id, decision)}
+              onCancel={() => void handleCancel()}
             />
           )}
 
@@ -452,6 +479,21 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                 {modelSelect}
                 <div className="field-label">Preferred agent</div>
                 {agentSelect}
+                {selectedProjectId && projectFiles.length > 0 && (
+                  <fieldset className="panel-stack">
+                    <legend className="field-label">Attach project files</legend>
+                    {projectFiles.map((f) => (
+                      <label key={f.id} className="panel-row">
+                        <input
+                          type="checkbox"
+                          checked={attachedFileIds.includes(f.id)}
+                          onChange={() => setAttachedFileIds((ids) => ids.includes(f.id) ? ids.filter((i) => i !== f.id) : [...ids, f.id].slice(0, 5))}
+                        />
+                        <span>{f.filename}</span>
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
                 <textarea
                   value={draft}
                   onKeyDown={onKeyDown}

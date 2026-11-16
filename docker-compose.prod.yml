@@ -1,0 +1,42 @@
+# Production overlay:  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# * Resource limits on every service (a runaway worker cannot starve the
+#   database).
+# * The API is published on loopback only -- put a TLS-terminating reverse
+#   proxy in front of it (see DEPLOYMENT.md). Set API_BIND to change it.
+# * Scale workers horizontally:  --scale worker=3   (Beat must stay at 1).
+services:
+  api:
+    ports: !override
+      - "${API_BIND:-127.0.0.1}:${API_HOST_PORT:-8001}:8000"
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: 1g }
+  worker:
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+      resources:
+        limits: { cpus: "2.0", memory: 1g }
+  sandbox-worker:
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 512m }
+  beat:
+    # Exactly one scheduler: two Beats would double-publish the outbox
+    # poll and the workflow scheduler.
+    deploy:
+      replicas: 1
+      resources:
+        limits: { cpus: "0.5", memory: 256m }
+  postgres:
+    deploy:
+      resources:
+        limits: { cpus: "2.0", memory: 2g }
+    command: >
+      postgres -c max_connections=200 -c shared_buffers=512MB
+      -c log_min_duration_statement=500 -c idle_in_transaction_session_timeout=60000
+  redis:
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 384m }

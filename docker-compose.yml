@@ -70,6 +70,21 @@ x-app-env: &app-env
     EXECUTION_RECOVERY_MAX_AGE_SECONDS: ${EXECUTION_RECOVERY_MAX_AGE_SECONDS:-3600}
     EXECUTION_RECOVERY_INTERVAL_SECONDS: ${EXECUTION_RECOVERY_INTERVAL_SECONDS:-30}
     EXECUTION_RECOVERY_BATCH_SIZE: ${EXECUTION_RECOVERY_BATCH_SIZE:-50}
+    MODEL_FALLBACKS: ${MODEL_FALLBACKS:-{}}
+    QUOTA_DEFAULT_MONTHLY_TOKENS: ${QUOTA_DEFAULT_MONTHLY_TOKENS:-0}
+    QUOTA_DEFAULT_MONTHLY_COST_USD: ${QUOTA_DEFAULT_MONTHLY_COST_USD:-0}
+    QUOTA_DEFAULT_DAILY_MESSAGES: ${QUOTA_DEFAULT_DAILY_MESSAGES:-0}
+    FILE_STORAGE_ROOT: /var/lib/ai-agent/files
+    MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10000000}
+    MAX_FILES_PER_PROJECT: ${MAX_FILES_PER_PROJECT:-200}
+    APPROVAL_TIMEOUT_SECONDS: ${APPROVAL_TIMEOUT_SECONDS:-120}
+    ENABLE_LONG_TERM_MEMORY: ${ENABLE_LONG_TERM_MEMORY:-true}
+    EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://openrouter.ai/api/v1/embeddings}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-openai/text-embedding-3-small}
+    EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+    METRICS_TOKEN: ${METRICS_TOKEN:-}
+    WORKFLOW_RUN_TIMEOUT_SECONDS: ${WORKFLOW_RUN_TIMEOUT_SECONDS:-900}
+    EVALUATION_RUN_TIMEOUT_SECONDS: ${EVALUATION_RUN_TIMEOUT_SECONDS:-900}
 
 x-app-security: &app-security
   # Application containers have no reason to gain privileges or write to
@@ -194,6 +209,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    volumes:
+      - file_data:/var/lib/ai-agent/files
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 10s
@@ -207,6 +224,8 @@ services:
     command: >
       python -m celery -A app.workers.celery_app.celery_app worker
       --loglevel=info -Q chat
+    volumes:
+      - file_data:/var/lib/ai-agent/files
     depends_on:
       postgres:
         condition: service_healthy
@@ -364,6 +383,7 @@ services:
 
 volumes:
   postgres_data:
+  file_data:
 
 networks:
   # Docker-socket API is reachable only from sandbox-worker over this

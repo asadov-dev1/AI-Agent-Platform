@@ -1,0 +1,30 @@
+# Alert rules for the metrics exposed at GET /metrics (needs METRICS_TOKEN;
+# see DEPLOYMENT.md "Monitoring"). Load with `rule_files:` in prometheus.yml.
+groups:
+  - name: ai-agent-platform
+    rules:
+      - alert: OutboxBacklog
+        # Work is accepted but not reaching the workers: Beat or the broker is down.
+        expr: aiagent_outbox_oldest_pending_age_seconds > 60
+        for: 2m
+        labels: { severity: page }
+        annotations: { summary: "Oldest undispatched outbox row is {{ $value }}s old" }
+      - alert: ExecutionsStuckPending
+        expr: aiagent_executions{status="pending"} > 50
+        for: 10m
+        labels: { severity: warn }
+        annotations: { summary: "{{ $value }} executions pending for 10m" }
+      - alert: BackgroundJobsFailing
+        expr: increase(aiagent_background_jobs{status="failed"}[15m]) > 5
+        labels: { severity: warn }
+        annotations: { summary: "Background jobs are failing" }
+      - alert: ApiServerErrors
+        expr: sum(rate(aiagent_http_requests_total{status=~"5.."}[5m])) / sum(rate(aiagent_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: page }
+        annotations: { summary: "More than 5% of API requests fail with 5xx" }
+      - alert: ApiSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(aiagent_http_request_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels: { severity: warn }
+        annotations: { summary: "API p95 latency above 2s" }

@@ -11,9 +11,9 @@ A production-grade modular monolith implementing an AI chat platform with an int
 | Concern | Technology | Why |
 |---|---|---|
 | Web framework | FastAPI + Pydantic v2 | Async-native, typed request/response validation |
-| Database | PostgreSQL 16+ | Concurrent-write safe, real constraint/index support |
+| Database | PostgreSQL 16 + pgvector | Concurrent-write safe, real constraint/index support |
 | ORM | SQLAlchemy 2.x (async) | Typed models, async session management |
-| Migrations | Alembic | Versioned, reversible schema changes; single head `a9c1e7d4b2f6` |
+| Migrations | Alembic | Versioned, reversible schema changes; single head `a0b4c3d5e6f7` |
 | Cache/broker | Redis | Rate limiting (atomic Lua token bucket), Celery broker, token revocation blacklist |
 | Background jobs | Celery (threads pool) + Celery Beat | I/O-bound LLM calls off the request path, dispatched through a transactional outbox |
 | Auth | Argon2id + JWT + opaque refresh tokens | Modern password hashing, short-lived access tokens, rotating refresh tokens |
@@ -239,19 +239,49 @@ was confined by it (python runtime only; the node runtime is unverified). Any
 other host is unverified until that evidence is reproduced there. See
 `DEPLOYMENT_GATE.md` §3.
 
-## 11. What is intentionally not built, and why
+## 11. Platform features (added 2026-11-16)
 
-- **Long-term memory / cross-conversation retrieval**: workspaces and projects
-  exist as organisational containers, but no retrieval or embedding pipeline
-  spans conversations. There is no product driver for one yet.
-- **Human-in-the-loop approval**: no operation is currently classified as
-  sensitive/destructive enough to gate; sandbox execution is isolated instead.
-- **Workflow Builder/Engine**: Multi-Agent Orchestration covers the one real
-  multi-step need that exists today.
-- **Agent Evolution / Model Benchmarking / Agent Performance Score**: would need real historical outcome data at volume, which doesn't exist pre-launch.
-- **Analytics dashboard, Marketplace, tenant-level isolation**: workspaces and
-  project membership exist, but there is no billing/tenant boundary, no
-  marketplace, and no analytics UI beyond the metrics summary API. No
-  consumer/product requirement exists for those.
+Everything below follows the existing layering (route → service → repository
+→ PostgreSQL), uses the transactional outbox for background work, and is
+covered by tests. Full API list: `docs/PLATFORM_FEATURES.md`.
 
-Each of these was evaluated and explicitly deferred rather than silently omitted — building them without a real driver would mean fabricating product requirements, which this project's own governing instructions prohibit.
+| Area | Summary | Durable store |
+|---|---|---|
+| RBAC | `users.role` (`user`/`admin`), permission table in `app/core/permissions.py`, `require_permission()` dependency. Role is read from the DB on every request (never from the token). First admin: `python -m app.maintenance.manage_users promote <name>`. | `users` |
+| Audit log | Append-only `audit_logs`, written in the caller's transaction (denials/failed logins commit before the error). Details pass the event sanitizer. | `audit_logs` |
+| Metrics | `/api/v1/metrics/summary` is scoped to the caller; platform-wide figures need `admin:metrics:read`; Prometheus `GET /metrics` needs `METRICS_TOKEN` (404 when unset). | PostgreSQL (gauges computed at scrape) |
+| Models | Catalog with tiers, price, fallbacks; `MODEL_FALLBACKS` chain handled by `FallbackLLMClient`; usage costed per model that actually answered. | `usage_records.metadata.models` |
+| Quotas | Monthly tokens/cost, daily messages; platform defaults + per-user override; checked before any work or provider call; HTTP 429 `quota_exceeded`. | `user_quotas`, `usage_records`, `executions` |
+| Files | Project files; type decided from content; per-route upload size limit; text extraction in a background job; project-role authorization; blobs behind a `FileStorage` interface (local volume). | `project_files`, `file_data` volume |
+| Tools | Argument validation against the tool schema, `ToolContext` (user/project from DB rows), approval gate; tools: calculator, datetime, project_file_search/read, memory_search/save, http_fetch (SSRF-hardened, approval-gated). `register_tool()` is the extension point. | — |
+| HITL | Approval-gated tool calls create a `tool_approvals` row + notification and wait (bounded); owner approves/rejects exactly once via API; expiry = rejected. Executions can be cancelled (`cancelled` status, honoured at the next heartbeat). | `tool_approvals`, `executions` |
+| Memory | `memories` with pgvector (HNSW cosine) + full-text; hybrid recall injected as delimited reference data; embeddings optional (falls back to text search). Per user, optional project scope. | `memories` |
+| Agents | Custom agents (prompt + tool allow-list), moderated marketplace (public + approved), installs; editing a published agent returns it to review. IDs: `custom:<id>`. | `custom_agents`, `agent_installs` |
+| Workflows | DAG of agent steps (`{{input}}`, `{{steps.<id>.output}}`), parallel branches, fail-fast, schedule (`next_run_at`, Beat tick), run snapshots the definition. | `workflows`, `workflow_runs` |
+| Evaluations | Suites of cases scored by content checks and an optional LLM judge; runs are comparable; leaderboard = best run per agent+model. | `evaluation_suites`, `evaluation_runs` |
+| Notifications | Durable rows + list/unread/read API + SSE stream with resume cursor. | `notifications` |
+| Background jobs | `background_jobs` + `outbox.job_id`; claim/heartbeat/deadline/cancel/stale-reaper in `app/workers/jobs.py`; handlers: `file_process`, `workflow_run`, `evaluation_run`. Jobs are never auto-retried (they spend budget). | `background_jobs` |
+
+**Durable vs ephemeral.** PostgreSQL holds everything above. Redis holds only
+rate-limit buckets, the token blacklist, SSE slot counters and the Celery
+broker; losing it loses no data (outbox rows are re-published).
+
+**Migrations** (head `a0b4c3d5e6f7`, 23 revisions): `d7e1f0a2b3c4` roles/audit/
+quotas/notifications; `e8f2a1b3c4d5` jobs/files/approvals/cancellation;
+`f9a3b2c4d5e6` pgvector memory; `a0b4c3d5e6f7` agents/workflows/evaluations.
+
+## 12. Known limitations
+
+- Embeddings need an OpenAI-compatible endpoint; without one memory is
+  keyword-only. `memories.embedding` is fixed at 1536 dimensions.
+- File storage is a single local volume; an object-store `FileStorage`
+  implementation is the path to multi-host API replicas.
+- Workflow and evaluation runs are not auto-retried and cannot resume
+  mid-run after a worker crash (the run is failed by the stale-job reaper).
+- Tools needing approval are denied inside workflows/evaluations (no human
+  is present).
+- Pre-existing, unchanged: the sandbox C4 closure limits in
+  `C4_PRODUCTION_READINESS_REPORT.md` still apply (development host only;
+  Node runtime process-level confinement not inspected).
+- Tenant-level isolation/billing is not built; workspaces and projects are
+  the sharing boundary.

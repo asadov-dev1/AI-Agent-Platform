@@ -1,0 +1,67 @@
+import type { ReactElement, ReactNode } from 'react';
+
+export function PanelPage({ title, description, actions, children }: {
+  title: string;
+  description?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <section className="panel-page" aria-labelledby="panel-title">
+      <header className="panel-heading">
+        <div>
+          <h1 id="panel-title" className="panel-title">{title}</h1>
+          {description ? <p className="panel-description">{description}</p> : null}
+        </div>
+        {actions ? <div className="panel-actions">{actions}</div> : null}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+export function Card({ title, children, actions }: { title?: string; children: ReactNode; actions?: ReactNode }): ReactElement {
+  return (
+    <div className="panel-card">
+      {title || actions ? (
+        <div className="panel-card-head">
+          {title ? <h2 className="panel-card-title">{title}</h2> : <span />}
+          {actions}
+        </div>
+      ) : null}
+      {children}
+    </div>
+  );
+}
+
+export function ErrorNote({ message }: { message: string | null }): ReactElement | null {
+  return message ? <div className="state-error" role="alert">{message}</div> : null;
+}
+
+export function Loading({ what = 'Loading…' }: { what?: string }): ReactElement {
+  return <div className="loading-state" role="status">{what}</div>;
+}
+
+export function Empty({ children }: { children: ReactNode }): ReactElement {
+  return <div className="empty-state">{children}</div>;
+}
+
+const TONES: Record<string, string> = {
+  completed: 'ok', ready: 'ok', approved: 'ok', success: 'ok', installed: 'ok',
+  failed: 'bad', rejected: 'bad', denied: 'bad', failure: 'bad', expired: 'bad',
+  running: 'warn', processing: 'warn', queued: 'warn', pending: 'warn', uploaded: 'warn',
+};
+
+export function Badge({ value }: { value: string }): ReactElement {
+  return <span className={`badge badge-${TONES[value] ?? 'neutral'}`}>{value}</span>;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatDate(value: string | null): string {
+  return value ? new Date(value).toLocaleString() : '—';
+}

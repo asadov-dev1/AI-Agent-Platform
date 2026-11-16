@@ -1,0 +1,261 @@
+// Response shapes of the platform API (see the backend's app/schemas/*).
+
+export interface Me {
+  id: number;
+  username: string;
+  role: string;
+  permissions: string[];
+  created_at: string;
+}
+
+export interface NotificationItem {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  resource_type: string | null;
+  resource_id: number | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface ApprovalItem {
+  id: number;
+  execution_id: number;
+  tool_id: string;
+  risk_level: string;
+  arguments: Record<string, unknown>;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  reason: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+}
+
+export interface FileItem {
+  id: number;
+  project_id: number;
+  user_id: number;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  status: 'uploaded' | 'processing' | 'ready' | 'failed';
+  error: string | null;
+  has_text: boolean;
+  created_at: string;
+  processed_at: string | null;
+}
+
+export interface MemoryItem {
+  id: number;
+  project_id: number | null;
+  kind: 'fact' | 'preference' | 'note' | 'summary';
+  source: 'user' | 'agent';
+  content: string;
+  has_embedding: boolean;
+  created_at: string;
+  last_accessed_at: string | null;
+}
+
+export interface MemorySearchHit {
+  memory: MemoryItem;
+  match: 'semantic' | 'text';
+  score: number;
+}
+
+export interface ToolCatalogItem {
+  tool_id: string;
+  description: string;
+  risk_level: string;
+  requires_approval: boolean;
+}
+
+export interface CustomAgent {
+  id: number;
+  agent_ref: string;
+  owner_id: number;
+  name: string;
+  description: string;
+  system_prompt: string;
+  allowed_tool_ids: string[];
+  default_model: string | null;
+  visibility: 'private' | 'public';
+  review_status: 'none' | 'pending' | 'approved' | 'rejected';
+  review_note: string | null;
+  install_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketplaceAgent {
+  id: number;
+  agent_ref: string;
+  name: string;
+  description: string;
+  allowed_tool_ids: string[];
+  install_count: number;
+  installed: boolean;
+  is_own: boolean;
+}
+
+export interface WorkflowStepDef {
+  id: string;
+  name?: string;
+  agent_id: string;
+  prompt: string;
+  depends_on: string[];
+  model?: string | null;
+}
+
+export interface WorkflowItem {
+  id: number;
+  owner_id: number;
+  project_id: number | null;
+  name: string;
+  description: string;
+  definition: { steps: WorkflowStepDef[] };
+  is_enabled: boolean;
+  schedule_interval_minutes: number | null;
+  schedule_input: string | null;
+  next_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowStepResult {
+  id: string;
+  name: string;
+  agent_id: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  output: string | null;
+  error: string | null;
+  tokens: number;
+  latency_ms: number | null;
+}
+
+export interface WorkflowRun {
+  id: number;
+  workflow_id: number;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  trigger: string;
+  input: string;
+  step_results: WorkflowStepResult[];
+  output: string | null;
+  error: string | null;
+  total_tokens: number;
+  cost_usd: string;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface EvaluationCase {
+  name: string;
+  input: string;
+  expected_contains: string[];
+  forbidden_contains: string[];
+  rubric: string | null;
+}
+
+export interface EvaluationSuite {
+  id: number;
+  name: string;
+  description: string;
+  cases: EvaluationCase[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvaluationCaseResult {
+  name: string;
+  score: number;
+  passed: boolean;
+  output: string | null;
+  latency_ms: number | null;
+  tokens: number;
+  judge_score: number | null;
+  judge_reason: string | null;
+  error: string | null;
+}
+
+export interface EvaluationRun {
+  id: number;
+  suite_id: number;
+  agent_id: string;
+  model: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  results: EvaluationCaseResult[];
+  score: number | null;
+  passed_cases: number;
+  total_cases: number;
+  total_tokens: number;
+  cost_usd: string;
+  avg_latency_ms: number | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  agent_id: string;
+  model: string;
+  run_id: number;
+  score: number;
+  passed_cases: number;
+  total_cases: number;
+  avg_latency_ms: number | null;
+  total_tokens: number;
+  cost_usd: string;
+  completed_at: string | null;
+}
+
+export interface AdminUser {
+  id: number;
+  username: string;
+  role: 'user' | 'admin';
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface QuotaStatus {
+  monthly_token_limit: number;
+  monthly_tokens_used: number;
+  monthly_cost_limit_usd: string;
+  monthly_cost_used_usd: string;
+  daily_message_limit: number;
+  daily_messages_used: number;
+  month_started_at: string;
+  day_started_at: string;
+  has_override: boolean;
+  exceeded: string | null;
+}
+
+export interface AuditLogItem {
+  id: number;
+  actor_user_id: number | null;
+  action: string;
+  resource_type: string | null;
+  resource_id: string | null;
+  outcome: 'success' | 'failure' | 'denied';
+  request_id: string | null;
+  ip_address: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SystemOverview {
+  generated_at: string;
+  users: { total: number; active: number; admins: number; new_last_24h: number };
+  conversations: { total: number };
+  executions: { by_status: Record<string, number>; last_24h: number };
+  outbox: { by_status: Record<string, number>; oldest_pending_age_seconds: number | null };
+  jobs: { by_status: Record<string, number> };
+  workflow_runs: { by_status: Record<string, number> };
+  files: { total: number; total_bytes: number };
+  memories: { total: number };
+  agents: { custom_total: number; pending_review: number };
+  usage_last_24h: { total_tokens: number; total_cost_usd: string };
+}

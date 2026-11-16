@@ -42,6 +42,12 @@ COPY --chown=appuser:appuser app/sandbox/seccomp-profile.json /etc/docker/seccom
 
 COPY --from=builder /install /usr/local
 
+# Uploaded-file storage. Created here, owned by the app user, so a named
+# volume mounted over it inherits that ownership on first use (the
+# container root filesystem is read-only; only this path is writable).
+RUN mkdir -p /var/lib/ai-agent/files && chown appuser:appuser /var/lib/ai-agent/files \
+    && chmod 700 /var/lib/ai-agent/files
+
 WORKDIR /app
 
 COPY --chown=appuser:appuser app ./app

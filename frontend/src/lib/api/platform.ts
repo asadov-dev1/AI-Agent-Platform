@@ -1,0 +1,146 @@
+import type {
+  AdminUser,
+  ApprovalItem,
+  AuditLogItem,
+  CustomAgent,
+  EvaluationCase,
+  EvaluationRun,
+  EvaluationSuite,
+  FileItem,
+  LeaderboardEntry,
+  MarketplaceAgent,
+  MemoryItem,
+  MemorySearchHit,
+  Me,
+  NotificationItem,
+  QuotaStatus,
+  SystemOverview,
+  ToolCatalogItem,
+  WorkflowItem,
+  WorkflowRun,
+  WorkflowStepDef,
+} from '@/types/platform';
+
+export type AuthenticatedRequest = <T>(path: string, init?: RequestInit & { json?: unknown }) => Promise<T>;
+type Req = AuthenticatedRequest;
+
+const get = <T,>(request: Req, path: string, signal?: AbortSignal) => request<T>(path, { method: 'GET', signal });
+const send = <T,>(request: Req, method: string, path: string, json?: unknown) =>
+  request<T>(path, json === undefined ? { method } : { method, json });
+
+// --- identity -------------------------------------------------------------
+export const getMe = (r: Req) => get<Me>(r, '/api/v1/auth/me');
+
+// --- notifications & approvals ---------------------------------------------
+export const listNotifications = (r: Req, unreadOnly = false) =>
+  get<NotificationItem[]>(r, `/api/v1/notifications?limit=50${unreadOnly ? '&unread_only=true' : ''}`);
+export const getUnreadCount = (r: Req) => get<{ unread: number }>(r, '/api/v1/notifications/unread-count');
+export const markNotificationRead = (r: Req, id: number) => send<{ unread: number }>(r, 'POST', `/api/v1/notifications/${id}/read`);
+export const markAllNotificationsRead = (r: Req) => send<{ unread: number }>(r, 'POST', '/api/v1/notifications/read-all');
+export const listApprovals = (r: Req, status?: string) =>
+  get<ApprovalItem[]>(r, `/api/v1/approvals${status ? `?status=${status}` : ''}`);
+export const decideApproval = (r: Req, id: number, decision: 'approve' | 'reject', reason?: string) =>
+  send<ApprovalItem>(r, 'POST', `/api/v1/approvals/${id}/${decision}`, reason ? { reason } : {});
+export const cancelExecution = (r: Req, id: number) => send<{ id: number; status: string }>(r, 'POST', `/api/v1/executions/${id}/cancel`);
+
+// --- files -----------------------------------------------------------------
+export const listFiles = (r: Req, projectId: number) => get<FileItem[]>(r, `/api/v1/projects/${projectId}/files?limit=100`);
+export const getFile = (r: Req, id: number) => get<FileItem>(r, `/api/v1/files/${id}`);
+export const getFileText = (r: Req, id: number) =>
+  get<{ id: number; filename: string; status: string; text: string; truncated: boolean }>(r, `/api/v1/files/${id}/text`);
+export const deleteFile = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/files/${id}`);
+export function uploadFile(r: Req, projectId: number, file: File): Promise<FileItem> {
+  const body = new FormData();
+  body.append('file', file);
+  return r<FileItem>(`/api/v1/projects/${projectId}/files`, { method: 'POST', body });
+}
+
+// --- memory ----------------------------------------------------------------
+export const listMemories = (r: Req) => get<MemoryItem[]>(r, '/api/v1/memories?limit=100');
+export const createMemory = (r: Req, content: string, kind: string, projectId: number | null) =>
+  send<MemoryItem>(r, 'POST', '/api/v1/memories', { content, kind, project_id: projectId });
+export const searchMemories = (r: Req, query: string) =>
+  send<MemorySearchHit[]>(r, 'POST', '/api/v1/memories/search', { query, limit: 10 });
+export const deleteMemory = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/memories/${id}`);
+export const deleteAllMemories = (r: Req) => send<void>(r, 'DELETE', '/api/v1/memories?confirm=true');
+
+// --- agents & marketplace ---------------------------------------------------
+export const listTools = (r: Req) => get<ToolCatalogItem[]>(r, '/api/v1/tools');
+export const listMyAgents = (r: Req) => get<CustomAgent[]>(r, '/api/v1/agents/custom');
+export interface AgentInput {
+  name: string;
+  description: string;
+  system_prompt: string;
+  allowed_tool_ids: string[];
+  default_model: string | null;
+}
+export const createAgent = (r: Req, input: AgentInput) => send<CustomAgent>(r, 'POST', '/api/v1/agents/custom', input);
+export const updateAgent = (r: Req, id: number, input: Partial<AgentInput>) =>
+  send<CustomAgent>(r, 'PATCH', `/api/v1/agents/custom/${id}`, input);
+export const deleteAgent = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/agents/custom/${id}`);
+export const publishAgent = (r: Req, id: number) => send<CustomAgent>(r, 'POST', `/api/v1/agents/custom/${id}/publish`);
+export const unpublishAgent = (r: Req, id: number) => send<CustomAgent>(r, 'POST', `/api/v1/agents/custom/${id}/unpublish`);
+export const listMarketplace = (r: Req, search?: string) =>
+  get<MarketplaceAgent[]>(r, `/api/v1/marketplace/agents${search ? `?search=${encodeURIComponent(search)}` : ''}`);
+export const installAgent = (r: Req, id: number) => send<MarketplaceAgent>(r, 'POST', `/api/v1/marketplace/agents/${id}/install`);
+export const uninstallAgent = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/marketplace/agents/${id}/install`);
+export const listPendingReview = (r: Req) => get<CustomAgent[]>(r, '/api/v1/agents/moderation/pending');
+export const reviewAgent = (r: Req, id: number, approve: boolean, note?: string) =>
+  send<CustomAgent>(r, 'POST', `/api/v1/agents/moderation/${id}/review`, { approve, note: note || null });
+
+// --- workflows ---------------------------------------------------------------
+export const listWorkflows = (r: Req) => get<WorkflowItem[]>(r, '/api/v1/workflows');
+export interface WorkflowInput {
+  name: string;
+  description: string;
+  definition: { steps: WorkflowStepDef[] };
+  is_enabled: boolean;
+  schedule_interval_minutes: number | null;
+  schedule_input: string | null;
+}
+export const createWorkflow = (r: Req, input: WorkflowInput) => send<WorkflowItem>(r, 'POST', '/api/v1/workflows', input);
+export const updateWorkflow = (r: Req, id: number, input: Partial<WorkflowInput>) =>
+  send<WorkflowItem>(r, 'PATCH', `/api/v1/workflows/${id}`, input);
+export const deleteWorkflow = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/workflows/${id}`);
+export const runWorkflow = (r: Req, id: number, input: string) =>
+  send<WorkflowRun>(r, 'POST', `/api/v1/workflows/${id}/runs`, { input });
+export const listWorkflowRuns = (r: Req, workflowId?: number) =>
+  get<WorkflowRun[]>(r, `/api/v1/workflow-runs?limit=30${workflowId ? `&workflow_id=${workflowId}` : ''}`);
+export const getWorkflowRun = (r: Req, id: number) => get<WorkflowRun>(r, `/api/v1/workflow-runs/${id}`);
+export const cancelWorkflowRun = (r: Req, id: number) => send<WorkflowRun>(r, 'POST', `/api/v1/workflow-runs/${id}/cancel`);
+
+// --- evaluations ---------------------------------------------------------------
+export const listSuites = (r: Req) => get<EvaluationSuite[]>(r, '/api/v1/evaluations/suites');
+export const createSuite = (r: Req, name: string, description: string, cases: EvaluationCase[]) =>
+  send<EvaluationSuite>(r, 'POST', '/api/v1/evaluations/suites', { name, description, cases });
+export const deleteSuite = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/evaluations/suites/${id}`);
+export const startEvaluation = (r: Req, suiteId: number, agentId: string, model: string | null) =>
+  send<EvaluationRun>(r, 'POST', `/api/v1/evaluations/suites/${suiteId}/runs`, { agent_id: agentId, model });
+export const listEvaluationRuns = (r: Req, suiteId?: number) =>
+  get<EvaluationRun[]>(r, `/api/v1/evaluations/runs?limit=30${suiteId ? `&suite_id=${suiteId}` : ''}`);
+export const getEvaluationRun = (r: Req, id: number) => get<EvaluationRun>(r, `/api/v1/evaluations/runs/${id}`);
+export const cancelEvaluationRun = (r: Req, id: number) => send<EvaluationRun>(r, 'POST', `/api/v1/evaluations/runs/${id}/cancel`);
+export const getLeaderboard = (r: Req, suiteId: number) =>
+  get<LeaderboardEntry[]>(r, `/api/v1/evaluations/suites/${suiteId}/leaderboard`);
+
+// --- admin ------------------------------------------------------------------
+export const getOverview = (r: Req) => get<SystemOverview>(r, '/api/v1/admin/overview');
+export const listAdminUsers = (r: Req, search?: string) =>
+  get<AdminUser[]>(r, `/api/v1/admin/users?limit=100${search ? `&search=${encodeURIComponent(search)}` : ''}`);
+export const updateAdminUser = (r: Req, id: number, change: { role?: 'user' | 'admin'; is_active?: boolean }) =>
+  send<AdminUser>(r, 'PATCH', `/api/v1/admin/users/${id}`, change);
+export const getUserQuota = (r: Req, id: number) => get<QuotaStatus>(r, `/api/v1/admin/users/${id}/quota`);
+export const setUserQuota = (
+  r: Req,
+  id: number,
+  limits: { monthly_token_limit: number | null; monthly_cost_limit_usd: string | null; daily_message_limit: number | null },
+) => send<QuotaStatus>(r, 'PUT', `/api/v1/admin/users/${id}/quota`, limits);
+export const listAuditLogs = (r: Req, filters: { action?: string; outcome?: string }) => {
+  const params = new URLSearchParams({ limit: '100' });
+  if (filters.action) params.set('action', filters.action);
+  if (filters.outcome) params.set('outcome', filters.outcome);
+  return get<AuditLogItem[]>(r, `/api/v1/admin/audit-logs?${params.toString()}`);
+};
+export const getPlatformMetrics = (r: Req, sinceHours: number) =>
+  get<Record<string, unknown>>(r, `/api/v1/admin/metrics/summary?since_hours=${sinceHours}`);
+export const getMyQuota = (r: Req) => get<QuotaStatus>(r, '/api/v1/usage/quota');
