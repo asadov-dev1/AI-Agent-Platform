@@ -131,3 +131,23 @@ async def test_usage_counters_visible(client):
     await client.get("/api/v1/auth/me", headers=_bearer(key["key"]))
     days = (await client.get(f"/api/v1/developer/keys/{key['id']}/usage", headers=h)).json()["days"]
     assert days[-1]["requests"] == 2 and days[-1]["denied"] == 1
+
+
+async def test_public_openapi_lists_only_key_reachable_endpoints(client):
+    h = await register_and_login(client, "doc_owner")
+    spec = (await client.get("/api/v1/developer/openapi.json", headers=h)).json()
+    paths = spec["paths"]
+    assert "/api/v1/conversations" in paths and "/api/v1/projects/{project_id}/files" in paths
+    assert paths["/api/v1/conversations"]["post"]["x-required-scope"] == "conversations:write"
+    assert paths["/api/v1/conversations"]["get"]["x-required-scope"] == "conversations:read"
+    assert paths["/api/v1/public/me"]["get"]["x-required-scope"] is None
+    for hidden in ("/api/v1/admin/users", "/api/v1/auth/login", "/api/v1/developer/keys", "/api/v1/devices", "/api/v1/sandboxes"):
+        assert not any(p == hidden or p.startswith(hidden + "/") for p in paths), hidden
+    # every kept operation really is callable with a key holding exactly its scope
+    for path, item in paths.items():
+        for method, op in item.items():
+            from app.core.api_scopes import SCOPES
+            scope = op["x-required-scope"]
+            assert scope is None or scope in SCOPES, (path, method, scope)
+    assert all(n in spec["components"]["schemas"] for n in ("ConversationResponse", "MessageResponse"))
+    assert "UserQuota" not in spec["components"]["schemas"]

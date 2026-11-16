@@ -5,6 +5,8 @@ These routes require an interactive login (a JWT). An API key cannot
 manage keys: ``/api/v1/developer`` is outside the key surface
 (app/core/api_scopes.py), so a leaked key can never mint a better one.
 """
+import json
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, Response, status
@@ -14,7 +16,7 @@ from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX
 from app.api.dependencies.rate_limit import rate_limiter
 from app.cache import api_key_usage
-from app.core.api_scopes import RESOURCES, SCOPES
+from app.core.api_scopes import RESOURCES, SCOPES, required_scope
 from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.database.session import get_db_session
@@ -127,3 +129,58 @@ async def public_me(
         key_prefix=key.key_prefix, name=key.name, scopes=list(key.scopes or []),
         rate_limit_per_minute=key.rate_limit_per_minute, expires_at=key.expires_at,
     )
+
+
+_PATH_PARAM = re.compile(r"\{[^}]+\}")
+_REF = re.compile(r"#/components/schemas/([A-Za-z0-9_.\-]+)")
+
+
+def build_public_openapi(full: dict) -> dict:
+    """The platform OpenAPI document reduced to what an API key may call.
+
+    Each operation gets ``x-required-scope``; schemas not reachable from a
+    kept operation are dropped, so the document never advertises internal
+    or admin endpoints."""
+    paths: dict = {}
+    for path, item in full.get("paths", {}).items():
+        sample = _PATH_PARAM.sub("1", path)
+        kept = {}
+        for method, op in item.items():
+            if method.upper() not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                continue
+            scope = required_scope(method, sample)
+            if scope is None:
+                continue
+            kept[method] = {**op, "x-required-scope": scope or None}
+        if kept:
+            paths[path] = kept
+
+    schemas = full.get("components", {}).get("schemas", {})
+    needed: set[str] = set()
+    queue = [json.dumps(paths)]
+    while queue:
+        for name in _REF.findall(queue.pop()):
+            if name not in needed and name in schemas:
+                needed.add(name)
+                queue.append(json.dumps(schemas[name]))
+    return {
+        "openapi": full.get("openapi", "3.1.0"),
+        "info": {
+            "title": "AI Agent Platform public API",
+            "version": "v1",
+            "description": (
+                "Authenticate with `Authorization: Bearer aap_...`. Each operation lists the scope it "
+                "needs in `x-required-scope`. Endpoints not listed here are not available to API keys."
+            ),
+        },
+        "paths": paths,
+        "components": {"schemas": {n: schemas[n] for n in sorted(needed)}},
+    }
+
+
+@router.get("/openapi.json")
+async def public_openapi(
+    request: Request, current_user: User = Depends(get_current_user)
+) -> dict:
+    """OpenAPI for the public API surface only (the portal's reference)."""
+    return build_public_openapi(request.app.openapi())
