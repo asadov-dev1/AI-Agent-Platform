@@ -37,7 +37,10 @@ from app.domain.marketplace.models import (
 )
 from app.domain.workflows.models import Workflow
 from app.marketplace.manifest import is_compatible
+from app.core.logging import get_logger
 from app.services.agent_catalog_service import custom_agent_ref
+
+logger = get_logger(__name__)
 
 _SECRETISH = re.compile(r"(secret|token|passw|api[_-]?key|credential|private[_-]?key)", re.I)
 
@@ -351,3 +354,26 @@ class MarketplaceInstallService:
             listing_id=listing.id, version_id=version_id, publisher_id=listing.publisher_id,
             user_id=user_id, event=event, units=units,
         ))
+
+    async def record_agent_run(self, user_id: int, agent_ref: str | None) -> None:
+        """Credits a run of an installed marketplace agent to its listing's
+        publisher. Attribution is best-effort telemetry: it runs in a
+        savepoint and can never fail or poison the execution it observes."""
+        from app.services.agent_catalog_service import parse_custom_agent_ref
+
+        agent_id = parse_custom_agent_ref(agent_ref) if agent_ref else None
+        if agent_id is None:
+            return
+        try:
+            async with self._session.begin_nested():
+                row = (await self._session.execute(
+                    select(Install, Listing)
+                    .join(Listing, Listing.id == Install.listing_id)
+                    .where(Install.custom_agent_id == agent_id, Install.user_id == user_id,
+                           Install.status == InstallStatus.enabled.value)
+                )).first()
+                if row is not None:
+                    await self.record_usage(row[1], row[0].version_id, user_id, "agent_run")
+                    await self._session.flush()
+        except Exception:  # noqa: BLE001 - telemetry must not break a run
+            logger.warning("marketplace_usage_attribution_failed", exc_info=True)

@@ -475,3 +475,20 @@ async def test_analytics_and_api_key_surface(client, db_session):
     assert (await client.get("/api/v1/marketplace/listings", headers=kh)).status_code == 200
     for path in ("/api/v1/publisher/me", "/api/v1/admin/marketplace/queue", "/api/v1/integrations/1"):
         assert (await client.get(path, headers=kh)).status_code in (401, 403)
+
+
+async def test_agent_run_is_attributed_to_publisher(client, db_session):
+    from app.services.marketplace_install_service import MarketplaceInstallService
+
+    pub, _, buyer, admin = await _people(client, db_session)
+    lid = (await _listing(client, pub))["id"]
+    await _publish(client, pub, admin, lid)
+    install = await _install(client, buyer, lid)
+    buyer_id = await user_id_of(client, buyer)
+    service = MarketplaceInstallService(db_session)
+    await service.record_agent_run(buyer_id, install["custom_agent_ref"])
+    await service.record_agent_run(buyer_id, "general_agent")          # built-in: ignored
+    await service.record_agent_run(buyer_id + 1, install["custom_agent_ref"])  # not the owner: ignored
+    await db_session.commit()
+    usage = (await client.get("/api/v1/publisher/analytics", headers=pub)).json()["listings"][0]["usage_30d"]
+    assert usage == {"install": 1, "agent_run": 1}

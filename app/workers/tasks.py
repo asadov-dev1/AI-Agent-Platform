@@ -327,6 +327,12 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
             selected_agent = await AgentCatalogService(session, settings).resolve(
                 message.selected_agent_id, owner_id
             )
+            if selected_agent.id.startswith("custom:"):
+                from app.services.marketplace_install_service import MarketplaceInstallService
+
+                await MarketplaceInstallService(session, settings).record_agent_run(
+                    owner_id, selected_agent.id
+                )
         else:
             selected_agent = get_agent_by_id(message.selected_agent_id)
         agent = BaseAgent(
