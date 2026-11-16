@@ -142,6 +142,10 @@ def get_agent_for_category(category: TaskCategory) -> AgentDefinition:
     return _CATEGORY_TO_AGENT.get(category, DEFAULT_AGENT)
 
 
+def list_builtin_agents() -> list[AgentDefinition]:
+    return list(_REGISTRY.values())
+
+
 def is_known_agent_id(agent_id: str) -> bool:
     """Strict membership check -- used for validating a MANUAL agent
     override from an API caller, where an unknown id is a client

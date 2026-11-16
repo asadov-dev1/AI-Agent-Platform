@@ -24,7 +24,13 @@ Agent ids used in chat: built-ins keep their registry id
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.registry import DEFAULT_AGENT, AgentDefinition, get_agent_by_id, is_known_agent_id
+from app.agents.registry import (
+    DEFAULT_AGENT,
+    AgentDefinition,
+    get_agent_by_id,
+    is_known_agent_id,
+    list_builtin_agents,
+)
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
 from app.domain.agents.models import AgentReviewStatus, AgentVisibility, CustomAgent
@@ -101,6 +107,22 @@ class AgentCatalogService:
             return get_agent_by_id(ref)
         agent = await self._repo.get_usable(custom_id, user_id)
         return to_definition(agent) if agent is not None else DEFAULT_AGENT
+
+    async def list_usable(self, user_id: int) -> list[AgentDefinition]:
+        """Every agent ``user_id`` may run: built-ins, their own custom
+        agents and the published agents they installed. The planner picks
+        from exactly this set, so delegation never reaches an agent the
+        user could not have chosen themselves."""
+        agents = list_builtin_agents()
+        seen: set[int] = set()
+        for custom in [
+            *await self._repo.list_owned(user_id),
+            *await self._repo.list_installed(user_id),
+        ]:
+            if custom.id not in seen:
+                seen.add(custom.id)
+                agents.append(to_definition(custom))
+        return agents
 
     async def default_model_for(self, ref: str, user_id: int) -> str | None:
         custom_id = parse_custom_agent_ref(ref)

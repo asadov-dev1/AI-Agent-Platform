@@ -344,6 +344,16 @@ class Settings(BaseSettings):
     workflow_scheduler_interval_seconds: float = Field(default=60.0, gt=0)
     rate_limit_workflow_run_per_minute: int = 10
 
+    # Autonomous goal runs (planner -> delegated steps -> critic reviews).
+    # Defaults apply when a request omits a budget field; the ceilings are
+    # hard limits no request can exceed. Duration is additionally bounded
+    # by WORKFLOW_RUN_TIMEOUT_SECONDS (the job's own timeout).
+    goal_default_max_tokens: int = Field(default=200_000, ge=1000)
+    goal_max_tokens: int = Field(default=1_000_000, ge=1000)
+    goal_default_max_revisions: int = Field(default=1, ge=0, le=3)
+    goal_max_active_runs_per_user: int = Field(default=2, ge=1, le=20)
+    goal_project_memory_limit: int = Field(default=6, ge=0, le=20)
+
     # Evaluations
     evaluation_max_cases: int = Field(default=25, gt=0, le=100)
     evaluation_run_timeout_seconds: float = Field(default=900.0, gt=0)

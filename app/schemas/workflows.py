@@ -14,6 +14,16 @@ _STEP_REF_RE = re.compile(r"^steps\.([a-z][a-z0-9_]{0,31})\.output$")
 MAX_STEPS_HARD_LIMIT = 50
 
 
+class StepReview(BaseModel):
+    """An independent critic checks the step's output against ``criteria``
+    (with the step's tool-call record as evidence). A rejection re-runs
+    the step with the critic's feedback, at most ``max_revisions`` times;
+    a step still rejected after that fails."""
+
+    criteria: str = Field(default="", max_length=1000)
+    max_revisions: int = Field(default=1, ge=0, le=3)
+
+
 class WorkflowStep(BaseModel):
     id: str = Field(min_length=1, max_length=32)
     name: str = Field(default="", max_length=120)
@@ -21,6 +31,7 @@ class WorkflowStep(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     depends_on: list[str] = Field(default_factory=list, max_length=MAX_STEPS_HARD_LIMIT)
     model: str | None = Field(default=None, max_length=128)
+    review: StepReview | None = None
 
     @field_validator("id")
     @classmethod
@@ -122,9 +133,36 @@ class WorkflowRunRequest(BaseModel):
     input: str = Field(default="", max_length=8000)
 
 
+class GoalBudget(BaseModel):
+    """Hard limits of an autonomous run. Omitted fields take the
+    operator's defaults; none can exceed the operator's ceilings."""
+
+    max_tokens: int | None = Field(default=None, ge=1000, le=5_000_000)
+    max_duration_seconds: int | None = Field(default=None, ge=30, le=86_400)
+    max_revisions: int | None = Field(default=None, ge=0, le=3)
+
+
+class GoalRunRequest(BaseModel):
+    goal: str = Field(min_length=8, max_length=4000)
+    project_id: int | None = Field(default=None, ge=1, le=POSTGRES_INTEGER_MAX)
+    budget: GoalBudget = Field(default_factory=GoalBudget)
+
+
+class RunRetryRequest(BaseModel):
+    """Optional fresh allowance for a run that stopped on its budget."""
+
+    budget: GoalBudget | None = None
+
+
 class WorkflowRunResponse(BaseModel):
     id: int
-    workflow_id: int
+    workflow_id: int | None
+    goal: str | None = None
+    project_id: int | None = None
+    budget: dict | None = None
+    deadline_at: datetime | None = None
+    decisions: list = []
+    definition: dict | None = None
     status: str
     trigger: str
     input: str

@@ -131,9 +131,28 @@ class WorkflowRepository:
         )
         return result.rowcount == 1
 
-    async def save_progress(self, run_id: int, step_results: list, total_tokens: int) -> None:
+    async def save_progress(
+        self,
+        run_id: int,
+        step_results: list,
+        total_tokens: int,
+        decisions: list | None = None,
+    ) -> None:
+        values: dict = {"step_results": step_results, "total_tokens": total_tokens}
+        if decisions is not None:
+            values["decisions"] = decisions
         await self._session.execute(
             update(WorkflowRun)
             .where(WorkflowRun.id == run_id, WorkflowRun.status == RunStatus.running.value)
-            .values(step_results=step_results, total_tokens=total_tokens)
+            .values(**values)
         )
+
+    async def count_open_goal_runs(self, user_id: int) -> int:
+        result = await self._session.execute(
+            select(func.count(WorkflowRun.id)).where(
+                WorkflowRun.user_id == user_id,
+                WorkflowRun.trigger == "goal",
+                WorkflowRun.status.in_(OPEN_RUN_STATUSES),
+            )
+        )
+        return int(result.scalar_one())

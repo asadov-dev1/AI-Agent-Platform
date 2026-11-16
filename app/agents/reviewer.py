@@ -20,7 +20,7 @@ secondary quality-assurance step.
 """
 import json
 
-from app.clients.llm.base import ChatMessage, LLMClient
+from app.clients.llm.base import ChatMessage, LLMClient, LLMUsage
 from app.clients.llm.exceptions import ProviderError
 from app.core.logging import get_logger
 from app.schemas.review import ReviewResult, ToolEvidence
@@ -95,6 +95,9 @@ def _render_evidence(tool_evidence: list[ToolEvidence]) -> str:
 class Reviewer:
     def __init__(self, llm_client: LLMClient):
         self._client = llm_client
+        # Tokens spent by the most recent review() call, so a caller with a
+        # budget can account for the critic's own cost.
+        self.last_usage = LLMUsage()
 
     async def review(
         self,
@@ -128,7 +131,7 @@ class Reviewer:
 
         try:
             # LLMClient.complete() returns (text, usage).
-            raw, _usage = await self._client.complete(messages, temperature=0.0)
+            raw, self.last_usage = await self._client.complete(messages, temperature=0.0)
         except ProviderError:
             logger.warning("self_review_provider_failed")
             return None

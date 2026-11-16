@@ -12,6 +12,8 @@ from app.database.session import get_db_session
 from app.domain.users.models import User
 from app.repositories.workflow_repository import WorkflowRepository
 from app.schemas.workflows import (
+    GoalRunRequest,
+    RunRetryRequest,
     WorkflowCreateRequest,
     WorkflowResponse,
     WorkflowRunRequest,
@@ -114,6 +116,25 @@ async def run_workflow(
     return response
 
 
+@runs_router.post("/goal", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED)
+async def start_goal_run(
+    payload: GoalRunRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> WorkflowRunResponse:
+    """Queues an autonomous run for a goal: it is planned, delegated,
+    reviewed and executed in the background within the given budget."""
+    service = WorkflowService(session)
+    run = await service.start_goal_run(current_user.id, payload, request)
+    response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
+    await session.commit()
+    return response
+
+
 @runs_router.get("", response_model=list[WorkflowRunResponse])
 async def list_runs(
     workflow_id: int | None = Query(default=None, ge=1, le=POSTGRES_INTEGER_MAX),
@@ -143,14 +164,17 @@ async def get_run(
 async def retry_run(
     run_id: RunIdPath,
     request: Request,
+    payload: RunRetryRequest | None = None,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
     _rate_limit: None = Depends(
         rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
     ),
 ) -> WorkflowRunResponse:
-    """Re-queues a failed run; completed steps are kept, not re-executed."""
-    run = await WorkflowService(session).retry_run(run_id, current_user.id, request)
+    """Re-queues a failed run; completed steps are kept, not re-executed.
+    A goal run may be given a fresh budget."""
+    budget = payload.budget.model_dump(exclude_none=True) if payload and payload.budget else None
+    run = await WorkflowService(session).retry_run(run_id, current_user.id, request, budget)
     response = WorkflowRunResponse.model_validate(run)
     await session.commit()
     return response

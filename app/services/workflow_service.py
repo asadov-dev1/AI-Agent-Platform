@@ -21,10 +21,11 @@ from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.job_repository import JobRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.workspace_repository import ProjectMemberRepository
-from app.schemas.workflows import WorkflowDefinition
+from app.schemas.workflows import GoalRunRequest, WorkflowDefinition
 from app.services.agent_catalog_service import AgentCatalogService
 from app.services.audit_service import AuditService
 from app.services.quota_service import QuotaService
+from app.workers.goal_support import resolve_budget
 
 logger = get_logger(__name__)
 
@@ -156,6 +157,48 @@ class WorkflowService:
             )
         return run
 
+    async def start_goal_run(
+        self, user_id: int, payload: GoalRunRequest, request: Request | None = None
+    ) -> WorkflowRun:
+        """Queues an autonomous run: the worker plans the goal into a task
+        DAG, delegates the steps, has critics review them and enforces the
+        budget (see app/workers/goal_support.py). The run row, job and
+        outbox row are written in one transaction, like any workflow run."""
+        if payload.project_id is not None:
+            member = await ProjectMemberRepository(self._session).get(payload.project_id, user_id)
+            if member is None:
+                raise NotFoundError("Project not found")
+        if await self._repo.count_open_goal_runs(user_id) >= self._settings.goal_max_active_runs_per_user:
+            raise ConflictError(
+                f"You already have {self._settings.goal_max_active_runs_per_user} goal runs in progress"
+            )
+        await QuotaService(self._session, self._settings).ensure_within_quota(user_id)
+        budget = resolve_budget(payload.budget.model_dump(exclude_none=True), self._settings)
+        run = await self._repo.add_run(
+            workflow_id=None,
+            user_id=user_id,
+            status=RunStatus.queued.value,
+            trigger="goal",
+            input=payload.goal,
+            goal=payload.goal,
+            project_id=payload.project_id,
+            budget=budget,
+            deadline_at=func.now() + func.make_interval(0, 0, 0, 0, 0, 0, budget["max_duration_seconds"]),
+            definition={"steps": []},
+        )
+        job = await JobRepository(self._session).enqueue(WORKFLOW_RUN_JOB, {"run_id": run.id}, user_id)
+        run.job_id = job.id
+        await self._session.flush()
+        await AuditService(self._session).record(
+            "workflow.goal_run",
+            actor_user_id=user_id,
+            resource_type="workflow_run",
+            resource_id=run.id,
+            details={"project_id": payload.project_id, "budget": budget},
+            request=request,
+        )
+        return run
+
     async def get_run(self, run_id: int, user_id: int) -> WorkflowRun:
         run = await self._repo.get_run_owned(run_id, user_id)
         if run is None:
@@ -175,7 +218,11 @@ class WorkflowService:
         return await self.get_run(run_id, user_id)
 
     async def retry_run(
-        self, run_id: int, user_id: int, request: Request | None = None
+        self,
+        run_id: int,
+        user_id: int,
+        request: Request | None = None,
+        budget: dict | None = None,
     ) -> WorkflowRun:
         """Re-queues a FAILED run in place. Steps that completed keep their
         output and are not executed again; failed, skipped and unfinished
@@ -183,15 +230,29 @@ class WorkflowService:
         snapshot; a new job (and outbox row) carries the retry. Cancelled
         runs are not retried -- the user stopped them on purpose."""
         run = await self.get_run(run_id, user_id)
-        workflow = await self._repo.get_owned(run.workflow_id, user_id)
-        if workflow is None:
+        is_goal = run.trigger == "goal"
+        workflow = None if is_goal else await self._repo.get_owned(run.workflow_id, user_id)
+        if not is_goal and workflow is None:
             raise NotFoundError("Workflow not found")
         if run.status != RunStatus.failed.value:
             raise ConflictError("Only a failed run can be retried")
-        if not workflow.is_enabled:
-            raise ConflictError("This workflow is disabled")
-        if await self._repo.has_open_run(workflow.id):
-            raise ConflictError("This workflow already has a run in progress")
+        extra: dict = {}
+        if is_goal:
+            if await self._repo.count_open_goal_runs(user_id) >= self._settings.goal_max_active_runs_per_user:
+                raise ConflictError("You already have too many goal runs in progress")
+            # A retry gets a fresh time allowance; a token ceiling is the
+            # run's total, so a run that stopped on tokens needs a higher one.
+            merged = resolve_budget({**(run.budget or {}), **(budget or {})}, self._settings)
+            extra = {
+                "budget": merged,
+                "deadline_at": func.now()
+                + func.make_interval(0, 0, 0, 0, 0, 0, merged["max_duration_seconds"]),
+            }
+        else:
+            if not workflow.is_enabled:
+                raise ConflictError("This workflow is disabled")
+            if await self._repo.has_open_run(workflow.id):
+                raise ConflictError("This workflow already has a run in progress")
         await QuotaService(self._session, self._settings).ensure_within_quota(user_id)
         kept = [
             step
@@ -209,6 +270,7 @@ class WorkflowService:
             error=None,
             completed_at=None,
             step_results=kept,
+            **extra,
         ):
             raise ConflictError("This run can no longer be retried")
         await AuditService(self._session).record(
@@ -216,7 +278,7 @@ class WorkflowService:
             actor_user_id=user_id,
             resource_type="workflow_run",
             resource_id=run.id,
-            details={"workflow_id": workflow.id, "kept_steps": len(kept)},
+            details={"workflow_id": workflow.id if workflow else None, "kept_steps": len(kept)},
             request=request,
         )
         return await self.get_run(run_id, user_id)

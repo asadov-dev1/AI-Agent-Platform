@@ -87,15 +87,21 @@ class WorkflowRun(Base):
             name="ck_workflow_runs_status",
         ),
         CheckConstraint(
-            "trigger IN ('manual','schedule')", name="ck_workflow_runs_trigger"
+            "trigger IN ('manual','schedule','goal')", name="ck_workflow_runs_trigger"
         ),
+        CheckConstraint(
+            "(trigger = 'goal') = (workflow_id IS NULL)", name="ck_workflow_runs_goal_shape"
+        ),
+        Index("ix_workflow_runs_project_id", "project_id"),
         Index("ix_workflow_runs_workflow_id_id", "workflow_id", "id"),
         Index("ix_workflow_runs_user_id_id", "user_id", "id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    workflow_id: Mapped[int] = mapped_column(
-        ForeignKey("workflows.id", ondelete="CASCADE"), nullable=False
+    # NULL for a goal run: its definition comes from the planner, not a
+    # stored workflow (trigger='goal' <=> workflow_id IS NULL).
+    workflow_id: Mapped[int | None] = mapped_column(
+        ForeignKey("workflows.id", ondelete="CASCADE"), nullable=True
     )
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -121,6 +127,19 @@ class WorkflowRun(Base):
     )
     cost_usd: Mapped[str] = mapped_column(
         String(32), nullable=False, default="0.000000", server_default="0.000000"
+    )
+    # Goal runs: the user's objective, the project whose memory/context the
+    # run shares, the budget {max_tokens, max_duration_seconds,
+    # max_revisions}, the wall-clock deadline, and an append-only log of
+    # decisions (plan, agent selections, review verdicts, budget stops).
+    goal: Mapped[str | None] = mapped_column(Text, nullable=True)
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    budget: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decisions: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
