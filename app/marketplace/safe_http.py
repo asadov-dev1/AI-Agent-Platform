@@ -24,7 +24,7 @@ class HttpResult:
 
 async def request(
     method: str, url: str, *, headers: dict[str, str] | None = None,
-    form: dict[str, str] | None = None,
+    form: dict[str, str] | None = None, json_body: object | None = None,
 ) -> HttpResult:
     settings = get_settings()
     try:
@@ -33,14 +33,21 @@ async def request(
     except ToolExecutionError as exc:
         raise ConnectorHttpError(str(exc)) from exc
     target = f"[{address}]" if ":" in address else address
+    content = None
+    send_headers = dict(headers or {})
+    if json_body is not None:
+        import json as _json
+
+        content = _json.dumps(json_body).encode("utf-8")
+        send_headers.setdefault("Content-Type", "application/json")
     try:
         async with httpx.AsyncClient(
             timeout=settings.http_fetch_timeout_seconds, follow_redirects=False, trust_env=False
         ) as client:
             async with client.stream(
                 method, f"https://{target}{path}",
-                headers={"Host": host, "User-Agent": "ai-agent-platform-connector/1.0", **(headers or {})},
-                data=form, extensions={"sni_hostname": host},
+                headers={"Host": host, "User-Agent": "ai-agent-platform-connector/1.0", **send_headers},
+                data=form, content=content, extensions={"sni_hostname": host},
             ) as response:
                 received = bytearray()
                 async for chunk in response.aiter_bytes():

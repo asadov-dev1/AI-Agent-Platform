@@ -264,6 +264,45 @@ class IntegrationService:
         install.health_checked_at = datetime.now(timezone.utc)
         await self._session.flush()
 
+    async def call(
+        self, install_id: int, user_id: int, method: str, path: str, *,
+        query: dict | None = None, body: object | None = None, project_id: int | None = None,
+    ) -> dict:
+        """One authenticated request to an installed integration, made BY
+        THE PLATFORM through the hardened connector client. Credentials are
+        decrypted only here and never leave: the caller (an agent tool) gets
+        status and a size-capped body. Callers are responsible for obtaining
+        the user's approval (the ``integration_call`` tool does, via the
+        executor's approval gate); this method enforces everything else:
+        ownership, enabled state, organization policy, a relative path that
+        cannot escape the integration's base URL."""
+        method = method.upper()
+        if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            raise ValidationAppError("Unsupported HTTP method")
+        if (not path.startswith("/") or path.startswith("//") or ".." in path.split("/")
+                or any(c in path for c in "?#\\ \r\n\t") or len(path) > 300):
+            raise ValidationAppError("path must be a plain absolute path such as /v1/items (no query or fragment)")
+        install, listing, content = await self._context(install_id, user_id)
+        self._require_enabled(install)
+        from app.services.organization_policy_service import OrganizationPolicyService
+
+        await OrganizationPolicyService(self._session).ensure_integration_allowed(
+            user_id, project_id, f"marketplace:{listing.slug}"
+        )
+        url = content["base_url"].rstrip("/") + path
+        if query:
+            clean = {str(k)[:60]: str(v)[:300] for k, v in list(query.items())[:20]}
+            url += "?" + urlencode(clean)
+        headers = await self._auth_headers(install, content)
+        try:
+            result = await safe_http.request(method, url, headers=headers, json_body=body)
+        except safe_http.ConnectorHttpError as exc:
+            raise ConflictError(str(exc)[:200]) from exc
+        await MarketplaceInstallService(self._session, self._settings).record_usage(
+            listing, install.version_id, user_id, "integration_call"
+        )
+        return {"status": result.status, "body": result.body, "integration": listing.name}
+
     async def health_check(self, install_id: int, user_id: int) -> dict:
         install, _, content = await self._context(install_id, user_id)
         self._require_enabled(install)
