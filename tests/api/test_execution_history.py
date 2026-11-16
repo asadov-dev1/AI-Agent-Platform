@@ -246,7 +246,7 @@ async def test_sending_a_message_creates_an_execution_with_queued_and_agent_sele
                 }
             ), LLMUsage()
 
-    import app.api.routes.chat as chat_route
+    import app.services.chat_factory as chat_route
 
     monkeypatch.setattr(chat_route, "OpenRouterClient", FakeAnalyzerLLMClient)
 

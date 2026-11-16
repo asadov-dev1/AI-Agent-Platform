@@ -81,7 +81,7 @@ async def test_stream_emits_event_when_message_status_changes(independent_sessio
                 "suggested_execution_steps": [],
             }), LLMUsage()
 
-    import app.api.routes.chat as chat_route
+    import app.services.chat_factory as chat_route
 
     monkeypatch.setattr(chat_route, "OpenRouterClient", FakeAnalyzerLLMClient)
     monkeypatch.setattr(

@@ -293,13 +293,13 @@ def test_analysis_model_defaults_to_low_complexity_tier_and_is_overridable():
 
 
 def test_chat_route_wires_analysis_model_cap_and_deadline(monkeypatch):
-    """The production composition (app/api/routes/chat.py) must actually
+    """The production composition (app/services/chat_factory.py) must actually
     pass the configured model, token cap and tighter deadline."""
     import inspect
 
-    from app.api.routes import chat as chat_route
+    from app.services import chat_factory as chat_route
 
-    source = inspect.getsource(chat_route.send_message)
+    source = inspect.getsource(chat_route.build_chat_service)
     assert "resolved_task_analysis_model" in source
     assert "task_analysis_max_tokens" in source
     assert "task_analysis_timeout_seconds" in source

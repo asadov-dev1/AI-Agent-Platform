@@ -185,7 +185,7 @@ async def test_catalog_models_auto_selection_works(client, monkeypatch):
                 "suggested_execution_steps": [],
             }), LLMUsage()
 
-    import app.api.routes.chat as chat_route
+    import app.services.chat_factory as chat_route
     monkeypatch.setattr(chat_route, "OpenRouterClient", FakeAnalyzerLLMClient)
     monkeypatch.setattr(
         chat_route.CeleryTaskQueue,
@@ -241,7 +241,7 @@ async def test_catalog_agents_auto_selection_works(client, monkeypatch):
                 "suggested_execution_steps": [],
             }), LLMUsage()
 
-    import app.api.routes.chat as chat_route
+    import app.services.chat_factory as chat_route
     monkeypatch.setattr(chat_route, "OpenRouterClient", FakeAnalyzerLLMClient)
     monkeypatch.setattr(
         chat_route.CeleryTaskQueue,

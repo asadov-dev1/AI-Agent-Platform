@@ -76,7 +76,7 @@ async def test_send_message_creates_pending_assistant_message_and_enqueues_task(
                 "suggested_execution_steps": [],
             }), LLMUsage()
 
-    import app.api.routes.chat as chat_route
+    import app.services.chat_factory as chat_route
 
     monkeypatch.setattr(chat_route, "OpenRouterClient", FakeAnalyzerLLMClient)
 
@@ -132,7 +132,7 @@ async def test_send_message_with_invalid_manual_agent_override_returns_422(clien
                 "suggested_execution_steps": [],
             }), LLMUsage()
 
-    import app.api.routes.chat as chat_route
+    import app.services.chat_factory as chat_route
 
     monkeypatch.setattr(chat_route, "OpenRouterClient", FakeAnalyzerLLMClient)
 

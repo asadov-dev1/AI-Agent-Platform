@@ -31,6 +31,7 @@ from app.api.routes import (
     chat,
     conversations,
     autonomy,
+    extension,
     evaluations,
     executions,
     files,
@@ -205,6 +206,7 @@ def create_app() -> FastAPI:
     app.include_router(media.router)
     app.include_router(evaluations.router)
     app.include_router(autonomy.router)
+    app.include_router(extension.router)
     app.include_router(ops.router)
     app.include_router(prometheus.router)
 

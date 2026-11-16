@@ -47,7 +47,7 @@ async def create_project(client, headers: dict, name: str = "proj") -> int:
 
 def fake_analyzer(monkeypatch, complexity: str = "low", category: str = "general"):
     """Scripts the Task Analyzer's provider call made by the chat route."""
-    from app.api.routes import chat as chat_route
+    from app.services import chat_factory as chat_route
     from app.clients.llm.base import LLMUsage
 
     calls = {"count": 0}

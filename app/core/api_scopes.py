@@ -24,6 +24,7 @@ RESOURCES: dict[str, str] = {
     "memory": "Long-term memory and the knowledge graph",
     "notifications": "Notifications",
     "usage": "Usage records and quota status",
+    "extension": "Browser extension actions, status and task progress",
 }
 
 SCOPES: tuple[str, ...] = tuple(
@@ -49,6 +50,9 @@ _SURFACE: tuple[tuple[re.Pattern, str], ...] = tuple(
         (r"^/api/v1/(memory|memories|knowledge)(/|$)", "memory"),
         (r"^/api/v1/notifications(/|$)", "notifications"),
         (r"^/api/v1/usage(/|$)", "usage"),
+        # Only the extension's own working endpoints: pairing approval,
+        # connection management and permissions need an interactive login.
+        (r"^/api/v1/extension/(actions|tasks|status)(/|$)", "extension"),
         (r"^/api/v1/public(/|$)", "public"),
     )
 )
