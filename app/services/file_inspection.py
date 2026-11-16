@@ -47,7 +47,44 @@ _BINARY_SIGNATURES = (
     (b"%PDF-", "application/pdf", (".pdf",)),
     (b"\x89PNG\r\n\x1a\n", "image/png", (".png",)),
     (b"\xff\xd8\xff", "image/jpeg", (".jpg", ".jpeg")),
+    (b"GIF87a", "image/gif", (".gif",)),
+    (b"GIF89a", "image/gif", (".gif",)),
+    (b"fLaC", "audio/flac", (".flac",)),
+    (b"OggS", "audio/ogg", (".ogg", ".oga", ".opus")),
+    (b"\x1a\x45\xdf\xa3", "video/webm", (".webm", ".mkv")),
+    (b"ID3", "audio/mpeg", (".mp3",)),
 )
+_MP3_SYNC = (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xe3")
+MEDIA_PREFIXES = ("image/", "audio/", "video/")
+
+
+def media_kind(content_type: str) -> str | None:
+    """"image" | "audio" | "video" for multimodal types, else None.
+    (WebM/Ogg containers are reported as their declared kind here; the
+    worker decides audio vs video from the probed streams.)"""
+    for prefix in MEDIA_PREFIXES:
+        if content_type.startswith(prefix):
+            return prefix[:-1]
+    return None
+
+
+def _sniff_container(data: bytes) -> tuple[str, tuple[str, ...]] | None:
+    """RIFF (wav / webp), ISO-BMFF (mp4 / m4a / mov) and bare MP3 frames,
+    which have no single fixed-offset signature."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav", (".wav",)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", (".webp",)
+    if data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand == b"M4A ":
+            return "audio/mp4", (".m4a",)
+        if brand == b"qt  ":
+            return "video/quicktime", (".mov",)
+        return "video/mp4", (".mp4", ".m4v", ".m4a")
+    if data[:2] in _MP3_SYNC:
+        return "audio/mpeg", (".mp3",)
+    return None
 TEXT_EXTRACTABLE_PREFIXES = ("text/", "application/json", "application/yaml",
                              "application/xml", "application/sql", "application/toml")
 
@@ -105,12 +142,23 @@ def inspect_upload(raw_filename: str | None, data: bytes) -> InspectedFile:
                 )
             return InspectedFile(filename, content_type)
 
+    sniffed = _sniff_container(data)
+    if sniffed is not None:
+        content_type, extensions = sniffed
+        if extension not in extensions:
+            raise UnsupportedMediaTypeError(
+                f"File content is {content_type} but the name ends in "
+                f"'{extension or '(none)'}'"
+            )
+        return InspectedFile(filename, content_type)
+
     if extension in _TEXT_EXTENSIONS and _looks_like_text(data):
         return InspectedFile(filename, _TEXT_EXTENSIONS[extension])
 
     raise UnsupportedMediaTypeError(
         "Unsupported file type. Allowed: UTF-8 text formats "
-        "(txt, md, csv, json, yaml, xml, html, source code), PDF, PNG and JPEG."
+        "(txt, md, csv, json, yaml, xml, html, source code), PDF, images "
+        "(PNG, JPEG, WebP, GIF), audio (MP3, WAV, M4A, OGG, FLAC) and video (MP4, MOV, WebM)."
     )
 
 

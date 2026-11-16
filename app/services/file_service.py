@@ -20,6 +20,7 @@ from app.core.exceptions import (
     ConflictError,
     NotFoundError,
     PayloadTooLargeError,
+    ValidationAppError,
 )
 from app.core.logging import get_logger
 from app.domain.files.models import FileStatus, ProjectFile
@@ -28,12 +29,14 @@ from app.repositories.file_repository import FileRepository
 from app.repositories.job_repository import JobRepository
 from app.repositories.workspace_repository import ProjectMemberRepository
 from app.services.audit_service import AuditService
-from app.services.file_inspection import inspect_upload, is_text_extractable
+from app.repositories.media_repository import MediaRepository
+from app.services.file_inspection import inspect_upload, is_text_extractable, media_kind
 from app.services.file_storage import FileStorage, FileStorageError, get_file_storage
 
 logger = get_logger(__name__)
 
 FILE_PROCESS_JOB = "file_process"
+MEDIA_PROCESS_JOB = "media_process"
 
 _UPLOAD_ROLES = {ProjectRole.owner.value, ProjectRole.admin.value, ProjectRole.member.value}
 _MANAGE_ROLES = {ProjectRole.owner.value, ProjectRole.admin.value}
@@ -69,11 +72,23 @@ class FileService:
         role = await self._project_role(project_id, user_id)
         if role not in _UPLOAD_ROLES:
             raise AuthorizationError("Your role in this project cannot upload files")
-        if len(data) > self._settings.max_upload_bytes:
+        if len(data) > max(self._settings.max_upload_bytes, self._settings.media_max_upload_bytes):
+            raise PayloadTooLargeError("File exceeds the upload limit")
+        inspected = inspect_upload(raw_filename, data)
+        kind = media_kind(inspected.content_type)
+        media_prefs = None
+        if kind is not None:
+            limit = (
+                self._settings.max_upload_bytes if kind == "image"
+                else self._settings.media_max_upload_bytes
+            )
+            if len(data) > limit:
+                raise PayloadTooLargeError(f"{kind.capitalize()} files are limited to {limit} bytes")
+            media_prefs = await self._check_media_allowed(kind, user_id)
+        elif len(data) > self._settings.max_upload_bytes:
             raise PayloadTooLargeError(
                 f"File exceeds the {self._settings.max_upload_bytes} byte limit"
             )
-        inspected = inspect_upload(raw_filename, data)
         if await self._files.count_for_project(project_id) >= self._settings.max_files_per_project:
             raise ConflictError(
                 f"This project already has the maximum of "
@@ -87,7 +102,12 @@ class FileService:
             logger.error("file_storage_write_failed", exc_info=True)
             raise
 
-        needs_processing = is_text_extractable(inspected.content_type)
+        # Media is analysed (and may be skipped by the user's privacy
+        # setting) by the media job; everything else by the text job.
+        analyse_media = kind is not None and media_prefs is not None and media_prefs[0]
+        needs_processing = analyse_media or (
+            kind is None and is_text_extractable(inspected.content_type)
+        )
         try:
             file = await self._files.add(
                 project_id=project_id,
@@ -101,9 +121,15 @@ class FileService:
                     FileStatus.uploaded.value if needs_processing else FileStatus.ready.value
                 ),
             )
+            if kind is not None and media_prefs is not None and media_prefs[1]:
+                await MediaRepository(self._session).add_asset(
+                    file_id=file.id, user_id=user_id, kind=kind,
+                    status="pending" if analyse_media else "skipped",
+                )
             if needs_processing:
                 await JobRepository(self._session).enqueue(
-                    FILE_PROCESS_JOB, {"file_id": file.id}, user_id
+                    MEDIA_PROCESS_JOB if kind is not None else FILE_PROCESS_JOB,
+                    {"file_id": file.id}, user_id,
                 )
             await AuditService(self._session).record(
                 "file.upload",
@@ -127,6 +153,29 @@ class FileService:
                 logger.error("file_storage_orphan_blob", extra={"storage_key": key})
             raise
         return file
+
+    async def _check_media_allowed(self, kind: str, user_id: int) -> tuple[bool, bool]:
+        """(analyse now?, track as a media asset?) for an upload of ``kind``.
+
+        Audio and video need a configured provider (rejected up front
+        rather than left stuck); an image is stored as before when vision
+        is not configured. The user's privacy setting turns analysis off
+        without blocking the upload. The daily limit applies to every
+        tracked media file."""
+        s = self._settings
+        if kind == "audio" and not s.stt_enabled:
+            raise ValidationAppError("Audio uploads need speech-to-text, which is not configured")
+        if kind == "video" and not (s.stt_enabled or s.vision_enabled):
+            raise ValidationAppError(
+                "Video uploads need speech-to-text or vision, neither is configured"
+            )
+        if kind == "image" and not s.vision_enabled:
+            return (False, False)
+        from app.services.media_service import MediaService
+
+        await MediaService(self._session, s).enforce_daily_limit(user_id)
+        prefs = await MediaRepository(self._session).get_preferences(user_id)
+        return (prefs.allow_external_processing, True)
 
     async def list_files(
         self, project_id: int, user_id: int, before_id: int | None, limit: int

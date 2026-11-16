@@ -73,7 +73,10 @@ async def test_upload_process_download_delete_round_trip(independent_session_cli
     assert "file.upload" in actions and "file.delete" in actions
 
 
-async def test_pdf_is_extracted_and_images_need_no_processing(independent_session_client, independent_session):
+async def test_pdf_is_extracted_and_images_need_no_processing(independent_session_client, independent_session, monkeypatch):
+    # With no vision provider configured an image is stored as-is (with one,
+    # it is analysed by the media job: see tests/api/test_media.py).
+    monkeypatch.setattr(get_settings(), "vision_model", "")
     client = independent_session_client
     headers = await register_and_login(client, "files_pdf")
     project_id = await create_project(client, headers)

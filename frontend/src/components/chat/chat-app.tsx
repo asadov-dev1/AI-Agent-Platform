@@ -13,7 +13,10 @@ import { createSandbox, listSandboxes, getSandboxEvents, terminateSandbox } from
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
 import { MessageItemComponent } from '@/components/chat/message-item';
 import { ExecutionTimeline } from '@/components/chat/execution-timeline';
-import { cancelExecution, decideApproval, listFiles } from '@/lib/api/platform';
+import { cancelExecution, decideApproval, listFiles, uploadFile } from '@/lib/api/platform';
+import { getMediaCapabilities, synthesizeSpeech, transcribeClip, type MediaCapabilities } from '@/lib/api/media';
+import { useSpeechPlayback, useVoiceRecorder } from '@/components/chat/use-voice';
+import { MediaPrivacy, MediaTools } from '@/components/chat/media-tools';
 import type { FileItem } from '@/types/platform';
 import { listExecutionEvents } from '@/lib/api/executions';
 import type { ConversationItem, MessageItem, ModelCatalogEntry, AgentCatalogEntry, ExecutionEventItem, SandboxItem, SandboxEventItem } from '@/types/api';
@@ -58,6 +61,13 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [activeExecutionId, setActiveExecutionId] = useState<number | null>(null);
   const [projectFiles, setProjectFiles] = useState<FileItem[]>([]);
   const [attachedFileIds, setAttachedFileIds] = useState<number[]>([]);
+  const [mediaCaps, setMediaCaps] = useState<MediaCapabilities | null>(null);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [pendingMedia, setPendingMedia] = useState<FileItem[]>([]);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const voiceModeRef = useRef(false);
+  const lastSpokenId = useRef(0);
   const loadMessagesControllerRef = useRef<AbortController | null>(null);
   const lastSequenceRef = useRef(0);
   const messageMapRef = useRef(messageMap);
@@ -106,6 +116,55 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
       .catch(() => { if (!cancelled) setProjectFiles([]); });
     return () => { cancelled = true; };
   }, [isAuthenticated, requestAuthenticated, selectedProjectId]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    void getMediaCapabilities(requestAuthenticated).then((c) => { if (!cancelled) setMediaCaps(c); }).catch(() => { if (!cancelled) setMediaCaps(null); });
+    return () => { cancelled = true; };
+  }, [isAuthenticated, requestAuthenticated]);
+
+  // Uploaded media is analysed in the background: poll until each file is
+  // ready (then attach it automatically) or failed (then show why).
+  useEffect(() => {
+    if (!selectedProjectId || !pendingMedia.some((f) => f.status === 'uploaded' || f.status === 'processing')) return;
+    const timer = setInterval(() => {
+      void listFiles(requestAuthenticated, selectedProjectId).then((files) => {
+        const byId = new Map(files.map((f) => [f.id, f]));
+        setPendingMedia((current) => current.map((f) => byId.get(f.id) ?? f).filter((f) => !(f.status === 'ready')));
+        const ready = files.filter((f) => pendingMedia.some((p) => p.id === f.id) && f.status === 'ready' && f.has_text);
+        if (ready.length) {
+          setProjectFiles(files.filter((f) => f.status === 'ready' && f.has_text));
+          setAttachedFileIds((ids) => [...new Set([...ids, ...ready.map((f) => f.id)])].slice(0, 5));
+        }
+      }).catch(() => undefined);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [pendingMedia, selectedProjectId, requestAuthenticated]);
+
+  const handleMediaUpload = useCallback(async (file: File) => {
+    if (!selectedProjectId) return;
+    setUploadingMedia(true); setMediaError(null);
+    try { const uploaded = await uploadFile(requestAuthenticated, selectedProjectId, file); setPendingMedia((c) => [...c, uploaded]); }
+    catch (error) { setMediaError(error instanceof Error ? error.message : 'Could not upload the file.'); }
+    finally { setUploadingMedia(false); }
+  }, [requestAuthenticated, selectedProjectId]);
+
+  const speech = useSpeechPlayback((text, signal) => synthesizeSpeech(getAccessToken(), text, signal));
+  const sendRef = useRef<(override?: string) => Promise<void>>(async () => undefined);
+  const recorder = useVoiceRecorder({
+    transcribe: async (clip) => (await transcribeClip(requestAuthenticated, clip)).text,
+    onText: (text) => { if (voiceModeRef.current) void sendRef.current(text); else setDraft((d) => (d ? `${d} ${text}` : text)); },
+    maxSeconds: mediaCaps?.max_voice_clip_seconds ?? 60,
+    autoStopSilenceMs: voiceMode ? 1500 : undefined,
+  });
+
+  const toggleVoiceMode = useCallback(() => {
+    if (voiceModeRef.current) { voiceModeRef.current = false; setVoiceMode(false); recorder.cancel(); speech.stop(); return; }
+    const latestAssistant = Object.values(messageMapRef.current).filter((m) => m.role === 'assistant').reduce((max, m) => Math.max(max, m.id), 0);
+    lastSpokenId.current = latestAssistant; // only new replies are read aloud
+    voiceModeRef.current = true; setVoiceMode(true); void recorder.start();
+  }, [recorder, speech]);
 
   const handleApproval = useCallback(async (approvalId: number, decision: 'approve' | 'reject') => {
     try { await decideApproval(requestAuthenticated, approvalId, decision); }
@@ -243,6 +302,19 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
 
   const activeMessages = useMemo(() => Object.values(messageMap).sort((a, b) => a.id - b.id), [messageMap]);
 
+  // Voice mode: read each new completed reply aloud, then listen again.
+  useEffect(() => {
+    if (!voiceMode) return;
+    const reply = [...activeMessages].reverse().find((m) => m.role === 'assistant' && m.id > 0);
+    if (!reply || reply.id <= lastSpokenId.current) return;
+    if (reply.status === 'failed') { lastSpokenId.current = reply.id; void recorder.start(); return; }
+    if (reply.status !== 'completed' || !reply.content) return;
+    lastSpokenId.current = reply.id;
+    void speech.play(reply.content).then(() => { if (voiceModeRef.current) void recorder.start(); });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMessages, voiceMode]);
+
+
   useEffect(() => { if (!activeMessages.length) return; if (showScrollButton) return; requestAnimationFrame(scrollToBottom); }, [activeMessages, scrollToBottom, showScrollButton]);
 
   const createNewConversation = useCallback(async () => {
@@ -276,9 +348,9 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     try { const t = await terminateSandbox(requestAuthenticated, sandboxId); setSandboxes(c => c.map(s => s.id === sandboxId ? t : s)); if (activeSandboxId === sandboxId) { setActiveSandboxId(null); setSandboxEvents([]); } } catch (error) { setSandboxError(error instanceof Error ? error.message : 'Could not terminate sandbox.'); }
   }, [requestAuthenticated, activeSandboxId]);
 
-  const handleSend = useCallback(async () => {
+  const handleSend = useCallback(async (override?: string) => {
     if (!isAuthenticated || !activeConversationId) return;
-    const trimmed = draft.trim(); if (!trimmed) return;
+    const trimmed = (override ?? draft).trim(); if (!trimmed) return;
     setIsSending(true); setMessageError(null);
     let optimisticId: number;
     try {
@@ -307,6 +379,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     }
     finally { setIsSending(false); }
   }, [isAuthenticated, requestAuthenticated, activeConversationId, draft, preferredAgentId, preferredModel, attachedFileIds, scrollToBottom, loadMessages]);
+  useEffect(() => { sendRef.current = handleSend; }, [handleSend]);
 
   const retryMessage = useCallback(async (assistantMessageId: number) => {
     // Recover the ORIGINAL user prompt from the persisted message map.
@@ -454,6 +527,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                       message={m}
                       getModelDisplayName={getModelDisplayName}
                       getAgentDisplayName={getAgentDisplayName}
+                      onSpeak={mediaCaps?.text_to_speech && m.role === 'assistant' && m.status === 'completed' ? (text: string) => void speech.play(text) : undefined}
                       onRetry={m.role === 'assistant' && m.status === 'failed' ? (assistantId: number) => void retryMessage(assistantId) : undefined}
                     />
                   ))
@@ -494,6 +568,21 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                     ))}
                   </fieldset>
                 )}
+                <MediaTools
+                  capabilities={mediaCaps}
+                  recorderState={recorder.state}
+                  voiceMode={voiceMode}
+                  speaking={speech.playing}
+                  canUpload={Boolean(selectedProjectId)}
+                  uploading={uploadingMedia}
+                  pending={pendingMedia}
+                  error={mediaError ?? recorder.error ?? speech.error}
+                  onToggleMic={() => (recorder.state === 'recording' ? recorder.stop() : void recorder.start())}
+                  onToggleVoiceMode={toggleVoiceMode}
+                  onStopSpeaking={speech.stop}
+                  onUpload={(file) => void handleMediaUpload(file)}
+                />
+                <MediaPrivacy request={requestAuthenticated} />
                 <textarea
                   value={draft}
                   onKeyDown={onKeyDown}
@@ -508,7 +597,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                   <div>{draft.length}/8000</div>
                   <button
                     type="button"
-                    onClick={handleSend}
+                    onClick={() => void handleSend()}
                     disabled={isSending || !draft.trim()}
                     className="button-primary send-button"
                   >

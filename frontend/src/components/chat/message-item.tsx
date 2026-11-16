@@ -8,9 +8,10 @@ interface MessageItemComponentProps {
   getModelDisplayName: (id: string) => string;
   getAgentDisplayName: (id: string) => string;
   onRetry?: (assistantId: number) => void;
+  onSpeak?: (text: string) => void;
 }
 
-export function MessageItemComponent({ message, getModelDisplayName, getAgentDisplayName, onRetry }: MessageItemComponentProps) {
+export function MessageItemComponent({ message, getModelDisplayName, getAgentDisplayName, onRetry, onSpeak }: MessageItemComponentProps) {
   const isUser = message.role === 'user';
   const isPending = message.status === 'pending';
   const isFailed = message.status === 'failed';
@@ -24,6 +25,11 @@ export function MessageItemComponent({ message, getModelDisplayName, getAgentDis
           {!isUser && message.selected_agent_id && <span className="agent-badge">Agent: {getAgentDisplayName(message.selected_agent_id)}</span>}
         </div>
         <p className="message-text">{message.content}</p>
+        {onSpeak && message.content && (
+          <button type="button" onClick={() => onSpeak(message.content)} className="button-secondary retry-button" aria-label="Read this reply aloud">
+            Listen
+          </button>
+        )}
         {isPending && <div className="message-state message-state-pending"><span className="message-state-dot" aria-hidden="true" />Processing…</div>}
         {isFailed && <div className="message-inline-error">{message.error ?? 'The assistant could not complete this request.'}</div>}
         {!isUser && isFailed && onRetry && (

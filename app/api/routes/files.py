@@ -54,7 +54,9 @@ async def upload_file(
         rate_limiter("file_upload", _settings.rate_limit_file_upload_per_minute)
     ),
 ) -> FileResponse:
-    data = await _read_bounded(file, _settings.max_upload_bytes)
+    data = await _read_bounded(
+        file, max(_settings.max_upload_bytes, _settings.media_max_upload_bytes)
+    )
     stored = await FileService(session).upload(
         project_id, current_user.id, file.filename, data, request=request
     )

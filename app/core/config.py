@@ -361,6 +361,43 @@ class Settings(BaseSettings):
     workflow_scheduler_interval_seconds: float = Field(default=60.0, gt=0)
     rate_limit_workflow_run_per_minute: int = 10
 
+    # ------------------------------------------------------------------
+    # Multimodal (app/clients/media, app/media, app/services/media_service.py).
+    # Every provider is an OpenAI-compatible HTTP endpoint chosen by
+    # configuration; an empty API key disables that capability (the API
+    # reports it through /api/v1/media/capabilities, never a fake result).
+    # Speech-to-text: multipart POST, verbose_json response (OpenAI, Groq, ...).
+    stt_base_url: str = "https://api.openai.com/v1/audio/transcriptions"
+    stt_model: str = "whisper-1"
+    stt_api_key: str = ""
+    # Text-to-speech: JSON POST returning audio bytes.
+    tts_base_url: str = "https://api.openai.com/v1/audio/speech"
+    tts_model: str = "tts-1"
+    tts_voice: str = "alloy"
+    tts_api_key: str = ""
+    # Vision: an OpenAI-compatible chat-completions endpoint that accepts
+    # image_url parts. Empty URL / key reuse the OpenRouter ones; an empty
+    # model disables vision.
+    vision_model: str = "openai/gpt-4o-mini"
+    vision_base_url: str = ""
+    vision_api_key: str = ""
+    media_provider_timeout_seconds: float = Field(default=120.0, gt=0)
+    # Size / duration limits. Images use max_upload_bytes.
+    media_max_upload_bytes: int = Field(default=100_000_000, gt=0)
+    media_max_audio_seconds: int = Field(default=3600, gt=0)
+    media_max_video_seconds: int = Field(default=1800, gt=0)
+    media_max_voice_clip_bytes: int = Field(default=5_000_000, gt=0)
+    media_max_voice_clip_seconds: int = Field(default=120, gt=0)
+    media_max_tts_chars: int = Field(default=4000, gt=0)
+    media_video_max_frames: int = Field(default=12, ge=1, le=40)
+    # Per-user usage limit: media files accepted in any rolling 24 hours.
+    media_daily_file_limit: int = Field(default=30, gt=0)
+    rate_limit_voice_per_minute: int = 20
+    # Isolation of ffmpeg/ffprobe (own session, cleared env, rlimits).
+    media_ffmpeg_timeout_seconds: float = Field(default=120.0, gt=0)
+    media_ffmpeg_memory_bytes: int = Field(default=2_000_000_000, gt=0)
+    media_processing_timeout_seconds: float = Field(default=900.0, gt=0)
+
     # Proactive intelligence: how often Beat wakes the monitor / goal dispatcher.
     proactive_dispatch_interval_seconds: float = Field(default=60.0, gt=0)
 
@@ -567,6 +604,18 @@ class Settings(BaseSettings):
         mapping = self.model_fallback_map()
         chain = mapping.get(model_id, mapping.get("*", []))
         return [m for m in chain if m != model_id]
+
+    @property
+    def stt_enabled(self) -> bool:
+        return bool(self.stt_api_key)
+
+    @property
+    def tts_enabled(self) -> bool:
+        return bool(self.tts_api_key)
+
+    @property
+    def vision_enabled(self) -> bool:
+        return bool(self.vision_model)
 
     @property
     def resolved_embedding_api_key(self) -> str:

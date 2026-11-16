@@ -15,6 +15,7 @@ from app.api.routes import (
     approvals,
     auth,
     browser,
+    media,
     proactive,
     catalog,
     chat,
@@ -121,7 +122,12 @@ def create_app() -> FastAPI:
             (
                 "POST",
                 re.compile(r"/api/v1/projects/\d+/files"),
-                settings.max_upload_bytes + 64 * 1024,
+                max(settings.max_upload_bytes, settings.media_max_upload_bytes) + 64 * 1024,
+            ),
+            (
+                "POST",
+                re.compile(r"/api/v1/media/transcribe"),
+                settings.media_max_voice_clip_bytes + 64 * 1024,
             ),
         ),
     )
@@ -158,6 +164,7 @@ def create_app() -> FastAPI:
     app.include_router(code.router)
     app.include_router(browser.router)
     app.include_router(proactive.router)
+    app.include_router(media.router)
     app.include_router(evaluations.router)
     app.include_router(prometheus.router)
 

@@ -41,7 +41,7 @@ async def _run(session, job) -> None:
             extract_text, file.content_type, data, settings.max_extracted_text_chars
         )
     except (FileStorageError, ValueError) as exc:
-        await _fail(session, file.id, file.user_id, file.filename, str(exc))
+        await fail_file(session, file.id, file.user_id, file.filename, str(exc))
         return
 
     await files.set_status(
@@ -55,7 +55,7 @@ async def _run(session, job) -> None:
     logger.info("file_processed", extra={"file_id": file.id, "chars": len(text or "")})
 
 
-async def _fail(session, file_id: int, user_id: int, filename: str, error: str) -> None:
+async def fail_file(session, file_id: int, user_id: int, filename: str, error: str) -> None:
     changed = await FileRepository(session).set_status(
         file_id,
         FileStatus.failed.value,
@@ -79,7 +79,7 @@ async def _on_failure(session, job, status: str, error: str) -> None:
     file_id = job.payload.get("file_id")
     file = await FileRepository(session).get_by_id(file_id) if isinstance(file_id, int) else None
     if file is not None:
-        await _fail(session, file.id, file.user_id, file.filename, error)
+        await fail_file(session, file.id, file.user_id, file.filename, error)
 
 
 register_job_handler(
