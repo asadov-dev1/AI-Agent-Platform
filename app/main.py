@@ -78,6 +78,12 @@ async def lifespan(app: FastAPI):
         },
     )
     yield
+    # Shutdown: stop reporting ready, then release the pool. uvicorn has
+    # already stopped accepting and drained in-flight requests
+    # (--timeout-graceful-shutdown).
+    from app.core.lifecycle import begin_draining
+
+    begin_draining()
     await dispose_engine()
     logger.info("application_shutdown")
 
