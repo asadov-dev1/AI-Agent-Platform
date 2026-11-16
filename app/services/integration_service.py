@@ -174,10 +174,10 @@ class IntegrationService:
         return f"{oauth['authorize_url']}{separator}{query}"
 
     async def oauth_callback(self, install_id: int, user_id: int, *, code: str, state: str, redirect_uri: str) -> dict:
+        install, _, content = await self._context(install_id, user_id)
         data = read_state(self._settings, state)
         if data["i"] != install_id or data["u"] != user_id or data["r"] != hashlib.sha256(redirect_uri.encode()).hexdigest()[:16]:
             raise ValidationAppError("OAuth state does not match this request")
-        install, _, content = await self._context(install_id, user_id)
         self._require_enabled(install)
         credential = await self._credential(install.id)
         if credential is None or content["auth"]["type"] != "oauth2":
