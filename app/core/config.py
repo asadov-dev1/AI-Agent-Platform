@@ -142,6 +142,16 @@ class Settings(BaseSettings):
     api_key_max_lifetime_days: int = 365
     api_key_rotation_grace_hours: int = 24
 
+    # Outbound webhooks (app/services/webhook_service.py)
+    webhook_max_endpoints_per_user: int = 10
+    webhook_max_attempts: int = 8
+    webhook_request_timeout_seconds: float = 10.0
+    webhook_dispatch_interval_seconds: float = 5.0
+    webhook_dispatch_batch_size: int = 50
+    webhook_attempt_lease_seconds: int = 120
+    webhook_disable_after_failed_deliveries: int = 10
+    webhook_delivery_retention_days: int = 30
+
     # Rate limiting
     rate_limit_login_per_minute: int = 5
     rate_limit_chat_per_minute: int = 20

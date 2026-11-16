@@ -1739,6 +1739,21 @@ def dispatch_scheduled_workflows(self: Task) -> int:
     return run_async(dispatch_due_workflows)
 
 
+@celery_app.task(name="app.workers.tasks.dispatch_webhooks", bind=True)
+def dispatch_webhooks(self: Task) -> int:
+    """Periodic: send every due webhook delivery (retries included)."""
+    from app.services.webhook_service import deliver_due
+
+    return run_async(deliver_due)
+
+
+@celery_app.task(name="app.workers.tasks.purge_webhook_deliveries", bind=True)
+def purge_webhook_deliveries(self: Task) -> int:
+    from app.services.webhook_service import purge_old_deliveries
+
+    return run_async(purge_old_deliveries)
+
+
 @celery_app.task(name="app.workers.tasks.dispatch_proactive", bind=True)
 def dispatch_proactive(self: Task) -> int:
     """Periodic: fan out due monitor checks, start due recurring goal runs

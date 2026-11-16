@@ -50,4 +50,4 @@ from app.domain.proactive.models import (  # noqa: F401
 )
 from app.domain.media.models import MediaAsset, MediaPreference  # noqa: F401
 from app.domain.devices.models import Device, SyncTombstone  # noqa: F401
-from app.domain.developer.models import ApiKey  # noqa: F401
+from app.domain.developer.models import ApiKey, WebhookDelivery, WebhookEndpoint  # noqa: F401

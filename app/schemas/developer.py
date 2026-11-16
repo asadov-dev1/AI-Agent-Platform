@@ -88,3 +88,61 @@ class PublicMeResponse(BaseModel):
     rate_limit_per_minute: int
     expires_at: datetime | None
     api_version: str = "v1"
+
+
+# --- webhooks ---------------------------------------------------------------------------------
+from app.core.webhook_events import EVENT_TYPES  # noqa: E402
+
+
+class WebhookCreateRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    event_types: list[str] = Field(min_length=1, max_length=len(EVENT_TYPES) + 1)
+    description: str = Field(default="", max_length=200)
+
+
+class WebhookUpdateRequest(BaseModel):
+    url: str | None = Field(default=None, min_length=8, max_length=2048)
+    event_types: list[str] | None = Field(default=None, min_length=1, max_length=len(EVENT_TYPES) + 1)
+    description: str | None = Field(default=None, max_length=200)
+    is_active: bool | None = None
+
+
+class WebhookResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    url: str
+    description: str
+    event_types: list[str]
+    is_active: bool
+    disabled_reason: str | None
+    consecutive_failures: int
+    secret_hint: str
+    created_at: datetime
+
+
+class WebhookCreatedResponse(WebhookResponse):
+    # Shown once, at creation or rotation.
+    secret: str
+
+
+class WebhookDeliveryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    endpoint_id: int
+    event_id: str
+    event_type: str
+    status: str
+    attempts: int
+    next_attempt_at: datetime
+    last_status_code: int | None
+    last_error: str | None
+    last_duration_ms: int | None
+    delivered_at: datetime | None
+    created_at: datetime
+
+
+class WebhookEventInfo(BaseModel):
+    type: str
+    description: str

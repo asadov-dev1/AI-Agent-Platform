@@ -58,6 +58,18 @@ celery_app.conf.update(
                 "expires": settings.job_recovery_interval_seconds * 2,
             },
         },
+        # Webhook delivery (app/services/webhook_service.py): sends due
+        # deliveries; PostgreSQL is the queue, this only drives it.
+        "dispatch-webhooks": {
+            "task": "app.workers.tasks.dispatch_webhooks",
+            "schedule": settings.webhook_dispatch_interval_seconds,
+            "options": {"queue": "chat", "expires": 60},
+        },
+        "purge-webhook-deliveries": {
+            "task": "app.workers.tasks.purge_webhook_deliveries",
+            "schedule": 86400.0,
+            "options": {"queue": "chat", "expires": 3600},
+        },
         # Workflow scheduler (app/services/workflow_service.py): starts a
         # run for each enabled workflow whose next_run_at has passed.
         "dispatch-scheduled-workflows": {

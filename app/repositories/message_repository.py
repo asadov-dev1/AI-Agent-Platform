@@ -1,7 +1,10 @@
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import get_logger
 from app.domain.conversations.models import Message, MessageStatus
+
+logger = get_logger(__name__)
 
 
 class MessageRepository:
@@ -124,6 +127,8 @@ class MessageRepository:
             .where(Message.id == message_id, Message.status == MessageStatus.pending.value)
             .values(content=content, status=MessageStatus.completed.value)
         )
+        if result.rowcount == 1:
+            await self._emit_webhook(message_id, "message.completed")
         return result.rowcount == 1
 
     async def fail_pending(self, message_id: int, error: str) -> bool:
@@ -132,4 +137,18 @@ class MessageRepository:
             .where(Message.id == message_id, Message.status == MessageStatus.pending.value)
             .values(status=MessageStatus.failed.value, error=error)
         )
+        if result.rowcount == 1:
+            await self._emit_webhook(message_id, "message.failed")
         return result.rowcount == 1
+
+    async def _emit_webhook(self, message_id: int, event_type: str) -> None:
+        """Queues the webhook event in this same transaction, so the event
+        exists iff the transition committed. Never lets a webhook problem
+        break the message state change."""
+        from app.services.webhook_service import emit_message_event
+
+        try:
+            async with self._session.begin_nested():
+                await emit_message_event(self._session, message_id, event_type)
+        except Exception:  # noqa: BLE001
+            logger.warning("webhook_emit_failed", extra={"message_id": message_id})
