@@ -349,3 +349,30 @@ exact name or phrase (no entity embeddings); the graph UI is a client-side layou
 entities; automatic ingestion covers goal runs/research (conversations, files and repositories are
 learned on request or, for repositories, after indexing); `memory_ingest` for a goal run extracts with
 the low-complexity model and spends provider budget not yet itemised in usage records.
+
+## Advanced autonomy (Phase 16)
+
+Extends the goal-run engine; nothing here is a second engine. All execution
+still goes through goal runs (planner → delegated steps → critics) and their
+existing tool, approval and sandbox paths.
+
+| Capability | Where | Notes |
+|---|---|---|
+| Per-model circuit breaking, health, graceful degradation | `app/clients/llm/model_health.py`, `fallback_client.py` | A model whose circuit is open is skipped without a call; all open → `ProviderCircuitOpenError` (transient). State is per process and ephemeral. Skips are recorded as `model_fallback` decisions (max 20/run). |
+| Adaptive model routing | `app/agents/adaptive_router.py` | Chooses only among the operator's permitted models (task type, measured review pass rate, latency EWMA, `MODEL_PRICING`, availability). Single model ⇒ no-op. Recorded as `routing` decisions. Goal runs only. |
+| Context engineering | `app/agents/context_assembler.py` | Each step's memory + upstream outputs are fitted to `GOAL_STEP_CONTEXT_MAX_TOKENS` by deterministic extractive compression (no extra model call); recorded as `context_compressed`. |
+| Evidence-based verification | `app/agents/verifier.py`, `workflow_run.py` | The critic model turns the goal into requirements; the platform checks cited evidence (quote present in output / tool recorded as successful). Unmet ⇒ ≤ `GOAL_VERIFICATION_MAX_ROUNDS` remediation by the general agent, then the run **fails** with an explicit report (draft kept). Unusable verdict ⇒ recorded as `skipped`, never as passed. Per-run opt-out: `verify_output: false`. |
+| Bounded revision / re-delegation | `workflow_run.py` | After a step's review revisions are exhausted it is re-delegated once to `GOAL_FALLBACK_AGENT_ID` with the reviewer's feedback and a fresh bounded revision allowance. |
+| Cross-project knowledge | `app/services/cross_project_memory_service.py`, `POST /api/v1/autonomy/knowledge/search` | The caller's own project-scoped memories of *other* projects they are still a member of **and** may work in under the org gate (`ensure_can_chat`). Relevance floor, bounded, provenance (project, certainty, sources). Injected into goal runs as delimited reference data. |
+| Autonomous projects | `app/services/autonomy_service.py`, table `autonomous_projects` (migration `a16b2c4d6e8f`), `/api/v1/autonomy/projects*` | Milestone DAG; each milestone is a goal run. Durable state + checkpoints in PostgreSQL. `advance` is idempotent, row-locked, invoked on run completion and by Beat every `AUTONOMY_RECONCILE_INTERVAL_SECONDS`. Failed run ⇒ in-place retry (completed steps kept) up to `AUTONOMY_MAX_MILESTONE_ATTEMPTS`, except runs that stopped on their own budget/deadline; then the project is `blocked` and the owner retries/skips/cancels. Project token/cost budget is carved into per-run budgets (running milestones' unspent reservations count). Approval-gated milestones, pause/resume/cancel, budget change while paused. |
+| Performance evaluation | `app/services/agent_performance_service.py`, `GET /api/v1/autonomy/performance` | Measured from the caller's real goal runs (completion, review pass rate, revisions, reliability, latency, tokens, run cost/duration, failure causes). Last 200 runs in the window. |
+| Proactive assistance | `app/services/project_assistant_service.py`, `GET /api/v1/autonomy/insights` | Deterministic detectors (failed/parked runs, pending approvals, unmet verified requirements, blocked/paused projects, budget risk, memory conflicts); no model call. Project scope requires membership + org gate. |
+| Control center | `frontend/src/app/control-center` | Projects, attention, activity/evidence/reviews, performance. |
+
+Durable vs. ephemeral: project/milestone state, checkpoints, run decisions and
+step results are durable (PostgreSQL). Model health/circuit state is
+per-process and rebuilt from traffic; Redis holds nothing of record.
+
+Known limits: model health is not shared between processes; cross-project
+retrieval covers project-scoped memories only; milestone plans are
+user-authored (each milestone's own run is planned by the planner).
