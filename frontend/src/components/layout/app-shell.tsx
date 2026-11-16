@@ -70,6 +70,7 @@ export function AppShell({ children }: AppShellProps): ReactElement {
     { href: '/evaluations', label: 'Evaluations', active: pathname.startsWith('/evaluations'), badge: 0 },
     { href: '/notifications', label: 'Notifications', active: pathname.startsWith('/notifications'), badge: unread },
     { href: '/devices', label: 'Devices', active: pathname.startsWith('/devices'), badge: 0 },
+    { href: '/extension', label: 'Browser extension', active: pathname.startsWith('/extension'), badge: 0 },
     { href: '/organizations', label: 'Organizations', active: pathname.startsWith('/organizations'), badge: 0 },
     { href: '/billing', label: 'Billing', active: pathname.startsWith('/billing'), badge: 0 },
     { href: '/developer', label: 'Developer', active: pathname.startsWith('/developer'), badge: 0 },

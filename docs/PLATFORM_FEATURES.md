@@ -376,3 +376,7 @@ per-process and rebuilt from traffic; Redis holds nothing of record.
 Known limits: model health is not shared between processes; cross-project
 retrieval covers project-scoped memories only; milestone plans are
 user-authored (each milestone's own run is planned by the planner).
+
+## Browser extension and agent integrations (Phase 17)
+
+Chrome/Firefox extension (`extension/`), pairing/connection API (`app/api/routes/extension.py`, migration `b17e3a5c7d9f`) and agent tools for installed marketplace integrations (`app/tools/integration_tools.py`). See [BROWSER_EXTENSION.md](BROWSER_EXTENSION.md).
