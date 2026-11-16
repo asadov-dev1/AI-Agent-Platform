@@ -54,6 +54,11 @@ def _validate_value(name: str, spec: dict[str, Any], value: Any) -> str | None:
             return f"argument '{name}' must be of type {expected}"
     if "enum" in spec and value not in spec["enum"]:
         return f"argument '{name}' must be one of {spec['enum']}"
+    if isinstance(value, list):
+        if "maxItems" in spec and len(value) > spec["maxItems"]:
+            return f"argument '{name}' has more than {spec['maxItems']} items"
+        if "minItems" in spec and len(value) < spec["minItems"]:
+            return f"argument '{name}' needs at least {spec['minItems']} items"
     if isinstance(value, str):
         if "maxLength" in spec and len(value) > spec["maxLength"]:
             return f"argument '{name}' is longer than {spec['maxLength']} characters"

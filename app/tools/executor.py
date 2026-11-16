@@ -9,7 +9,6 @@ from app.tools.validation import validate_arguments
 
 logger = get_logger(__name__)
 
-_TOOL_EXECUTION_TIMEOUT_SECONDS = 5.0
 
 # Asks a human whether one tool call may run. Returns (approved, reason).
 ApprovalGate = Callable[[Tool, dict], Awaitable[tuple[bool, str]]]
@@ -44,6 +43,13 @@ class ToolExecutor:
         self._context = context
         self._approval_gate = approval_gate
 
+    async def _needs_approval(self, tool: Tool, arguments: dict) -> bool:
+        try:
+            return await tool.approval_needed(arguments, self._context)
+        except Exception:
+            logger.error("tool_approval_check_failed", exc_info=True, extra={"tool_id": tool.id})
+            return True  # fail closed: when in doubt, ask a human
+
     async def execute(self, tool_id: str, arguments: dict) -> ToolExecutionResult:
         tool = self._registry.get(tool_id)
         if tool is None:
@@ -65,7 +71,7 @@ class ToolExecutor:
                 tool_id=tool_id, success=False, output="This tool is not available here"
             )
 
-        if tool.requires_approval:
+        if await self._needs_approval(tool, arguments):
             if self._approval_gate is None:
                 logger.warning("tool_execution_approval_unavailable", extra={"tool_id": tool_id})
                 return ToolExecutionResult(
@@ -76,7 +82,13 @@ class ToolExecutor:
                         "in this context. Continue without it."
                     ),
                 )
-            approved, reason = await self._approval_gate(tool, arguments)
+            try:
+                shown = await tool.approval_summary(arguments, self._context)
+            except Exception:  # a summary failure must never skip the gate
+                shown = arguments
+            approved, reason = await self._approval_gate(tool, shown)
+            if approved and tool.accepts_approval_flag:
+                arguments = {**arguments, "_approved": True}
             if not approved:
                 logger.info("tool_execution_not_approved", extra={"tool_id": tool_id})
                 return ToolExecutionResult(
@@ -91,7 +103,7 @@ class ToolExecutor:
                 if tool.needs_context
                 else tool.execute(arguments)
             )
-            output = await asyncio.wait_for(call, timeout=_TOOL_EXECUTION_TIMEOUT_SECONDS)
+            output = await asyncio.wait_for(call, timeout=tool.execution_timeout)
             logger.info("tool_execution_succeeded", extra={"tool_id": tool_id})
             return ToolExecutionResult(tool_id=tool_id, success=True, output=output)
         except asyncio.TimeoutError:

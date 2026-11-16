@@ -42,7 +42,7 @@ def test_registry_exposes_exactly_the_builtin_tools():
     ids = {tool.id for tool in registry.list_tools()}
     assert ids == {
         "calculator", "current_datetime", "project_file_search", "project_file_read",
-        "memory_search", "memory_save", "knowledge_query", "http_fetch", "web_search", "web_read",
+        "memory_search", "memory_save", "knowledge_query", "http_fetch", "web_search", "web_read", "browser",
         "code_search", "code_trace", "code_dependencies", "code_list_dir", "code_read_file", "code_grep",
         "code_write_file", "code_edit_file", "code_git_status", "code_run",
     }
@@ -51,7 +51,7 @@ def test_registry_exposes_exactly_the_builtin_tools():
 def test_registry_produces_valid_openai_function_schema():
     registry = ToolRegistry()
     schemas = registry.to_openai_function_schemas()
-    assert len(schemas) == 20
+    assert len(schemas) == 21
     for schema in schemas:
         assert schema["type"] == "function"
         assert "name" in schema["function"]

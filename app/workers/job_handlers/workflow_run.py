@@ -463,7 +463,8 @@ async def _run(session, job) -> None:
     await session.commit()
 
     context = ToolContext(
-        user_id=run.user_id, project_id=project_id, code_task_id=code_task.id if code_task is not None else None
+        user_id=run.user_id, project_id=project_id, code_task_id=code_task.id if code_task is not None else None,
+        browser_scope=f"wfrun:{run.id}",
     )
     semaphore = asyncio.Semaphore(settings.workflow_max_parallel_steps)
     db_lock = asyncio.Lock()

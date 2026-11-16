@@ -60,6 +60,9 @@ class ToolContext:
     # The agent the call runs for (set by the worker from the step's own
     # agent definition); scopes agent-specific memory.
     agent_id: str | None = None
+    # The task a browser session belongs to ("conv:<id>", "wfrun:<id>"); set
+    # by the worker, so a task can only ever reach its own browser session.
+    browser_scope: str | None = None
 
 
 class Tool(ABC):
@@ -73,6 +76,20 @@ class Tool(ABC):
     # The tool is called as execute(arguments, context) and cannot run
     # without a ToolContext.
     needs_context: bool = False
+    # Wall-clock bound on one execute() (the executor default suits quick tools).
+    execution_timeout: float = 5.0
+    # Dynamic approval: a tool may need a human only for SOME calls (e.g. a
+    # browser click that submits a form). When True, the executor passes
+    # ``_approved=True`` in the arguments of a call a human approved -- added
+    # AFTER schema validation, so a model can never supply it itself.
+    accepts_approval_flag: bool = False
+
+    async def approval_needed(self, arguments: dict[str, Any], context: "ToolContext | None") -> bool:
+        return self.requires_approval
+
+    async def approval_summary(self, arguments: dict[str, Any], context: "ToolContext | None") -> dict[str, Any]:
+        """What the approval request shows the human for this call."""
+        return arguments
 
     @abstractmethod
     async def execute(self, arguments: dict[str, Any], *args: Any) -> str:

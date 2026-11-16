@@ -64,6 +64,7 @@ export function AppShell({ children }: AppShellProps): ReactElement {
     { href: '/goals', label: 'Goals', active: pathname.startsWith('/goals'), badge: 0 },
     { href: '/research', label: 'Research Lab', active: pathname.startsWith('/research'), badge: 0 },
     { href: '/code', label: 'Coding Workspace', active: pathname.startsWith('/code'), badge: 0 },
+    { href: '/browser', label: 'Browser', active: pathname.startsWith('/browser'), badge: 0 },
     { href: '/workflows', label: 'Workflows', active: pathname.startsWith('/workflows'), badge: 0 },
     { href: '/evaluations', label: 'Evaluations', active: pathname.startsWith('/evaluations'), badge: 0 },
     { href: '/notifications', label: 'Notifications', active: pathname.startsWith('/notifications'), badge: unread },

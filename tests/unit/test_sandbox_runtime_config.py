@@ -50,7 +50,9 @@ def test_fixed_execution_settings_are_pinned():
 
 
 def test_every_runtime_enum_member_has_exactly_one_config():
-    assert set(SANDBOX_RUNTIMES) == {member.value for member in SandboxRuntime}
+    # The browser runtime is configured separately (app/workers/browser_support.py):
+    # it needs network access and is never selectable through the public sandbox API.
+    assert set(SANDBOX_RUNTIMES) == {member.value for member in SandboxRuntime} - {"browser"}
 
 
 def test_request_schema_accepts_exactly_the_configured_runtimes():

@@ -30,6 +30,9 @@ class SandboxStatus(str, enum.Enum):
 class SandboxRuntime(str, enum.Enum):
     python = "python"
     node = "node"
+    # Dedicated browser runtime (app/workers/browser_support.py). Never
+    # accepted from the public sandbox API (its schema pins python|node).
+    browser = "browser"
 
 
 class Sandbox(Base):
@@ -40,7 +43,7 @@ class Sandbox(Base):
             name="ck_sandboxes_status",
         ),
         CheckConstraint(
-            "runtime IN ('python','node')",
+            "runtime IN ('python','node','browser')",
             name="ck_sandboxes_runtime",
         ),
         Index("ix_sandboxes_project_id_created_at", "project_id", "created_at"),

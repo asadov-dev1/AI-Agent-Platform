@@ -471,6 +471,41 @@ class Settings(BaseSettings):
     # stay searchable by full-text search).
     code_max_embedded_chunks: int = Field(default=1500, ge=0, le=20_000)
 
+    # --- Computer Use & Browser Automation (Phase 7) ---------------------------------
+    # Fail closed: nothing runs until an operator enables the feature AND names
+    # the egress network the browser containers join (a Docker network that
+    # blocks private/link-local ranges at the host firewall; the in-container
+    # filtering proxy enforces the same rule independently).
+    browser_enabled: bool = False
+    browser_image: str = "mcr.microsoft.com/playwright/python:v1.49.0-noble"
+    browser_python_path: str = "/usr/bin/python3"
+    browser_network: str = ""
+    # Docker's own default AppArmor profile unless the operator installs a
+    # dedicated one (host change: needs explicit approval, see CLAUDE.md Sec. 17).
+    browser_apparmor_profile: str = "docker-default"
+    browser_seccomp_profile: str = ""  # empty = Docker's default seccomp profile
+    browser_memory_mb: int = Field(default=1024, ge=256, le=4096)
+    browser_cpus: float = Field(default=1.0, gt=0, le=4)
+    browser_timeout_seconds: int = Field(default=60, ge=10, le=300)
+    browser_wait_seconds: float = Field(default=150.0, gt=0, le=600)
+    browser_allowed_domains: str = ""  # comma list; empty = any public host
+    browser_blocked_domains: str = ""
+    browser_allow_http: bool = False
+    browser_max_steps: int = Field(default=8, ge=1, le=20)
+    browser_max_sessions_per_user: int = Field(default=5, ge=1, le=50)
+    browser_max_concurrent_per_user: int = Field(default=2, ge=1, le=10)
+    browser_max_actions_per_session: int = Field(default=300, ge=1, le=5000)
+    browser_session_ttl_hours: int = Field(default=24, ge=1, le=720)
+    browser_screenshot_max_bytes: int = Field(default=600_000, ge=50_000, le=5_000_000)
+
+    @property
+    def browser_allowed_domain_list(self) -> list[str]:
+        return [d.strip().lower() for d in self.browser_allowed_domains.split(",") if d.strip()]
+
+    @property
+    def browser_blocked_domain_list(self) -> list[str]:
+        return [d.strip().lower() for d in self.browser_blocked_domains.split(",") if d.strip()]
+
     @property
     def code_hosts(self) -> dict[str, str]:
         hosts: dict[str, str] = {}

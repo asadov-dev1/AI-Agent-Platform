@@ -49,6 +49,8 @@ from app.core.sandbox_runtime import (
 )
 from app.database.session import new_worker_session_context
 from app.domain.conversations.models import Conversation, Execution, Message, MessageStatus
+from app.services.browser_finalize import finalize_browser_sandbox
+from app.workers.browser_support import BROWSER_RUNTIME, build_browser_docker_args, prepare_browser_workspace
 from app.domain.sandbox.models import Sandbox, SandboxEvent, SandboxStatus, SandboxRuntime
 from app.repositories.execution_event_repository import ExecutionEventRepository
 from app.repositories.execution_metrics_repository import ExecutionMetricsRepository
@@ -259,6 +261,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 project_id=project_id,
                 conversation_id=message.conversation_id,
                 execution_id=message_id,
+                browser_scope=f"conv:{message.conversation_id}",
             )
             if owner_id is not None
             else None
@@ -1080,6 +1083,8 @@ def _build_docker_run_args(
     container_name: str | None = None,
 ) -> list[str]:
     """Build a fail-closed docker run command for one sandbox execution."""
+    if sandbox.runtime == BROWSER_RUNTIME:
+        return build_browser_docker_args(sandbox, workspace, container_name)
     runtime = get_sandbox_runtime(sandbox.runtime)
 
     settings = get_settings()
@@ -1330,7 +1335,7 @@ async def _run_sandbox_in_container(
     try:
         settings = get_settings()
         seccomp_path = Path(settings.sandbox_seccomp_profile)
-        if not seccomp_path.is_file():
+        if sandbox.runtime != BROWSER_RUNTIME and not seccomp_path.is_file():
             # Fail closed before Docker can fall back to its permissive default.
             return -1, "", f"Sandbox seccomp profile not found: {seccomp_path}"
 
@@ -1503,6 +1508,12 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
             try:
                 async with deadline_scope:
                     workspace = await _prepare_sandbox_workspace(sandbox)
+                    if sandbox.runtime == BROWSER_RUNTIME:
+                        try:
+                            await prepare_browser_workspace(sandbox, workspace)
+                        except BaseException:
+                            shutil.rmtree(workspace, ignore_errors=True)
+                            raise
                     exit_code, stdout, stderr = await _run_sandbox_in_container(
                         sandbox, workspace
                     )
@@ -1645,6 +1656,11 @@ def process_sandbox(self: Task, sandbox_id: int) -> None:
     try:
         run_async(lambda: _process_sandbox_async(sandbox_id))
     finally:
+        try:
+            # Browser runs: ingest the result (no-op for any other runtime).
+            run_async(lambda: finalize_browser_sandbox(sandbox_id))
+        except Exception as exc:  # the row is reconciled again on the next read
+            logger.error("browser_finalize_failed", extra={"sandbox_id": sandbox_id, "error": str(exc)})
         request_id_var.reset(token)
 
 
