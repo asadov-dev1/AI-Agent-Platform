@@ -87,6 +87,19 @@ async def _check_bucket(redis, key: str, capacity: int, refill_per_second: float
     return allowed, retry_after
 
 
+async def check_named_bucket(name: str, limit_per_minute: int) -> tuple[bool, float]:
+    """One token bucket (capacity = limit, refilling to full each minute)
+    under ``ratelimit:tb:<name>``. Returns (allowed, retry_after_seconds).
+    Fails open on Redis errors, like ``rate_limiter``."""
+    try:
+        return await _check_bucket(
+            get_redis(), f"ratelimit:tb:{name}", limit_per_minute, limit_per_minute / 60.0
+        )
+    except RedisError:
+        logger.warning("rate_limiter_redis_unavailable", extra={"scope": name})
+        return True, 0.0
+
+
 # Real access tokens are a few hundred bytes. Anything far larger is not worth
 # decoding just to pick a rate-limit bucket.
 _MAX_BEARER_TOKEN_CHARS = 4096

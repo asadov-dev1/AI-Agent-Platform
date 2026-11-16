@@ -135,6 +135,13 @@ class Settings(BaseSettings):
     # resource-exhaustion attempts.
     max_request_body_bytes: int = 1_000_000
 
+    # Developer API keys (app/core/api_keys.py)
+    api_key_default_rate_limit_per_minute: int = 120
+    api_key_max_rate_limit_per_minute: int = 3000
+    api_key_max_active_per_user: int = 20
+    api_key_max_lifetime_days: int = 365
+    api_key_rotation_grace_hours: int = 24
+
     # Rate limiting
     rate_limit_login_per_minute: int = 5
     rate_limit_chat_per_minute: int = 20
