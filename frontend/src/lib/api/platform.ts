@@ -10,8 +10,6 @@ import type {
   FileItem,
   LeaderboardEntry,
   MarketplaceAgent,
-  MemoryItem,
-  MemorySearchHit,
   Me,
   NotificationItem,
   QuotaStatus,
@@ -56,15 +54,6 @@ export function uploadFile(r: Req, projectId: number, file: File): Promise<FileI
   body.append('file', file);
   return r<FileItem>(`/api/v1/projects/${projectId}/files`, { method: 'POST', body });
 }
-
-// --- memory ----------------------------------------------------------------
-export const listMemories = (r: Req) => get<MemoryItem[]>(r, '/api/v1/memories?limit=100');
-export const createMemory = (r: Req, content: string, kind: string, projectId: number | null) =>
-  send<MemoryItem>(r, 'POST', '/api/v1/memories', { content, kind, project_id: projectId });
-export const searchMemories = (r: Req, query: string) =>
-  send<MemorySearchHit[]>(r, 'POST', '/api/v1/memories/search', { query, limit: 10 });
-export const deleteMemory = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/memories/${id}`);
-export const deleteAllMemories = (r: Req) => send<void>(r, 'DELETE', '/api/v1/memories?confirm=true');
 
 // --- agents & marketplace ---------------------------------------------------
 export const listTools = (r: Req) => get<ToolCatalogItem[]>(r, '/api/v1/tools');

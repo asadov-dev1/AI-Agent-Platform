@@ -48,23 +48,6 @@ export interface FileItem {
   processed_at: string | null;
 }
 
-export interface MemoryItem {
-  id: number;
-  project_id: number | null;
-  kind: 'fact' | 'preference' | 'note' | 'summary';
-  source: 'user' | 'agent';
-  content: string;
-  has_embedding: boolean;
-  created_at: string;
-  last_accessed_at: string | null;
-}
-
-export interface MemorySearchHit {
-  memory: MemoryItem;
-  match: 'semantic' | 'text';
-  score: number;
-}
-
 export interface ToolCatalogItem {
   tool_id: string;
   description: string;

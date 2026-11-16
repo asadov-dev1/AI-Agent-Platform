@@ -29,6 +29,7 @@ template with ``{{input}}`` and ``{{steps.<id>.output}}`` filled in.
 * All steps share one provider client, so model fallback applies and
   the run's usage is recorded once, costed per model actually used.
 """
+import dataclasses
 import asyncio
 import re
 import time
@@ -71,6 +72,7 @@ from app.workers.goal_support import (
     recall_project_context,
     remember_outcome,
 )
+from app.repositories.job_repository import JobRepository
 from app.workers.jobs import JobHandler, register_job_handler
 from app.workers.research_support import finalize_research, ingest_tool_evidence
 from app.workers.code_support import coding_plan, finalize_code_task, settle_code_task
@@ -492,7 +494,7 @@ async def _run(session, job) -> None:
             llm,
             system_prompt=agent_def.system_prompt,
             allowed_tool_ids=agent_def.allowed_tool_ids,
-            tool_context=context,
+            tool_context=dataclasses.replace(context, agent_id=getattr(agent_def, "id", None)),
             approval_gate=WorkflowApprovalGate(
                 run.id, run.user_id, f"Workflow '{wf_name}', step '{step_name}'"
             ),
@@ -755,6 +757,15 @@ async def _run(session, job) -> None:
             finalize_error or (f"Step '{failed_step['name']}' failed: {failed_step['error']}" if failed_step else stop_reason),
         )
     if changed:
+        if is_goal and succeeded and settings.enable_long_term_memory:
+            # Learn from the finished run in the background (facts,
+            # decisions, entities); the user's auto-extract switch is
+            # checked by the job. Same transaction as the completion.
+            from app.services.memory_intelligence_service import MEMORY_INGEST_JOB
+
+            await JobRepository(session).enqueue(
+                MEMORY_INGEST_JOB, {"source_type": "goal_run", "source_id": run.id}, run.user_id
+            )
         await ApprovalRepository(session).expire_for_workflow_run(run.id)
         await NotificationService(session).notify(
             run.user_id,

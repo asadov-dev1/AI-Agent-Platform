@@ -57,6 +57,9 @@ class ToolContext:
     execution_id: int | None = None
     # Set by goal runs of ``mode == "coding"`` from the run's own config.
     code_task_id: int | None = None
+    # The agent the call runs for (set by the worker from the step's own
+    # agent definition); scopes agent-specific memory.
+    agent_id: str | None = None
 
 
 class Tool(ABC):

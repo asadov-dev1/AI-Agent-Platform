@@ -272,3 +272,80 @@ beyond the run's token total; multi-user access to one code project is not suppo
 (owner only); nothing was deployed, the image/compose changes were not built, and the
 migration was applied to the isolated `aiagent_test` database only. Hosts other than
 github.com/gitlab.com (self-hosted GitLab) are supported via `CODE_GIT_HOSTS` but untested.
+
+## Advanced Memory & Knowledge Graph (Phase 5)
+
+One memory implementation: the existing `memories` table and `MemoryService` were extended, not
+duplicated. Everything is PostgreSQL (pgvector + full-text + relational graph tables); no new
+datastore, because nothing measured requires one.
+
+1. **Unified memory.** Every memory has a *scope* -- `user` (everywhere), `project`, `workspace`
+   (all projects of one workspace) or `agent` (only that agent, optionally within a project) --
+   a *tier* (`short_term` expires after `MEMORY_SHORT_TERM_TTL_HOURS`, `episodic`, `long_term`,
+   `semantic`), a *kind* (fact, preference, note, summary, decision, episode), a *certainty*
+   (`stated`/`inferred`/`uncertain`) and a confidence. Scope targets are validated against the
+   caller's project/workspace membership; recall in a context only sees memories whose scope
+   matches it (`MemoryRepository._visible`), always owner-only. Context persists across
+   conversations, devices (it is server-side) and background tasks (goal runs, research, code).
+2. **Knowledge graph.** `kg_entities` (person, organization, project, concept, document,
+   decision, repository, technology, event, other), `kg_relations` (typed, directed),
+   `kg_evidence` (provenance of each entity/relation: conversation, goal run, research
+   session + source URL + quote, repository, file, or "added by you") and
+   `memory_entity_links`. Entities dedupe by (user, project scope, type, normalised name).
+   A relation may only join entities of the same project or a user-wide one, so a traversal in
+   project A never reaches project B. Traversal (`GET /api/v1/knowledge/graph`) and shortest
+   path (`/path`) are breadth-first and bounded by `GRAPH_MAX_DEPTH` / `GRAPH_MAX_NODES`.
+3. **Retrieval.** `MemoryService.search` fuses semantic (cosine, distance-capped), lexical
+   (tsquery built only from word tokens) and graph hits (memories linked to entities named in
+   the query -- hop 0 -- or one relationship away -- hop 1) with reciprocal-rank fusion, then
+   reranks by freshness (tier half-life; preferences/decisions never age), confidence and
+   certainty. Each hit reports `matched_by`, `relevance`, `freshness`, `graph_hops`. Exact
+   duplicates are rejected per scope; agent-written near-duplicates (embedding distance <=
+   `MEMORY_DEDUPE_DISTANCE` **and** >= 0.9 lexical overlap with the same polarity and numbers)
+   become extra provenance on the original. Contradictions (same subject, opposite polarity or
+   different numbers) are flagged in `memory_conflicts` -- detection only.
+4. **Memory intelligence.** `memory_ingest` jobs learn from finished work: a completed goal run
+   (queued automatically on completion, in the completion transaction), a research session
+   (verified claims -> `stated` facts, single-source -> `inferred` notes, contradicted/outdated/
+   unsupported claims are *not* remembered; each keeps its source URL and quote), a conversation,
+   a processed file, or a repository (deterministic: repository + project entities). Model output
+   is untrusted: strict JSON parse, bounded fields, and an epistemic guard -- an `uncertain` claim
+   can never become a `fact`, and only the user (`POST /memories/{id}/confirm` or an edit) can raise
+   certainty. Every edit snapshots the previous state (`memory_versions`, last
+   `MEMORY_VERSIONS_KEPT`), restore creates a new version, and resolving a conflict *supersedes* the
+   loser (kept as history, provenance and entity links moved to the winner).
+   `memory_consolidate` archives expired/over-retention memories, merges duplicates, re-embeds
+   memories saved while the embedding provider was down, and flags contradictions. Both jobs are
+   idempotent and not auto-retried.
+5. **User control.** `GET/PATCH/DELETE /api/v1/memories[/{id}]`, `POST /search`, `/confirm`,
+   `/archive`, `/restore`, `PUT /{id}/scope`, `GET /export` (everything, with history, sources and
+   graph), `DELETE ?confirm=true[&include_graph=false]`, `GET/PUT /settings` (master switch,
+   auto-extract, short-term TTL, episodic retention -- retention archives, never deletes). All audit-
+   logged where sensitive (confirm, scope change, conflict resolution, export, settings, delete-all).
+6. **Agent integration.** `memory_search` (now scope/agent aware, labels *unverified* and *prior
+   work*), `memory_save` (scope, certainty, kind `decision`; provenance = the conversation) and the
+   new read-only `knowledge_query` (entity + relationships up to 2 hops) -- granted to every agent that
+   already had `memory_search`. Goal runs share *approved* project knowledge with all steps (nothing
+   `uncertain`); a finished run's outcome is saved as an `episodic` summary so later runs can reuse
+   instead of repeat it. The tool context carries the executing agent's id for agent-scoped memory.
+7. **Frontend** `/memory` ("Memory & Knowledge"): Library (search with match explanation, filters,
+   create, inspector with edit/confirm/archive/scope/versions/sources/linked entities/conflicts),
+   interactive Knowledge graph (SVG force layout, keyboard-accessible nodes and a list view,
+   neighbourhood/depth, type filter, path finder, entity inspector with sources, relationships, linked
+   memories, add/remove relations), Review (contradictions, possibly-outdated), Privacy & data
+   (switches, retention, learn-from, consolidate, export, delete).
+
+Config: `MEMORY_*`, `GRAPH_*`, `MAX_ENTITIES_PER_USER`, `MAX_RELATIONS_PER_USER` (see `.env.example`).
+Migration `a7c1d9e2b4f6` (additive columns with constant defaults + eight new tables; downgrade drops
+history, provenance, conflicts and the graph and converts `decision`/`episode` kinds to `note`).
+
+Limits (disclosed): verified only against the isolated `aiagent_test` database with scripted
+embeddings and a scripted extraction model -- no live provider, nothing deployed, live data untouched;
+contradiction detection is lexical (polarity and numbers), so paraphrased contradictions are missed
+and some benign pairs are flagged (the user decides); near-duplicate merging is deliberately
+conservative; memories are strictly per-user -- no cross-user or cross-member sharing, "workspace"
+scope is the owner's own memories across that workspace's projects; entity matching in queries is by
+exact name or phrase (no entity embeddings); the graph UI is a client-side layout of at most 100
+entities; automatic ingestion covers goal runs/research (conversations, files and repositories are
+learned on request or, for repositories, after indexing); `memory_ingest` for a goal run extracts with
+the low-complexity model and spends provider budget not yet itemised in usage records.

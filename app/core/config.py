@@ -321,6 +321,23 @@ class Settings(BaseSettings):
     memory_recall_max_distance: float = Field(default=0.75, gt=0, le=2)
     max_memories_per_user: int = Field(default=2000, gt=0)
 
+    # Memory intelligence and knowledge graph (app/services/memory_*,
+    # app/services/knowledge_graph_service.py). All graph traversals are
+    # bounded; these are the ceilings.
+    memory_short_term_ttl_hours: int = Field(default=72, ge=1, le=24 * 365)
+    memory_dedupe_distance: float = Field(default=0.06, gt=0, le=0.5)
+    memory_conflict_distance: float = Field(default=0.35, gt=0, le=1)
+    memory_extraction_max_items: int = Field(default=12, ge=1, le=50)
+    memory_extraction_input_chars: int = Field(default=12_000, ge=500, le=100_000)
+    memory_extraction_max_tokens: int = Field(default=1500, ge=200, le=8000)
+    memory_versions_kept: int = Field(default=50, ge=1, le=1000)
+    memory_consolidation_scan_limit: int = Field(default=400, ge=10, le=5000)
+    max_entities_per_user: int = Field(default=5000, gt=0)
+    max_relations_per_user: int = Field(default=20000, gt=0)
+    graph_max_depth: int = Field(default=3, ge=1, le=6)
+    graph_max_nodes: int = Field(default=150, ge=10, le=1000)
+    memory_job_timeout_seconds: float = Field(default=300.0, gt=0)
+
     # ------------------------------------------------------------------
     # Background jobs (file processing, workflow runs, evaluation runs).
     job_heartbeat_interval_seconds: float = Field(default=15.0, gt=0)

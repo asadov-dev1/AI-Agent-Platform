@@ -255,7 +255,7 @@ covered by tests. Full API list: `docs/PLATFORM_FEATURES.md`.
 | Files | Project files; type decided from content; per-route upload size limit; text extraction in a background job; project-role authorization; blobs behind a `FileStorage` interface (local volume). | `project_files`, `file_data` volume |
 | Tools | Argument validation against the tool schema, `ToolContext` (user/project from DB rows), approval gate; tools: calculator, datetime, project_file_search/read, memory_search/save, http_fetch (SSRF-hardened, approval-gated). `register_tool()` is the extension point. | — |
 | HITL | Approval-gated tool calls create a `tool_approvals` row + notification and wait (bounded); owner approves/rejects exactly once via API; expiry = rejected. Executions can be cancelled (`cancelled` status, honoured at the next heartbeat). | `tool_approvals`, `executions` |
-| Memory | `memories` with pgvector (HNSW cosine) + full-text; hybrid recall injected as delimited reference data; embeddings optional (falls back to text search). Per user, optional project scope. | `memories` |
+| Memory & knowledge graph | One `memories` store (pgvector HNSW + full-text) with scopes (user/project/workspace/agent), tiers (short-term/long-term/episodic/semantic), certainty (stated/inferred/uncertain), versions, provenance, contradiction flags and retention; a relational knowledge graph (`kg_entities`, `kg_relations`, `kg_evidence`, `memory_entity_links`) in the same PostgreSQL. Retrieval fuses semantic, lexical and graph hits and reranks by freshness/confidence/certainty. Background jobs `memory_ingest` / `memory_consolidate`. See `docs/PLATFORM_FEATURES.md` (Phase 5). | `memories`, `memory_versions`, `memory_sources`, `memory_conflicts`, `memory_settings`, `kg_*`, `memory_entity_links` |
 | Agents | Custom agents (prompt + tool allow-list), moderated marketplace (public + approved), installs; editing a published agent returns it to review. IDs: `custom:<id>`. | `custom_agents`, `agent_installs` |
 | Workflows | DAG of agent steps (`{{input}}`, `{{steps.<id>.output}}`), parallel branches, fail-fast, schedule (`next_run_at`, Beat tick), run snapshots the definition. | `workflows`, `workflow_runs` |
 | Evaluations | Suites of cases scored by content checks and an optional LLM judge; runs are comparable; leaderboard = best run per agent+model. | `evaluation_suites`, `evaluation_runs` |
@@ -268,7 +268,7 @@ broker; losing it loses no data (outbox rows are re-published).
 
 **Migrations** (head `b1c5d4e6f7a8`, 24 revisions): `d7e1f0a2b3c4` roles/audit/
 quotas/notifications; `e8f2a1b3c4d5` jobs/files/approvals/cancellation;
-`f9a3b2c4d5e6` pgvector memory; `a0b4c3d5e6f7` agents/workflows/evaluations; `b1c5d4e6f7a8` approvals for workflow runs.
+`f9a3b2c4d5e6` pgvector memory; `a7c1d9e2b4f6` memory v2 + knowledge graph (Phase 5); `a0b4c3d5e6f7` agents/workflows/evaluations; `b1c5d4e6f7a8` approvals for workflow runs.
 
 ## 12. Known limitations
 

@@ -128,6 +128,13 @@ async def _index_run(session, job) -> None:
                 )
         except Exception:
             logger.warning("code_architecture_memory_failed", exc_info=True, extra={"code_project_id": project.id})
+    if settings.enable_long_term_memory:
+        from app.services.memory_intelligence_service import MEMORY_INGEST_JOB
+
+        # Deterministic: the repository joins the knowledge graph.
+        await JobRepository(session).enqueue(
+            MEMORY_INGEST_JOB, {"source_type": "code_project", "source_id": project.id}, project.owner_id
+        )
     await session.commit()
 
 

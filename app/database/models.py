@@ -31,7 +31,12 @@ from app.domain.notifications.models import Notification  # noqa: F401
 from app.domain.jobs.models import BackgroundJob  # noqa: F401
 from app.domain.files.models import MessageAttachment, ProjectFile  # noqa: F401
 from app.domain.approvals.models import ToolApproval  # noqa: F401
-from app.domain.memory.models import Memory  # noqa: F401
+from app.domain.memory.models import (  # noqa: F401
+    Memory, MemoryConflict, MemorySettings, MemorySource, MemoryVersion,
+)
+from app.domain.knowledge.models import (  # noqa: F401
+    KgEntity, KgEvidence, KgRelation, MemoryEntityLink,
+)
 from app.domain.agents.models import AgentInstall, CustomAgent  # noqa: F401
 from app.domain.workflows.models import Workflow, WorkflowRun  # noqa: F401
 from app.domain.evaluations.models import EvaluationRun, EvaluationSuite  # noqa: F401

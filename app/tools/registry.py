@@ -19,7 +19,7 @@ def _register_builtin_tools() -> None:
     # Imported here: these tools use services that import the registry's
     # consumers, and a module-level import would be circular.
     from app.tools.http_fetch_tool import HttpFetchTool
-    from app.tools.memory_tools import MemorySaveTool, MemorySearchTool
+    from app.tools.memory_tools import KnowledgeQueryTool, MemorySaveTool, MemorySearchTool
     from app.tools.project_file_tools import ProjectFileReadTool, ProjectFileSearchTool
     from app.tools.code_tools import (
         CodeDependenciesTool, CodeEditFileTool, CodeGitStatusTool, CodeGrepTool, CodeListDirTool,
@@ -34,6 +34,7 @@ def _register_builtin_tools() -> None:
         ProjectFileReadTool(),
         MemorySearchTool(),
         MemorySaveTool(),
+        KnowledgeQueryTool(),
         HttpFetchTool(),
         WebSearchTool(),
         WebReadTool(),

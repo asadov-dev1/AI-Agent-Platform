@@ -24,6 +24,7 @@ from decimal import Decimal
 
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.memory.types import SourceRef
 from app.services.memory_service import MemoryService, format_memories_for_prompt
 
 logger = get_logger(__name__)
@@ -127,6 +128,9 @@ async def recall_project_context(session, settings: Settings, run) -> tuple[str,
             run.goal or run.input,
             project_id=run.project_id,
             limit=settings.goal_project_memory_limit,
+            # Knowledge shared between the run's agents is approved
+            # knowledge only: nothing the system has marked uncertain.
+            min_certainty="inferred",
         )
     except Exception:
         logger.warning("goal_memory_recall_failed", exc_info=True, extra={"run_id": run.id})
@@ -172,7 +176,9 @@ async def remember_outcome(session, settings: Settings, run, output: str) -> boo
     try:
         async with session.begin_nested():
             await MemoryService(session, settings).save(
-                run.user_id, text, kind="summary", source="agent", project_id=run.project_id
+                run.user_id, text, kind="summary", source="agent", project_id=run.project_id,
+                tier="episodic", certainty="inferred",
+                provenance=SourceRef("goal_run", run.id, f"Goal run #{run.id}", run.goal[:300]),
             )
         return True
     except Exception:

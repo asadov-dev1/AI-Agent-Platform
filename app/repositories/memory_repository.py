@@ -1,8 +1,10 @@
 import re
+from dataclasses import dataclass
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.knowledge.models import MemoryEntityLink
 from app.domain.memory.models import Memory
 
 _WORD_RE = re.compile(r"[^\W_]{3,}", re.UNICODE)
@@ -22,20 +24,48 @@ def text_query_terms(query: str) -> list[str]:
     return seen
 
 
+@dataclass(frozen=True)
+class MemoryContext:
+    """Where a recall happens. A memory is visible only if its scope
+    matches: user-wide memories always; project memories inside that
+    project; workspace memories inside any project of that workspace;
+    agent memories only to that agent."""
+
+    user_id: int
+    project_id: int | None = None
+    workspace_id: int | None = None
+    agent_id: str | None = None
+
+
 class MemoryRepository:
-    """Every query is scoped to one user. ``project_id`` narrows recall
-    to memories that are global (NULL) or belong to that project."""
+    """Every query is scoped to one user and, for recall, to a
+    ``MemoryContext``."""
 
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    def _scope(self, user_id: int, project_id: int | None):
-        conditions = [Memory.user_id == user_id]
-        if project_id is None:
-            conditions.append(Memory.project_id.is_(None))
-        else:
-            conditions.append(or_(Memory.project_id.is_(None), Memory.project_id == project_id))
-        return conditions
+    @staticmethod
+    def _visible(ctx: MemoryContext):
+        """Conditions selecting the memories a recall in ``ctx`` may see:
+        owned by the user, active, unexpired, and scoped to ``ctx``."""
+        scopes = [Memory.scope == "user"]
+        if ctx.project_id is not None:
+            scopes.append(and_(Memory.scope == "project", Memory.project_id == ctx.project_id))
+        if ctx.workspace_id is not None:
+            scopes.append(and_(Memory.scope == "workspace", Memory.workspace_id == ctx.workspace_id))
+        if ctx.agent_id is not None:
+            agent_project = (
+                Memory.project_id.is_(None)
+                if ctx.project_id is None
+                else or_(Memory.project_id.is_(None), Memory.project_id == ctx.project_id)
+            )
+            scopes.append(and_(Memory.scope == "agent", Memory.agent_id == ctx.agent_id, agent_project))
+        return [
+            Memory.user_id == ctx.user_id,
+            Memory.status == "active",
+            or_(Memory.expires_at.is_(None), Memory.expires_at > func.now()),
+            or_(*scopes),
+        ]
 
     async def add(self, **fields) -> Memory:
         memory = Memory(**fields)
@@ -50,20 +80,33 @@ class MemoryRepository:
         return result.scalar_one_or_none()
 
     async def find_duplicate(
-        self, user_id: int, project_id: int | None, content_hash: str
+        self,
+        user_id: int,
+        project_id: int | None,
+        content_hash: str,
+        *,
+        scope: str = "user",
+        workspace_id: int | None = None,
+        agent_id: str | None = None,
     ) -> Memory | None:
+        """An active memory with identical content in exactly this scope."""
         statement = select(Memory).where(
-            Memory.user_id == user_id, Memory.content_hash == content_hash
+            Memory.user_id == user_id,
+            Memory.content_hash == content_hash,
+            Memory.status != "superseded",
+            Memory.scope == scope,
+            Memory.project_id.is_(None) if project_id is None else Memory.project_id == project_id,
+            Memory.workspace_id.is_(None) if workspace_id is None else Memory.workspace_id == workspace_id,
+            Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id,
         )
-        statement = statement.where(
-            Memory.project_id.is_(None) if project_id is None else Memory.project_id == project_id
-        )
-        result = await self._session.execute(statement.limit(1))
+        result = await self._session.execute(statement.order_by(Memory.id).limit(1))
         return result.scalar_one_or_none()
 
     async def count_for_user(self, user_id: int) -> int:
         result = await self._session.execute(
-            select(func.count(Memory.id)).where(Memory.user_id == user_id)
+            select(func.count(Memory.id)).where(
+                Memory.user_id == user_id, Memory.status != "superseded"
+            )
         )
         return int(result.scalar_one())
 
@@ -75,16 +118,173 @@ class MemoryRepository:
         limit: int,
         project_id: int | None = None,
         kind: str | None = None,
+        scope: str | None = None,
+        tier: str | None = None,
+        status: str | None = "active",
+        certainty: str | None = None,
     ) -> list[Memory]:
+        """``status=None`` lists every status."""
         statement = select(Memory).where(Memory.user_id == user_id)
         if project_id is not None:
             statement = statement.where(Memory.project_id == project_id)
-        if kind is not None:
-            statement = statement.where(Memory.kind == kind)
+        for column, value in (
+            (Memory.kind, kind), (Memory.scope, scope), (Memory.tier, tier),
+            (Memory.status, status), (Memory.certainty, certainty),
+        ):
+            if value is not None:
+                statement = statement.where(column == value)
         if before_id is not None:
             statement = statement.where(Memory.id < before_id)
         result = await self._session.execute(statement.order_by(Memory.id.desc()).limit(limit))
         return list(result.scalars().all())
+
+    async def get_many_owned(self, ids: list[int], user_id: int) -> list[Memory]:
+        if not ids:
+            return []
+        result = await self._session.execute(
+            select(Memory).where(Memory.id.in_(ids), Memory.user_id == user_id)
+        )
+        return list(result.scalars().all())
+
+    async def iter_owned(self, user_id: int, *, after_id: int, limit: int) -> list[Memory]:
+        """Every status, oldest first -- for export."""
+        result = await self._session.execute(
+            select(Memory)
+            .where(Memory.user_id == user_id, Memory.id > after_id)
+            .order_by(Memory.id)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def recent_active(self, user_id: int, *, limit: int) -> list[Memory]:
+        """Newest active memories (consolidation scan window)."""
+        result = await self._session.execute(
+            select(Memory)
+            .where(Memory.user_id == user_id, Memory.status == "active")
+            .order_by(Memory.id.desc())
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def nearest_in_scope(
+        self,
+        *,
+        user_id: int,
+        embedding: list[float],
+        scope: str,
+        project_id: int | None,
+        workspace_id: int | None,
+        agent_id: str | None,
+        exclude_id: int | None = None,
+        max_distance: float,
+        limit: int = 5,
+    ) -> list[tuple[Memory, float]]:
+        """Active memories of the user in exactly this scope whose
+        embedding is within ``max_distance`` of ``embedding``."""
+        await self._session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+        distance = Memory.embedding.cosine_distance(embedding)
+        conditions = [
+            Memory.user_id == user_id,
+            Memory.status == "active",
+            Memory.scope == scope,
+            Memory.project_id.is_(None) if project_id is None else Memory.project_id == project_id,
+            Memory.workspace_id.is_(None) if workspace_id is None else Memory.workspace_id == workspace_id,
+            Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id,
+            Memory.embedding.is_not(None),
+        ]
+        if exclude_id is not None:
+            conditions.append(Memory.id != exclude_id)
+        result = await self._session.execute(
+            select(Memory, distance.label("distance")).where(*conditions).order_by(distance).limit(limit)
+        )
+        return [(m, float(d)) for m, d in result.all() if d is not None and d <= max_distance]
+
+    async def archive_expired(self, user_id: int | None = None) -> int:
+        """Active memories whose expiry has passed become archived
+        (recoverable by the user); nothing is deleted."""
+        statement = (
+            update(Memory)
+            .where(Memory.status == "active", Memory.expires_at.is_not(None), Memory.expires_at <= func.now())
+            .values(status="archived")
+            .execution_options(synchronize_session=False)
+        )
+        if user_id is not None:
+            statement = statement.where(Memory.user_id == user_id)
+        result = await self._session.execute(statement)
+        return result.rowcount
+
+    async def archive_episodic_older_than(self, user_id: int, days: int) -> int:
+        result = await self._session.execute(
+            update(Memory)
+            .where(
+                Memory.user_id == user_id,
+                Memory.status == "active",
+                Memory.tier == "episodic",
+                Memory.created_at < func.now() - text(f"interval '{int(days)} days'"),
+            )
+            .values(status="archived")
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount
+
+    async def list_stale(self, user_id: int, *, limit: int) -> list[Memory]:
+        """Active memories that have not been updated or recalled for
+        two half-lives of their tier (timeless kinds excepted): candidates
+        the user may want to refresh or archive."""
+        from app.memory.scoring import HALF_LIFE_DAYS, TIMELESS_KINDS
+
+        old_enough = or_(
+            *[
+                and_(
+                    Memory.tier == tier,
+                    Memory.updated_at < func.now() - text(f"interval '{int(days * 2)} days'"),
+                    or_(
+                        Memory.last_accessed_at.is_(None),
+                        Memory.last_accessed_at < func.now() - text(f"interval '{int(days * 2)} days'"),
+                    ),
+                )
+                for tier, days in HALF_LIFE_DAYS.items()
+            ]
+        )
+        result = await self._session.execute(
+            select(Memory)
+            .where(
+                Memory.user_id == user_id,
+                Memory.status == "active",
+                Memory.kind.not_in(TIMELESS_KINDS),
+                old_enough,
+            )
+            .order_by(Memory.updated_at)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def without_embedding(self, user_id: int, *, limit: int) -> list[Memory]:
+        result = await self._session.execute(
+            select(Memory)
+            .where(Memory.user_id == user_id, Memory.status != "superseded", Memory.embedding.is_(None))
+            .order_by(Memory.id)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def memories_for_entities(
+        self, ctx: MemoryContext, entity_ids: list[int], limit: int
+    ) -> list[tuple[Memory, int]]:
+        """Visible memories linked to any of ``entity_ids``; the int is
+        how many of those entities the memory mentions."""
+        if not entity_ids:
+            return []
+        mentions = func.count(MemoryEntityLink.entity_id)
+        result = await self._session.execute(
+            select(Memory, mentions.label("mentions"))
+            .join(MemoryEntityLink, MemoryEntityLink.memory_id == Memory.id)
+            .where(MemoryEntityLink.entity_id.in_(entity_ids), *self._visible(ctx))
+            .group_by(Memory.id)
+            .order_by(mentions.desc(), Memory.id.desc())
+            .limit(limit)
+        )
+        return [(m, int(n)) for m, n in result.all()]
 
     async def delete_owned(self, memory_id: int, user_id: int) -> bool:
         result = await self._session.execute(
@@ -98,8 +298,7 @@ class MemoryRepository:
 
     async def search_vector(
         self,
-        user_id: int,
-        project_id: int | None,
+        ctx: MemoryContext,
         embedding: list[float],
         limit: int,
         max_distance: float,
@@ -112,14 +311,14 @@ class MemoryRepository:
         distance = Memory.embedding.cosine_distance(embedding)
         result = await self._session.execute(
             select(Memory, distance.label("distance"))
-            .where(*self._scope(user_id, project_id), Memory.embedding.is_not(None))
+            .where(*self._visible(ctx), Memory.embedding.is_not(None))
             .order_by(distance)
             .limit(limit)
         )
         return [(m, float(d)) for m, d in result.all() if d is not None and d <= max_distance]
 
     async def search_text(
-        self, user_id: int, project_id: int | None, query: str, limit: int
+        self, ctx: MemoryContext, query: str, limit: int
     ) -> list[tuple[Memory, float]]:
         """Full-text matches (any query word), best rank first."""
         terms = text_query_terms(query)
@@ -129,7 +328,7 @@ class MemoryRepository:
         rank = func.ts_rank(Memory.content_tsv, tsquery)
         result = await self._session.execute(
             select(Memory, rank.label("rank"))
-            .where(*self._scope(user_id, project_id), Memory.content_tsv.op("@@")(tsquery))
+            .where(*self._visible(ctx), Memory.content_tsv.op("@@")(tsquery))
             .order_by(rank.desc(), Memory.id.desc())
             .limit(limit)
         )
