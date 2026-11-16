@@ -59,6 +59,16 @@ _MESSAGES = {
 }
 
 
+_METER_KEYS = {"agent_runs": "monthly_agent_runs", "sandbox_seconds": "monthly_sandbox_seconds",
+               "storage_bytes": "storage_bytes", "api_requests": "monthly_api_requests"}
+_ORG_MESSAGES = {
+    "monthly_agent_runs": "Your organization's monthly agent-run limit is reached. It resets on the 1st (UTC).",
+    "monthly_sandbox_seconds": "Your organization's monthly sandbox execution time is used up. It resets on the 1st (UTC).",
+    "storage_bytes": "Your organization's storage limit is reached. Delete files or upgrade the organization's plan.",
+    "monthly_api_requests": "Your organization's monthly API request limit is reached. It resets on the 1st (UTC).",
+}
+
+
 class UsageMeterService:
     def __init__(self, session: AsyncSession, settings: Settings | None = None):
         self._session = session
@@ -171,3 +181,59 @@ class UsageMeterService:
         current = Decimal(await used())
         if (current + extra > Decimal(limit)) if extra else (current >= Decimal(limit)):
             raise QuotaExceededError(_MESSAGES[key], limit=key)
+
+    # ----- organization enforcement ---------------------------------------
+    async def _org_used(self, org_id: int, meter: str) -> Decimal:
+        """Consolidated org consumption, measured exactly as ``org_usage``
+        reports it (every current member's activity), so the number a user
+        sees on the billing page is the number the gate enforces."""
+        month = month_start()
+        members = await self._repo.member_ids(org_id)
+        if meter == "sandbox_seconds":
+            total = Decimal(0)
+            for uid in members:
+                total += Decimal(await self._repo.sandbox_seconds(month, user_id=uid))
+            return total
+        if meter == "storage_bytes":
+            total = Decimal(0)
+            for uid in members:
+                total += Decimal(await self._repo.storage_bytes(user_id=uid))
+            return total
+        if meter == "api_requests":
+            return await self._repo.ledger_total("api_requests", month, user_ids=members) if members else Decimal(0)
+        if meter == "agent_runs":
+            from app.repositories.organization_repository import OrganizationQuotaRepository
+
+            return Decimal(await OrganizationQuotaRepository(self._session).messages_since(org_id, month))
+        raise ValueError(f"unknown meter {meter}")
+
+    async def ensure_org_available(self, org_id: int, meter: str, *, extra: int = 0) -> None:
+        """Hard limit for a BILLED organization's plan. Unbilled (pre-billing)
+        organizations and plans without a limit for the meter are unrestricted."""
+        key = _METER_KEYS[meter]
+        effective = await self._entitlements.for_org(org_id)
+        if effective.source != "subscription":
+            return
+        limit = effective.limit(key)
+        if not limit:
+            return
+        current = await self._org_used(org_id, meter)
+        if (current + extra > Decimal(limit)) if extra else (current >= Decimal(limit)):
+            raise QuotaExceededError(_ORG_MESSAGES[key], limit=f"org_{key}")
+
+    async def ensure_project_org_available(self, project_id: int | None, meter: str, *, extra: int = 0) -> None:
+        """Gate for work done inside a project: applies the owning organization's
+        limit, if the project belongs to one."""
+        if project_id is None:
+            return
+        from app.services.organization_policy_service import OrganizationPolicyService
+
+        org = await OrganizationPolicyService(self._session).org_of_project(project_id)
+        if org is not None:
+            await self.ensure_org_available(org.id, meter, extra=extra)
+
+    async def ensure_user_orgs_available(self, user_id: int, meter: str) -> None:
+        """Gate for work with no project context (API-key calls): every billed
+        organization the caller belongs to must still have headroom."""
+        for org_id in await self._repo.org_ids_of_user(user_id):
+            await self.ensure_org_available(org_id, meter)

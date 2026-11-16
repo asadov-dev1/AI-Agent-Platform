@@ -86,6 +86,7 @@ class FileService:
         from app.services.usage_meter_service import UsageMeterService
 
         await UsageMeterService(self._session).ensure_available(user_id, "storage_bytes", extra=len(data))
+        await UsageMeterService(self._session).ensure_project_org_available(project_id, "storage_bytes", extra=len(data))
         inspected = inspect_upload(raw_filename, data)
         kind = media_kind(inspected.content_type)
         media_prefs = None

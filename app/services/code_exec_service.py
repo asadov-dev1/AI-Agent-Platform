@@ -46,6 +46,7 @@ class CodeExecService:
         from app.services.usage_meter_service import UsageMeterService
 
         await UsageMeterService(self._session).ensure_available(task.owner_id, "sandbox_seconds")
+        await UsageMeterService(self._session).ensure_project_org_available(project.project_id, "sandbox_seconds")
         try:
             spec = build_run_spec(profile, params)
         except RunProfileError as exc:

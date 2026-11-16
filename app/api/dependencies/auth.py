@@ -75,6 +75,7 @@ async def _authenticate_api_key(
 
     meter = UsageMeterService(session)
     await meter.ensure_available(user.id, "api_requests")
+    await meter.ensure_user_orgs_available(user.id, "api_requests")
     await meter.record_api_request(user.id, key.id)
     await session.commit()
     await api_key_usage.record(key.id, "requests")

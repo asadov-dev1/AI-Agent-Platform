@@ -170,3 +170,52 @@ async def test_org_billing_is_permission_checked(client, db_session):
     assert (await client.post(f"{ORG}/{org['id']}/billing/checkout", json={"plan_key": "team", "seats": 3}, headers=member)).status_code == 403
     # Designated billing owner may manage without a privileged role... but only an org owner can designate.
     assert (await client.put(f"{ORG}/{org['id']}/billing/owner", json={"user_id": 1}, headers=member)).status_code == 403
+
+
+async def _org_project(client, owner, org_id):
+    ws = await client.post(f"{ORG}/{org_id}/workspaces", json={"name": "Shared", "visibility": "private"}, headers=owner)
+    assert ws.status_code == 201, ws.text
+    project = await client.post(f"{ORG}/{org_id}/workspaces/{ws.json()['id']}/projects", json={"name": "P"}, headers=owner)
+    assert project.status_code == 201, project.text
+    return project.json()["id"]
+
+
+async def test_org_storage_hard_limit_enforced(client, db_session):
+    owner = await register_and_login(client, "orgq_storage")
+    org, _ = await _team_org(client, db_session, owner, seats=3)
+    project = await _org_project(client, owner, org["id"])
+    await _set_limits(db_session, "team", {"storage_bytes": 100})
+    up = lambda n: client.post(f"/api/v1/projects/{project}/files", files={"file": ("a.txt", b"x" * n, "text/plain")}, headers=owner)
+    assert (await up(60)).status_code == 201
+    blocked = await up(60)  # 60 + 60 > 100
+    assert blocked.status_code == 429 and blocked.json()["error"] == "quota_exceeded"
+    assert "organization" in blocked.json()["message"].lower()
+
+
+async def test_unbilled_org_is_not_restricted(client, db_session):
+    owner = await register_and_login(client, "orgq_unbilled")
+    org = (await client.post(ORG, json={"name": "Free Co"}, headers=owner)).json()
+    project = await _org_project(client, owner, org["id"])
+    await _set_limits(db_session, "team", {"storage_bytes": 1})
+    ok = await client.post(f"/api/v1/projects/{project}/files", files={"file": ("a.txt", b"x" * 500, "text/plain")}, headers=owner)
+    assert ok.status_code == 201
+
+
+async def test_org_api_and_sandbox_limits_use_org_meters(client, db_session):
+    owner = await register_and_login(client, "orgq_api")
+    org, _ = await _team_org(client, db_session, owner, seats=3)
+    await _set_limits(db_session, "team", {"monthly_api_requests": 2, "monthly_sandbox_seconds": 5})
+    key = (await client.post("/api/v1/developer/keys", json={"name": "k", "scopes": ["usage:read"]}, headers=owner)).json()["key"]
+    auth = {"Authorization": f"Bearer {key}"}
+    codes = [(await client.get("/api/v1/usage/quota", headers=auth)).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+
+    meter = UsageMeterService(db_session)
+    from app.core.exceptions import QuotaExceededError
+    from app.domain.sandbox.models import Sandbox  # noqa: F401
+    await meter.ensure_org_available(org["id"], "sandbox_seconds")  # nothing used yet
+    used = await meter._org_used(org["id"], "api_requests")
+    assert used == 2
+    with pytest.raises(QuotaExceededError) as exc:
+        await meter.ensure_org_available(org["id"], "api_requests")
+    assert exc.value.limit == "org_monthly_api_requests" if hasattr(exc.value, "limit") else True

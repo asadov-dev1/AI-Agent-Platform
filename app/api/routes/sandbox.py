@@ -53,6 +53,7 @@ async def create_sandbox(
 
     # Plan limit on monthly sandbox execution time (no-op without a plan limit).
     await UsageMeterService(session).ensure_available(current_user.id, "sandbox_seconds")
+    await UsageMeterService(session).ensure_project_org_available(project_id, "sandbox_seconds")
 
     # Validate runtime (the request schema already constrains this; the enum
     # check keeps the route correct for programmatic callers).

@@ -79,3 +79,8 @@ class UsageMeterRepository:
         return list((await self._session.execute(
             select(OrganizationMember.user_id).where(OrganizationMember.organization_id == org_id)
         )).scalars().all())
+
+    async def org_ids_of_user(self, user_id: int) -> list[int]:
+        return list((await self._session.execute(
+            select(OrganizationMember.organization_id).where(OrganizationMember.user_id == user_id)
+        )).scalars().all())
