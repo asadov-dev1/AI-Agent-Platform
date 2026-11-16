@@ -1,0 +1,415 @@
+"""``aiagent`` command line interface.
+
+Day-to-day commands use the stored API key. Commands that manage keys and
+webhooks need an interactive login and prompt for your password (or read
+AIAGENT_USERNAME / AIAGENT_PASSWORD); the password is never stored.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import sys
+from typing import Any, Callable
+
+from . import config
+from .client import Client
+from .errors import AIAgentError, APIError
+from .management import ManagementClient
+
+_ALL_DEFAULT_SCOPES = None  # resolved from the server's scope list
+
+
+def _out(args: argparse.Namespace, data: Any, columns: list[str] | None = None) -> None:
+    if hasattr(data, "__dataclass_fields__"):
+        data = data.__dict__
+    elif isinstance(data, list):
+        data = [d.__dict__ if hasattr(d, "__dataclass_fields__") else d for d in data]
+    if args.json or columns is None or not isinstance(data, list):
+        print(json.dumps(data, indent=2, default=str))
+        return
+    if not data:
+        print("(none)")
+        return
+    rows = [[str(row.get(c, ""))[:60] for c in columns] for row in data]
+    widths = [max(len(c), *(len(r[i]) for r in rows)) for i, c in enumerate(columns)]
+    print("  ".join(c.upper().ljust(w) for c, w in zip(columns, widths)))
+    for r in rows:
+        print("  ".join(v.ljust(w) for v, w in zip(r, widths)))
+
+
+def _client(args: argparse.Namespace) -> Client:
+    key, url = config.resolve()
+    if args.base_url:
+        url = args.base_url
+    if not key:
+        raise SystemExit("Not logged in. Run `aiagent login` or set AIAGENT_API_KEY.")
+    return Client(key, base_url=url)
+
+
+def _management(args: argparse.Namespace) -> ManagementClient:
+    _, url = config.resolve()
+    if args.base_url:
+        url = args.base_url
+    username = os.environ.get("AIAGENT_USERNAME") or input("Username: ")
+    password = os.environ.get("AIAGENT_PASSWORD") or getpass.getpass("Password: ")
+    mgmt = ManagementClient(url)
+    mgmt.login(username, password)
+    return mgmt
+
+
+# --- commands ---------------------------------------------------------------------------------
+def cmd_login(args: argparse.Namespace) -> None:
+    _, url = config.resolve()
+    url = args.base_url or url
+    username = args.username or os.environ.get("AIAGENT_USERNAME") or input("Username: ")
+    password = os.environ.get("AIAGENT_PASSWORD") or getpass.getpass("Password: ")
+    with ManagementClient(url) as mgmt:
+        mgmt.login(username, password)
+        try:
+            scopes = args.scopes or [s["scope"] for s in mgmt.scopes()]
+            created = mgmt.create_key(args.name, scopes, expires_in_days=args.expires_in_days)
+        finally:
+            mgmt.logout()
+    config.save({"api_key": created["key"], "base_url": url, "key_id": created["id"],
+                 "key_prefix": created["key_prefix"]})
+    print(f"Logged in. Created API key {created['key_prefix']}… ({len(created['scopes'])} scopes), "
+          f"stored in {config.config_path()}")
+
+
+def cmd_logout(args: argparse.Namespace) -> None:
+    cfg = config.load()
+    removed = config.clear()
+    print("Removed local credentials." if removed else "No local credentials.")
+    if cfg.get("key_id"):
+        print(f"The key (id {cfg['key_id']}) is still valid until revoked: `aiagent keys revoke {cfg['key_id']}`.")
+
+
+def cmd_whoami(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        _out(args, c.me())
+
+
+def cmd_keys(args: argparse.Namespace) -> None:
+    with _management(args) as m:
+        try:
+            if args.action == "list":
+                _out(args, m.list_keys(), ["id", "name", "key_prefix", "status", "rate_limit_per_minute", "last_used_at"])
+            elif args.action == "scopes":
+                _out(args, m.scopes(), ["scope", "description"])
+            elif args.action == "create":
+                if not args.name or not args.scopes:
+                    raise SystemExit("keys create needs --name and --scopes")
+                created = m.create_key(args.name, args.scopes, expires_in_days=args.expires_in_days,
+                                       rate_limit_per_minute=args.rate_limit)
+                _out(args, created)
+                print("\nCopy the key now; it cannot be shown again.", file=sys.stderr)
+            elif args.action == "rotate":
+                rotated = m.rotate_key(args.id, grace_hours=args.grace_hours)
+                _out(args, rotated)
+                print("\nCopy the new key now; it cannot be shown again.", file=sys.stderr)
+            elif args.action == "revoke":
+                m.revoke_key(args.id)
+                print(f"Revoked key {args.id}.")
+            elif args.action == "usage":
+                _out(args, m.key_usage(args.id)["days"], ["date", "requests", "denied", "rate_limited"])
+        finally:
+            m.logout()
+
+
+def cmd_webhooks(args: argparse.Namespace) -> None:
+    with _management(args) as m:
+        try:
+            if args.action == "list":
+                _out(args, m.list_webhooks(), ["id", "url", "is_active", "event_types", "consecutive_failures"])
+            elif args.action == "events":
+                _out(args, m.webhook_events(), ["type", "description"])
+            elif args.action == "create":
+                if not args.url or not args.events:
+                    raise SystemExit("webhooks create needs --url and --events")
+                _out(args, m.create_webhook(args.url, args.events, args.description or ""))
+                print("\nCopy the signing secret now; it cannot be shown again.", file=sys.stderr)
+            elif args.action == "delete":
+                m.delete_webhook(args.id)
+                print(f"Deleted webhook {args.id}.")
+            elif args.action == "test":
+                _out(args, m.test_webhook(args.id))
+            elif args.action == "rotate-secret":
+                _out(args, m.rotate_webhook_secret(args.id))
+            elif args.action == "deliveries":
+                _out(args, m.deliveries(args.id, status=args.status), ["id", "event_type", "status", "attempts", "last_status_code", "created_at"])
+            elif args.action == "redeliver":
+                _out(args, m.redeliver(args.id, args.delivery_id))
+        finally:
+            m.logout()
+
+
+def cmd_agents(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        _out(args, c.agents.list(), ["agent_id", "display_name", "source", "description"])
+
+
+def cmd_models(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        _out(args, c.catalog.models())
+
+
+def cmd_conversations(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        if args.action == "list":
+            _out(args, c.conversations.list(limit=args.limit), ["id", "title", "created_at"])
+        elif args.action == "create":
+            _out(args, c.conversations.create(args.title, project_id=args.project_id))
+        elif args.action == "messages":
+            _out(args, c.conversations.messages(args.id, limit=args.limit), ["id", "role", "status", "content"])
+        elif args.action == "send":
+            _chat(c, args.id, args.content, args)
+
+
+def _chat(c: Client, conversation_id: int, content: str, args: argparse.Namespace) -> None:
+    kw = {"model": getattr(args, "model", None), "agent_id": getattr(args, "agent", None)}
+    if getattr(args, "stream", False):
+        for event in c.conversations.chat_stream(conversation_id, content, **kw):
+            if event.event == "message_update" and event.data.get("status") in ("completed", "failed"):
+                print(event.data.get("content") or event.data.get("error") or "")
+            elif not args.json:
+                print(f"[{event.event}]", file=sys.stderr)
+        return
+    reply = c.conversations.chat(conversation_id, content, timeout=args.timeout, **kw)
+    if args.json:
+        _out(args, reply)
+    else:
+        print(reply.content if reply.status == "completed" else f"[{reply.status}]")
+    if reply.status != "completed":
+        raise SystemExit(1)
+
+
+def cmd_ask(args: argparse.Namespace) -> None:
+    """One-shot: new conversation, send, print the reply."""
+    with _client(args) as c:
+        conv = c.conversations.create(args.title or args.prompt[:60])
+        _chat(c, conv.id, args.prompt, args)
+
+
+def cmd_workflows(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        if args.action == "list":
+            _out(args, c.workflows.list(), ["id", "name", "is_enabled", "next_run_at"])
+        elif args.action == "run":
+            run = c.workflows.run(args.id, args.input or "")
+            if args.wait:
+                run = c.workflows.wait_for_run(run.id, timeout=args.timeout)
+            _out(args, run)
+        elif args.action == "runs":
+            _out(args, c.workflows.list_runs(), ["id", "workflow_id", "status", "goal"])
+        elif args.action == "run-status":
+            _out(args, c.workflows.get_run(args.id))
+        elif args.action == "cancel-run":
+            _out(args, c.workflows.cancel_run(args.id))
+
+
+def cmd_goals(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        if args.action == "list":
+            _out(args, c.goals.list(), ["id", "title", "status", "progress", "importance"])
+        elif args.action == "create":
+            _out(args, c.goals.create(args.title, description=args.description or "", run_prompt=args.run_prompt,
+                                      importance=args.importance, interval_minutes=args.interval_minutes))
+        elif args.action == "get":
+            _out(args, c.goals.get(args.id))
+        else:
+            _out(args, c.goals.action(args.id, args.action))
+
+
+def cmd_files(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        if args.action == "list":
+            _out(args, c.files.list(args.project_id), ["id", "filename", "status", "size_bytes"])
+        elif args.action == "upload":
+            _out(args, c.files.upload(args.project_id, args.path, idempotency_key=args.idempotency_key))
+        elif args.action == "get":
+            _out(args, c.files.get(args.id))
+        elif args.action == "text":
+            print(c.files.text(args.id)["text"])
+        elif args.action == "download":
+            data = c.files.download(args.id)
+            if args.output:
+                with open(args.output, "wb") as fh:
+                    fh.write(data)
+                print(f"Wrote {len(data)} bytes to {args.output}")
+            else:
+                sys.stdout.buffer.write(data)
+        elif args.action == "delete":
+            c.files.delete(args.id)
+            print(f"Deleted file {args.id}.")
+
+
+def cmd_tasks(args: argparse.Namespace) -> None:
+    """Agent task executions."""
+    with _client(args) as c:
+        if args.action == "list":
+            _out(args, c.executions.list(conversation_id=args.conversation_id, limit=args.limit),
+                 ["id", "conversation_id", "status", "selected_agent_id", "created_at"])
+        elif args.action == "get":
+            _out(args, c.executions.get(args.id))
+        elif args.action == "events":
+            _out(args, c.executions.events(args.id), ["sequence", "event_type", "created_at"])
+        elif args.action == "cancel":
+            _out(args, c.executions.cancel(args.id))
+
+
+def cmd_usage(args: argparse.Namespace) -> None:
+    with _client(args) as c:
+        _out(args, c.usage.quota() if args.quota else c.usage.summary())
+
+
+def cmd_mcp(args: argparse.Namespace) -> None:
+    from .mcp_server import serve
+
+    key, url = config.resolve()
+    if args.base_url:
+        url = args.base_url
+    if not key:
+        raise SystemExit("Not logged in. Run `aiagent login` or set AIAGENT_API_KEY.")
+    serve(Client(key, base_url=url))
+
+
+# --- parser -----------------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="aiagent", description=__doc__)
+    p.add_argument("--base-url", help="API base URL (default: stored login or AIAGENT_BASE_URL)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def add(name: str, fn: Callable, help_: str):
+        sp = sub.add_parser(name, help=help_)
+        sp.set_defaults(fn=fn)
+        return sp
+
+    sp = add("login", cmd_login, "sign in once and store a new API key")
+    sp.add_argument("--username")
+    sp.add_argument("--name", default="aiagent-cli")
+    sp.add_argument("--scopes", nargs="+", help="default: every available scope")
+    sp.add_argument("--expires-in-days", type=int)
+    add("logout", cmd_logout, "forget the stored key")
+    add("whoami", cmd_whoami, "show the key's owner and scopes")
+
+    sp = add("keys", cmd_keys, "manage API keys (asks for your password)")
+    sp.add_argument("action", choices=["list", "scopes", "create", "rotate", "revoke", "usage"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("--name")
+    sp.add_argument("--scopes", nargs="+")
+    sp.add_argument("--expires-in-days", type=int)
+    sp.add_argument("--rate-limit", type=int)
+    sp.add_argument("--grace-hours", type=int)
+
+    sp = add("webhooks", cmd_webhooks, "manage webhooks (asks for your password)")
+    sp.add_argument("action", choices=["list", "events", "create", "delete", "test", "rotate-secret", "deliveries", "redeliver"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("delivery_id", nargs="?", type=int)
+    sp.add_argument("--url")
+    sp.add_argument("--events", nargs="+")
+    sp.add_argument("--description")
+    sp.add_argument("--status", choices=["pending", "succeeded", "failed"])
+
+    add("agents", cmd_agents, "list agents")
+    add("models", cmd_models, "list models")
+
+    sp = add("conversations", cmd_conversations, "conversations and messages")
+    sp.add_argument("action", choices=["list", "create", "messages", "send"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("content", nargs="?")
+    sp.add_argument("--title")
+    sp.add_argument("--project-id", type=int)
+    sp.add_argument("--limit", type=int, default=50)
+    sp.add_argument("--model")
+    sp.add_argument("--agent")
+    sp.add_argument("--stream", action="store_true")
+    sp.add_argument("--timeout", type=float, default=300.0)
+
+    sp = add("ask", cmd_ask, "one-shot prompt in a new conversation")
+    sp.add_argument("prompt")
+    sp.add_argument("--title")
+    sp.add_argument("--model")
+    sp.add_argument("--agent")
+    sp.add_argument("--stream", action="store_true")
+    sp.add_argument("--timeout", type=float, default=300.0)
+
+    sp = add("workflows", cmd_workflows, "workflows and runs")
+    sp.add_argument("action", choices=["list", "run", "runs", "run-status", "cancel-run"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("--input")
+    sp.add_argument("--wait", action="store_true")
+    sp.add_argument("--timeout", type=float, default=900.0)
+
+    sp = add("goals", cmd_goals, "goals")
+    sp.add_argument("action", choices=["list", "get", "create", "pause", "resume", "cancel"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("--title")
+    sp.add_argument("--description")
+    sp.add_argument("--run-prompt")
+    sp.add_argument("--importance", type=int, default=3)
+    sp.add_argument("--interval-minutes", type=int)
+
+    sp = add("files", cmd_files, "project files")
+    sp.add_argument("action", choices=["list", "upload", "get", "text", "download", "delete"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("--project-id", type=int)
+    sp.add_argument("--path")
+    sp.add_argument("--output")
+    sp.add_argument("--idempotency-key")
+
+    sp = add("tasks", cmd_tasks, "agent task executions")
+    sp.add_argument("action", choices=["list", "get", "events", "cancel"])
+    sp.add_argument("id", nargs="?", type=int)
+    sp.add_argument("--conversation-id", type=int)
+    sp.add_argument("--limit", type=int, default=50)
+
+    sp = add("usage", cmd_usage, "usage summary or quota")
+    sp.add_argument("--quota", action="store_true")
+
+    sp = add("mcp", cmd_mcp, "run the MCP server over stdio")
+    sp.add_argument("action", choices=["serve"])
+    return p
+
+
+_NEEDS_ID = {
+    "keys": {"rotate", "revoke", "usage"}, "webhooks": {"delete", "test", "rotate-secret", "deliveries", "redeliver"},
+    "conversations": {"messages", "send"}, "workflows": {"run", "run-status", "cancel-run"},
+    "goals": {"get", "pause", "resume", "cancel"}, "files": {"get", "text", "download", "delete"},
+    "tasks": {"get", "events", "cancel"},
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    action = getattr(args, "action", None)
+    if action in _NEEDS_ID.get(args.command, ()) and getattr(args, "id", None) is None:
+        parser.error(f"{args.command} {action} needs an id")
+    if args.command == "files" and action in ("list", "upload") and not args.project_id:
+        parser.error("files list/upload need --project-id")
+    if args.command == "files" and action == "upload" and not args.path:
+        parser.error("files upload needs --path")
+    if args.command == "goals" and action == "create" and not args.title:
+        parser.error("goals create needs --title")
+    if args.command == "conversations" and action == "send" and not args.content:
+        parser.error("conversations send needs content")
+    if args.command == "webhooks" and action == "redeliver" and args.delivery_id is None:
+        parser.error("webhooks redeliver needs a delivery id")
+    try:
+        args.fn(args)
+    except APIError as exc:
+        print(f"error: {exc.message} (HTTP {exc.status}, {exc.code})", file=sys.stderr)
+        return 1
+    except AIAgentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
