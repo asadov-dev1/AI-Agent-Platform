@@ -16,6 +16,9 @@ class LoginRequest(BaseModel):
     # Optional: binds the new refresh session to this installation so
     # revoking the device also ends the session.
     device: DeviceIdentity | None = None
+    # Required only when the account has multi-factor authentication on:
+    # a 6-digit TOTP code or a single-use recovery code.
+    mfa_code: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class RefreshRequest(BaseModel):

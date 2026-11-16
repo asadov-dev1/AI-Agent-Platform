@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.audit.models import AuditLog
@@ -27,8 +27,11 @@ class AuditLogRepository:
         action: str | None = None,
         outcome: str | None = None,
         since: datetime | None = None,
+        organization_id: int | None = None,
     ) -> list[AuditLog]:
         statement = select(AuditLog)
+        if organization_id is not None:
+            statement = statement.where(AuditLog.organization_id == organization_id)
         if before_id is not None:
             statement = statement.where(AuditLog.id < before_id)
         if actor_user_id is not None:
@@ -43,3 +46,15 @@ class AuditLogRepository:
             statement.order_by(AuditLog.id.desc()).limit(limit)
         )
         return list(result.scalars().all())
+
+    async def activity_by_actor(self, organization_id: int, since: datetime) -> list[tuple[int, int, datetime]]:
+        """(actor_user_id, event count, last event) per member since ``since``."""
+        rows = await self._session.execute(
+            select(AuditLog.actor_user_id, func.count(AuditLog.id), func.max(AuditLog.created_at))
+            .where(
+                AuditLog.organization_id == organization_id, AuditLog.actor_user_id.is_not(None),
+                AuditLog.created_at >= since,
+            )
+            .group_by(AuditLog.actor_user_id)
+        )
+        return [(a, c, m) for a, c, m in rows.all()]

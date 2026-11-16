@@ -54,3 +54,7 @@ from app.domain.developer.models import ApiKey, WebhookDelivery, WebhookEndpoint
 from app.domain.marketplace.models import (  # noqa: F401
     Install, IntegrationCredential, Listing, ModerationEvent, Publisher, Review, UsageEvent, Version,
 )
+from app.domain.organizations.models import (  # noqa: F401
+    Organization, OrganizationInvitation, OrganizationMember, OrganizationPolicyEntry,
+    OrganizationQuota, OrganizationShare, OrganizationSsoConfig, SsoIdentity, UserMfa,
+)

@@ -2,6 +2,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.org_scope import shared_visible_ids
 from app.domain.agents.models import (
     AgentInstall,
     AgentReviewStatus,
@@ -52,7 +53,11 @@ class AgentRepository:
         result = await self._session.execute(
             select(CustomAgent).where(
                 CustomAgent.id == agent_id,
-                or_(CustomAgent.owner_id == user_id, and_(*_PUBLISHED, installed)),
+                or_(
+                    CustomAgent.owner_id == user_id,
+                    and_(*_PUBLISHED, installed),
+                    CustomAgent.id.in_(shared_visible_ids(user_id, "agent")),
+                ),
             )
         )
         return result.scalar_one_or_none()
@@ -66,6 +71,14 @@ class AgentRepository:
     async def list_owned(self, owner_id: int) -> list[CustomAgent]:
         result = await self._session.execute(
             select(CustomAgent).where(CustomAgent.owner_id == owner_id).order_by(CustomAgent.id.desc())
+        )
+        return list(result.scalars().all())
+
+    async def list_org_shared(self, user_id: int) -> list[CustomAgent]:
+        result = await self._session.execute(
+            select(CustomAgent)
+            .where(CustomAgent.id.in_(shared_visible_ids(user_id, "agent")))
+            .order_by(CustomAgent.id.desc())
         )
         return list(result.scalars().all())
 

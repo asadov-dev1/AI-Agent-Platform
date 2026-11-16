@@ -1,7 +1,20 @@
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.conversations.models import Conversation
+from app.domain.workspaces.models import Project, Workspace
+from app.repositories.org_scope import org_visible
+
+def _tenant_visible(user_id: int):
+    """A conversation inside an organization's project is reachable only
+    while its owner is still an active member of that organization."""
+    org_of_conversation = (
+        select(Workspace.organization_id)
+        .join(Project, Project.workspace_id == Workspace.id)
+        .where(Project.id == Conversation.project_id)
+        .scalar_subquery()
+    )
+    return or_(Conversation.project_id.is_(None), org_visible(org_of_conversation, user_id))
 
 
 class ConversationRepository:
@@ -25,6 +38,7 @@ class ConversationRepository:
             select(Conversation).where(
                 Conversation.id == conversation_id,
                 Conversation.user_id == user_id,
+                _tenant_visible(user_id),
             )
         )
         return result.scalar_one_or_none()
@@ -41,7 +55,9 @@ class ConversationRepository:
         created_at can tie and would skip or repeat rows across pages.
         `limit` is required on purpose, so a caller cannot forget it.
         """
-        statement = select(Conversation).where(Conversation.user_id == user_id)
+        statement = select(Conversation).where(
+            Conversation.user_id == user_id, _tenant_visible(user_id)
+        )
         if before_id is not None:
             statement = statement.where(Conversation.id < before_id)
         result = await self._session.execute(
@@ -54,7 +70,8 @@ class ConversationRepository:
     ) -> list[Conversation]:
         """One page of the user's conversations in a specific project, newest first."""
         statement = select(Conversation).where(
-            Conversation.user_id == user_id, Conversation.project_id == project_id
+            Conversation.user_id == user_id, Conversation.project_id == project_id,
+            _tenant_visible(user_id),
         )
         if before_id is not None:
             statement = statement.where(Conversation.id < before_id)

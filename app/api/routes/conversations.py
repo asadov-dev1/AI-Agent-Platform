@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
 from app.database.session import get_db_session
 from app.domain.users.models import User
+from app.services.organization_policy_service import OrganizationPolicyService
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
 from app.repositories.workspace_repository import ProjectRepository
@@ -40,6 +41,7 @@ async def create_conversation(
         project = await ProjectRepository(session).get_accessible(project_id, current_user.id)
         if project is None:
             raise NotFoundError("Project not found")
+        await OrganizationPolicyService(session).ensure_can_write(current_user.id, project_id)
 
     conversation = await _service(session).create_conversation(
         current_user.id, payload.title, project_id=project_id

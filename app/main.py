@@ -14,6 +14,7 @@ from app.api.routes import (
     agents,
     approvals,
     auth,
+    auth_security,
     browser,
     developer,
     developer_webhooks,
@@ -35,6 +36,7 @@ from app.api.routes import (
     memory,
     metrics,
     notifications,
+    organizations,
     prometheus,
     realtime,
     research,
@@ -145,12 +147,15 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(auth_security.router)
     app.include_router(catalog.router)
     app.include_router(conversations.router)
     app.include_router(chat.router)
     app.include_router(realtime.router)
     app.include_router(executions.router)
     app.include_router(metrics.router)
+    app.include_router(organizations.router)
+    app.include_router(organizations.invitations_router)
     app.include_router(workspaces.router)
     app.include_router(workspaces.project_router)
     app.include_router(sandbox.router)

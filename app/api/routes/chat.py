@@ -20,6 +20,7 @@ from app.repositories.task_analysis_repository import TaskAnalysisRepository
 from app.schemas.chat import MessageResponse, SendMessageRequest
 from app.repositories.file_repository import FileRepository
 from app.services.agent_catalog_service import AgentCatalogService
+from app.services.organization_policy_service import OrganizationPolicyService
 from app.services.chat_service import ChatService
 from app.services.quota_service import QuotaService
 from app.workers.queue import CeleryTaskQueue
@@ -64,6 +65,7 @@ async def send_message(
         agent_catalog=AgentCatalogService(session, _settings),
         file_repository=FileRepository(session),
         max_attachments=_settings.max_attachments_per_message,
+        org_policy=OrganizationPolicyService(session),
     )
     pending_reply = await service.send_message(
         conversation_id,

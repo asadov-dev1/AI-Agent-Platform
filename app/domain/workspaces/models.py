@@ -33,11 +33,25 @@ class Workspace(Base):
     __tablename__ = "workspaces"
     __table_args__ = (
         Index("ix_workspaces_owner_id_created_at", "owner_id", "created_at"),
+        Index("ix_workspaces_organization_id", "organization_id"),
+        CheckConstraint("visibility IN ('private','organization')", name="ck_workspaces_visibility"),
+        CheckConstraint(
+            "organization_id IS NOT NULL OR visibility = 'private'", name="ck_workspaces_visibility_needs_org"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # NULL = an individual (personal) workspace: behaviour unchanged.
+    organization_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=True
+    )
+    # 'organization' = every org member is materialised as a member
+    # (see OrganizationWorkspaceService); 'private' = explicit members only.
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="private", server_default="private"
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(1000), nullable=True)

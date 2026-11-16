@@ -48,6 +48,7 @@ async def list_agents(
     for source, agents in (
         ("custom", await repo.list_owned(current_user.id)),
         ("installed", await repo.list_installed(current_user.id)),
+        ("shared", await repo.list_org_shared(current_user.id)),
     ):
         entries.extend(
             AgentCatalogEntry(

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from app.core.config import Settings
-from app.core.exceptions import AuthenticationError, TokenReuseDetectedError, UsernameTakenError
+from app.core.exceptions import AuthenticationError, MfaCodeRequiredError, TokenReuseDetectedError, UsernameTakenError, SessionPolicyExpiredError
 from app.core.logging import get_logger
 from app.schemas.devices import DeviceIdentity
 from app.core.security import (
@@ -38,7 +38,11 @@ class AuthenticationService:
         refresh_token_repository: RefreshTokenRepository,
         settings: Settings,
         device_repository: DeviceRepository | None = None,
+        mfa_service=None,
+        organization_repository=None,
     ):
+        self._mfa = mfa_service
+        self._orgs = organization_repository
         self._devices = device_repository
         self._users = user_repository
         self._refresh_tokens = refresh_token_repository
@@ -81,7 +85,8 @@ class AuthenticationService:
         return access_token, raw_refresh_token
 
     async def login(
-        self, username: str, password: str, device: DeviceIdentity | None = None
+        self, username: str, password: str, device: DeviceIdentity | None = None,
+        mfa_code: str | None = None,
     ) -> tuple[str, str]:
         user = await self._users.get_by_username(username)
         if user is None or not await verify_password_async(password, user.password_hash):
@@ -92,6 +97,13 @@ class AuthenticationService:
         if not user.is_active:
             logger.warning("login_failed_inactive_account", extra={"user_id": user.id})
             raise AuthenticationError("Account is disabled")
+
+        if self._mfa is not None and await self._mfa.is_enabled(user.id):
+            if not mfa_code:
+                raise MfaCodeRequiredError()
+            if not await self._mfa.verify_login(user.id, mfa_code):
+                logger.warning("login_failed_invalid_mfa_code", extra={"user_id": user.id})
+                raise AuthenticationError("Invalid verification code")
 
         logger.info("login_succeeded", extra={"user_id": user.id})
         # A fresh login starts a NEW token family -- rotation chains
@@ -150,6 +162,18 @@ class AuthenticationService:
         if user is None or not user.is_active:
             logger.warning("refresh_token_user_inactive", extra={"user_id": stored.user_id})
             raise AuthenticationError("Account is inactive or does not exist")
+
+        if self._orgs is not None:
+            # Organization session policy: the strictest max age across the
+            # user's active organizations bounds the whole refresh family,
+            # measured from the original login (the family's first token).
+            limit_hours = await self._orgs.min_session_age_hours(stored.user_id)
+            if limit_hours is not None:
+                started = await self._refresh_tokens.family_started_at(stored.token_family_id)
+                if started is not None and started + timedelta(hours=limit_hours) < datetime.now(timezone.utc):
+                    await self._refresh_tokens.revoke_family(stored.token_family_id)
+                    logger.info("refresh_denied_org_session_limit", extra={"user_id": stored.user_id})
+                    raise SessionPolicyExpiredError()
 
         if stored.device_id is not None and (
             self._devices is None or await self._devices.get_active_by_id(stored.device_id) is None

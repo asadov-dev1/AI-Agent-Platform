@@ -59,6 +59,7 @@ class ChatService:
         agent_catalog=None,
         file_repository=None,
         max_attachments: int = 5,
+        org_policy=None,
     ):
         self._session = session
         self._conversations = conversation_repository
@@ -77,6 +78,7 @@ class ChatService:
         self._agent_catalog = agent_catalog
         self._files = file_repository
         self._max_attachments = max_attachments
+        self._org_policy = org_policy
 
     async def send_message(
         self,
@@ -129,6 +131,13 @@ class ChatService:
         # call (the Task Analyzer below is one) is made.
         if self._quota is not None:
             await self._quota.ensure_within_quota(user_id)
+        # Organization projects add tenant rules on top of the personal
+        # quota: live membership, write access, MFA, agent allowlist and
+        # team quotas. A no-op for personal projects.
+        if self._org_policy is not None:
+            await self._org_policy.ensure_can_chat(
+                user_id, conversation.project_id, preferred_agent_id
+            )
 
         user_message = await self._messages.add(
             conversation_id=conversation_id,
@@ -171,6 +180,13 @@ class ChatService:
             pinned = await self._agent_catalog.default_model_for(preferred_agent_id, user_id)
             if pinned and self._model_router.is_allowed_model(pinned):
                 agent_default_model = pinned
+        if self._org_policy is not None:
+            # Raising discards the request's uncommitted writes (the
+            # session is closed without commit), exactly like the
+            # analysis-failure path above.
+            await self._org_policy.ensure_agent_for_project(
+                conversation.project_id, selected_agent.id
+            )
         selected_model = (
             preferred_model or agent_default_model or self._model_router.select(analysis_result)
         )

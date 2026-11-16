@@ -118,6 +118,7 @@ class AgentCatalogService:
         for custom in [
             *await self._repo.list_owned(user_id),
             *await self._repo.list_installed(user_id),
+            *await self._repo.list_org_shared(user_id),
         ]:
             if custom.id not in seen:
                 seen.add(custom.id)

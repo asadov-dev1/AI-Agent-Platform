@@ -109,3 +109,25 @@ class ProviderTimeoutError(ProviderError):
 class DatabaseUnavailableError(AppError):
     status_code = 503
     error_code = "database_unavailable"
+
+
+class MfaRequiredError(AuthorizationError):
+    """The organization requires a second factor the caller has not enrolled."""
+
+    error_code = "mfa_required"
+
+
+class MfaCodeRequiredError(AuthenticationError):
+    """Password was correct but the account has a second factor: the
+    client must resubmit the login with ``mfa_code``."""
+
+    error_code = "mfa_code_required"
+
+
+class SessionPolicyExpiredError(AuthenticationError):
+    """The session outlived an organization's maximum session age."""
+
+    error_code = "session_expired_by_policy"
+
+    def __init__(self, message: str = "Your session expired under your organization's security policy. Sign in again."):
+        super().__init__(message)

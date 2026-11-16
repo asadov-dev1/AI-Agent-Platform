@@ -26,6 +26,7 @@ from app.schemas.workspaces import (
     WorkspaceUpdateRequest,
 )
 from app.core.exceptions import NotFoundError, ValidationAppError
+from app.domain.workspaces.models import Workspace
 
 router = APIRouter(prefix="/api/v1/workspaces", tags=["workspaces"])
 _settings = get_settings()
@@ -45,6 +46,17 @@ def _project_service(session: AsyncSession) -> ProjectRepository:
 
 def _project_member_service(session: AsyncSession) -> ProjectMemberRepository:
     return ProjectMemberRepository(session)
+
+
+async def _require_org_member(session: AsyncSession, organization_id: int | None, user_id: int) -> None:
+    """Tenant boundary: an organization's workspaces and projects admit
+    only active members of that organization, whoever is adding them."""
+    if organization_id is None:
+        return
+    from app.repositories.organization_repository import OrganizationMemberRepository
+
+    if await OrganizationMemberRepository(session).get(organization_id, user_id) is None:
+        raise ValidationAppError("Only members of the organization can be added to its workspaces")
 
 
 # Workspace endpoints
@@ -188,6 +200,8 @@ async def add_workspace_member(
     user = await user_repo.get_by_id(payload.user_id)
     if user is None:
         raise NotFoundError("User not found")
+
+    await _require_org_member(session, workspace.organization_id, payload.user_id)
 
     member = await _workspace_member_service(session).add(
         workspace_id=workspace_id,
@@ -387,6 +401,9 @@ async def add_project_member(
     user = await user_repo.get_by_id(payload.user_id)
     if user is None:
         raise NotFoundError("User not found")
+
+    project_workspace = await session.get(Workspace, project.workspace_id)
+    await _require_org_member(session, project_workspace.organization_id, payload.user_id)
 
     member = await _project_member_service(session).add(
         project_id=project_id,

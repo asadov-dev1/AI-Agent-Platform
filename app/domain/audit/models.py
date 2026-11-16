@@ -25,11 +25,18 @@ class AuditLog(Base):
         Index("ix_audit_logs_actor_user_id_id", "actor_user_id", "id"),
         Index("ix_audit_logs_action_id", "action", "id"),
         Index("ix_audit_logs_created_at", "created_at"),
+        Index("ix_audit_logs_organization_id_id", "organization_id", "id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     actor_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Set for organization-scoped events (the org audit trail reads only
+    # rows carrying its own id). SET NULL would detach history from its
+    # tenant, so deletion of an org is soft (status) and never cascades here.
+    organization_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=True
     )
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     resource_type: Mapped[str | None] = mapped_column(String(64), nullable=True)

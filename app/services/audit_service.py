@@ -39,6 +39,7 @@ class AuditService:
         action: str,
         *,
         actor_user_id: int | None = None,
+        organization_id: int | None = None,
         outcome: str = SUCCESS,
         resource_type: str | None = None,
         resource_id: int | str | None = None,
@@ -48,6 +49,7 @@ class AuditService:
         request_id = request_id_var.get()
         entry = await self._repo.add(
             actor_user_id=actor_user_id,
+            organization_id=organization_id,
             action=action[:64],
             resource_type=resource_type,
             resource_id=None if resource_id is None else str(resource_id)[:64],
@@ -62,6 +64,7 @@ class AuditService:
                 "audit_action": action,
                 "audit_outcome": outcome,
                 "actor_user_id": actor_user_id,
+                "organization_id": organization_id,
                 "resource_type": resource_type,
                 "resource_id": entry.resource_id,
             },

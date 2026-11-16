@@ -1,6 +1,7 @@
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.org_scope import org_visible
 from app.domain.workspaces.models import (
     Project,
     ProjectMember,
@@ -51,6 +52,7 @@ class WorkspaceRepository:
             select(Workspace).where(
                 Workspace.id == workspace_id,
                 Workspace.owner_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
             )
         )
         return result.scalar_one_or_none()
@@ -65,6 +67,7 @@ class WorkspaceRepository:
             .where(
                 Workspace.id == workspace_id,
                 WorkspaceMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
             )
         )
         return result.scalar_one_or_none()
@@ -78,7 +81,10 @@ class WorkspaceRepository:
         statement = (
             select(Workspace)
             .join(WorkspaceMember, Workspace.id == WorkspaceMember.workspace_id)
-            .where(WorkspaceMember.user_id == user_id)
+            .where(
+                WorkspaceMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
+            )
         )
         if before_id is not None:
             statement = statement.where(Workspace.id < before_id)
@@ -204,9 +210,12 @@ class ProjectRepository:
         from sqlalchemy import select
 
         result = await self._session.execute(
-            select(Project).where(
+            select(Project)
+            .join(Workspace, Workspace.id == Project.workspace_id)
+            .where(
                 Project.id == project_id,
                 Project.owner_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
             )
         )
         return result.scalar_one_or_none()
@@ -218,9 +227,11 @@ class ProjectRepository:
         result = await self._session.execute(
             select(Project)
             .join(ProjectMember, Project.id == ProjectMember.project_id)
+            .join(Workspace, Workspace.id == Project.workspace_id)
             .where(
                 Project.id == project_id,
                 ProjectMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
             )
         )
         return result.scalar_one_or_none()
@@ -234,9 +245,11 @@ class ProjectRepository:
         statement = (
             select(Project)
             .join(ProjectMember, Project.id == ProjectMember.project_id)
+            .join(Workspace, Workspace.id == Project.workspace_id)
             .where(
                 Project.workspace_id == workspace_id,
                 ProjectMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
             )
         )
         if before_id is not None:
@@ -255,7 +268,11 @@ class ProjectRepository:
         statement = (
             select(Project)
             .join(ProjectMember, Project.id == ProjectMember.project_id)
-            .where(ProjectMember.user_id == user_id)
+            .join(Workspace, Workspace.id == Project.workspace_id)
+            .where(
+                ProjectMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
+            )
         )
         if before_id is not None:
             statement = statement.where(Project.id < before_id)
@@ -311,21 +328,28 @@ class ProjectMemberRepository:
         return member
 
     async def get(self, project_id: int, user_id: int) -> ProjectMember | None:
+        """The caller's membership, only while the project's organization
+        (if any) still admits them -- a stale row never grants access."""
         result = await self._session.execute(
-            select(ProjectMember).where(
+            select(ProjectMember)
+            .join(Project, Project.id == ProjectMember.project_id)
+            .join(Workspace, Workspace.id == Project.workspace_id)
+            .where(
                 ProjectMember.project_id == project_id,
                 ProjectMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
             )
         )
         return result.scalar_one_or_none()
 
     async def remove(self, project_id: int, user_id: int) -> bool:
-        member = await self.get(project_id, user_id)
-        if member is None:
-            return False
-        await self._session.delete(member)
+        result = await self._session.execute(
+            delete(ProjectMember).where(
+                ProjectMember.project_id == project_id, ProjectMember.user_id == user_id
+            )
+        )
         await self._session.flush()
-        return True
+        return result.rowcount > 0
 
     async def list_for_project(self, project_id: int) -> list[ProjectMember]:
         result = await self._session.execute(

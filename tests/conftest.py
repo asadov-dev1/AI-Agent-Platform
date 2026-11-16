@@ -68,6 +68,14 @@ def _isolated_file_storage(tmp_path, monkeypatch):
 # see their data) must clean up explicitly, because there is no enclosing
 # transaction to roll back.
 _TEST_TABLES = (
+    "organization_shares",
+    "organization_invitations",
+    "organization_policy_entries",
+    "organization_quotas",
+    "organization_sso_configs",
+    "sso_identities",
+    "organization_members",
+    "user_mfa",
     "audit_logs",
     "notifications",
     "user_quotas",

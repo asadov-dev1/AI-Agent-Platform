@@ -18,26 +18,31 @@ class SecretBoxError(Exception):
     pass
 
 
-def _fernet(settings: Settings) -> Fernet:
-    if settings.marketplace_encryption_key:
+_DEFAULT_PURPOSE = "marketplace-integration-credential"
+
+
+def _fernet(settings: Settings, purpose: str = _DEFAULT_PURPOSE) -> Fernet:
+    if settings.marketplace_encryption_key and purpose == _DEFAULT_PURPOSE:
         try:
             return Fernet(settings.marketplace_encryption_key.encode())
         except ValueError as exc:
             raise SecretBoxError("MARKETPLACE_ENCRYPTION_KEY is not a valid Fernet key") from exc
     derived = HKDF(
         algorithm=hashes.SHA256(), length=32, salt=None,
-        info=b"ai-agent-platform/marketplace-integration-credential/v1",
+        info=f"ai-agent-platform/{purpose}/v1".encode(),
     ).derive(settings.app_secret_key.encode())
     return Fernet(base64.urlsafe_b64encode(derived))
 
 
-def seal(settings: Settings, payload: dict) -> str:
-    return _fernet(settings).encrypt(json.dumps(payload).encode()).decode()
+def seal(settings: Settings, payload: dict, purpose: str = _DEFAULT_PURPOSE) -> str:
+    """``purpose`` selects an independent HKDF-derived key, so a secret
+    sealed for one use (MFA, SSO) can never be opened as another."""
+    return _fernet(settings, purpose).encrypt(json.dumps(payload).encode()).decode()
 
 
-def unseal(settings: Settings, ciphertext: str) -> dict:
+def unseal(settings: Settings, ciphertext: str, purpose: str = _DEFAULT_PURPOSE) -> dict:
     try:
-        return json.loads(_fernet(settings).decrypt(ciphertext.encode()))
+        return json.loads(_fernet(settings, purpose).decrypt(ciphertext.encode()))
     except (InvalidToken, ValueError) as exc:
         raise SecretBoxError("Stored credentials cannot be decrypted; reconnect the integration") from exc
 

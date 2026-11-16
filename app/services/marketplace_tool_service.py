@@ -95,6 +95,11 @@ class MarketplaceToolService:
         validate_input(content.get("input_schema") or {}, data)
         if await ProjectRepository(self._session).get_accessible(project_id, user_id) is None:
             raise NotFoundError("Project not found")
+        from app.services.organization_policy_service import OrganizationPolicyService
+
+        await OrganizationPolicyService(self._session).ensure_integration_allowed(
+            user_id, project_id, f"marketplace:{listing.slug}"
+        )
         running = (await self._session.execute(
             select(func.count()).select_from(Sandbox).where(
                 Sandbox.user_id == user_id,

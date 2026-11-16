@@ -6,7 +6,9 @@ from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.rate_limit import rate_limiter
 from app.cache import token_revocation
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AuthenticationError, TokenReuseDetectedError
+from app.core.exceptions import (
+    AuthenticationError, MfaCodeRequiredError, SessionPolicyExpiredError, TokenReuseDetectedError,
+)
 from app.core.permissions import permissions_for_role
 from app.core.security import decode_access_token
 from app.database.session import get_db_session
@@ -16,6 +18,8 @@ from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.admin import MeResponse
 from app.schemas.auth import LoginRequest, RefreshRequest, RegisterRequest, TokenResponse
+from app.repositories.organization_repository import OrganizationRepository
+from app.services.mfa_service import MfaService
 from app.services.audit_service import FAILURE, AuditService
 from app.services.authentication_service import AuthenticationService
 
@@ -28,7 +32,7 @@ _bearer = HTTPBearer()
 def _service(session: AsyncSession, settings: Settings) -> AuthenticationService:
     return AuthenticationService(
         UserRepository(session), RefreshTokenRepository(session), settings,
-        DeviceRepository(session),
+        DeviceRepository(session), MfaService(session, settings), OrganizationRepository(session),
     )
 
 
@@ -64,8 +68,10 @@ async def login(
     service = _service(session, settings)
     try:
         access_token, refresh_token = await service.login(
-            payload.username, payload.password, payload.device
+            payload.username, payload.password, payload.device, payload.mfa_code
         )
+    except MfaCodeRequiredError:
+        raise  # not a failure: the client resubmits with the code
     except AuthenticationError:
         # Audited and committed before the 401 propagates. The submitted
         # username is deliberately not stored: on a failed login it is
@@ -95,6 +101,9 @@ async def refresh(
     service = _service(session, settings)
     try:
         access_token, new_refresh_token = await service.refresh(payload.refresh_token)
+    except SessionPolicyExpiredError:
+        await session.commit()  # persists the family revocation
+        raise
     except TokenReuseDetectedError:
         # The service has just revoked the whole token family. Without this
         # commit the session is discarded with the failed request and the

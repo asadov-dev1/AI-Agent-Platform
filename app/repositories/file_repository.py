@@ -2,7 +2,8 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.files.models import FileStatus, MessageAttachment, ProjectFile
-from app.domain.workspaces.models import ProjectMember
+from app.domain.workspaces.models import Project, ProjectMember, Workspace
+from app.repositories.org_scope import org_visible
 
 
 class FileRepository:
@@ -40,7 +41,12 @@ class FileRepository:
         result = await self._session.execute(
             select(ProjectFile, ProjectMember.role)
             .join(ProjectMember, ProjectMember.project_id == ProjectFile.project_id)
-            .where(ProjectFile.id == file_id, ProjectMember.user_id == user_id)
+            .join(Project, Project.id == ProjectFile.project_id)
+            .join(Workspace, Workspace.id == Project.workspace_id)
+            .where(
+                ProjectFile.id == file_id, ProjectMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
+            )
         )
         row = result.one_or_none()
         return None if row is None else (row[0], row[1])
@@ -51,7 +57,12 @@ class FileRepository:
         result = await self._session.execute(
             select(ProjectFile)
             .join(ProjectMember, ProjectMember.project_id == ProjectFile.project_id)
-            .where(ProjectFile.id.in_(file_ids), ProjectMember.user_id == user_id)
+            .join(Project, Project.id == ProjectFile.project_id)
+            .join(Workspace, Workspace.id == Project.workspace_id)
+            .where(
+                ProjectFile.id.in_(file_ids), ProjectMember.user_id == user_id,
+                org_visible(Workspace.organization_id, user_id),
+            )
         )
         return list(result.scalars().all())
 
