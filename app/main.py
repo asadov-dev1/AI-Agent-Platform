@@ -15,6 +15,7 @@ from app.api.routes import (
     approvals,
     auth,
     browser,
+    proactive,
     catalog,
     chat,
     conversations,
@@ -156,6 +157,7 @@ def create_app() -> FastAPI:
     app.include_router(research.router)
     app.include_router(code.router)
     app.include_router(browser.router)
+    app.include_router(proactive.router)
     app.include_router(evaluations.router)
     app.include_router(prometheus.router)
 

@@ -1728,3 +1728,26 @@ def dispatch_scheduled_workflows(self: Task) -> int:
     from app.services.workflow_service import dispatch_due_workflows
 
     return run_async(dispatch_due_workflows)
+
+
+@celery_app.task(name="app.workers.tasks.dispatch_proactive", bind=True)
+def dispatch_proactive(self: Task) -> int:
+    """Periodic: fan out due monitor checks, start due recurring goal runs
+    and release notifications deferred by quiet hours."""
+    from app.services.proactive_service import (
+        dispatch_due_goals, dispatch_due_monitors, release_held_notifications,
+    )
+
+    ids = run_async(dispatch_due_monitors)
+    for monitor_id in ids:
+        run_monitor_check.apply_async(args=[monitor_id], expires=3600)
+    run_async(dispatch_due_goals)
+    run_async(release_held_notifications)
+    return len(ids)
+
+
+@celery_app.task(name="app.workers.tasks.run_monitor_check", bind=True)
+def run_monitor_check(self: Task, monitor_id: int) -> str:
+    from app.services.proactive_service import run_monitor
+
+    return run_async(lambda: run_monitor(monitor_id))

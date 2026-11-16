@@ -45,3 +45,6 @@ from app.domain.research.models import ResearchClaim, ResearchSession, ResearchS
 from app.domain.code.models import (  # noqa: F401
     CodeChunk, CodeCommand, CodeEdge, CodeFile, CodeProject, CodeReview, CodeSymbol, CodeTask, GitConnection,
 )
+from app.domain.proactive.models import (  # noqa: F401
+    GoalEvent, HeldNotification, Monitor, MonitorCheck, NotificationPreference, ProactiveGoal,
+)

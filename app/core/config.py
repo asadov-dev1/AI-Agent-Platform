@@ -361,6 +361,9 @@ class Settings(BaseSettings):
     workflow_scheduler_interval_seconds: float = Field(default=60.0, gt=0)
     rate_limit_workflow_run_per_minute: int = 10
 
+    # Proactive intelligence: how often Beat wakes the monitor / goal dispatcher.
+    proactive_dispatch_interval_seconds: float = Field(default=60.0, gt=0)
+
     # Autonomous goal runs (planner -> delegated steps -> critic reviews).
     # Defaults apply when a request omits a budget field; the ceilings are
     # hard limits no request can exceed. Duration is additionally bounded

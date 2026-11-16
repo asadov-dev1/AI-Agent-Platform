@@ -68,6 +68,16 @@ celery_app.conf.update(
                 "expires": settings.workflow_scheduler_interval_seconds * 2,
             },
         },
+        # Proactive intelligence (app/services/proactive_service.py): due
+        # monitor checks, recurring goals and held-notification release.
+        "dispatch-proactive": {
+            "task": "app.workers.tasks.dispatch_proactive",
+            "schedule": settings.proactive_dispatch_interval_seconds,
+            "options": {
+                "queue": "chat",
+                "expires": settings.proactive_dispatch_interval_seconds * 2,
+            },
+        },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker
         # and the workspace root. Stale ticks are dropped, as above.
