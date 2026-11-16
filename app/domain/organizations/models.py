@@ -44,6 +44,10 @@ class Organization(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+    # Deletion lifecycle: deleted_at starts the retention window, purged_at marks
+    # a finished purge (the row itself stays: audit_logs keep referencing it).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class OrganizationMember(Base):

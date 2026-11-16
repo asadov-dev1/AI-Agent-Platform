@@ -15,11 +15,15 @@
 ## Enterprise authentication
 * **MFA**: TOTP (RFC 6238) + 10 single-use recovery codes; secret Fernet-sealed (HKDF purpose `mfa-totp-secret`); time-step replay protection. Login returns `401 mfa_code_required`; resubmit with `mfa_code`. `organizations.require_mfa` blocks unenrolled members from org data (`403 mfa_required`).
 * **SSO**: OIDC authorization-code + PKCE per organization (`/api/v1/sso/{slug}/start`, `/callback`), RS256 only, issuer/audience/nonce/expiry checked, outbound calls via the hardened connector HTTP client. JIT provisioning with the org's default role; optional verified-email domain allowlist. An SSO identity satisfies the org MFA requirement (MFA is enforced at the IdP).
-* **Sessions**: list/revoke refresh-token families (`/api/v1/auth/sessions`); `organizations.session_max_age_hours` bounds a refresh family from its first token.
+* **Sessions**: list/revoke refresh-token families (`/api/v1/auth/sessions`); access tokens carry a `sid` claim and revoking a session (or all, a device, or a replayed family) blacklists it in Redis (`app/cache/token_revocation.py`) so its access tokens stop at once; `organizations.session_max_age_hours` bounds a refresh family from its first token.
 
 ## Known limitations
 * Invitations address existing accounts by username (no email delivery exists in the platform).
 * SAML is not implemented (OIDC only). SSO was verified against an in-process fake identity provider, not a live IdP.
-* Revoking a session ends refresh; an access token already issued lives until its normal expiry.
-* Organization deletion is a soft delete (`status='deleted'`); data is retained but unreachable. There is no purge job.
+* Email delivery of invitations is not implemented (invitations are in-app only).
+* The purge removes org-owned data only; a Redis flush would re-open the (<= `jwt_expire_minutes`) window in which a revoked session's access token still works, because the session-revocation list is ephemeral (refresh tokens remain revoked in PostgreSQL).
 * Conversation/message content owned by a removed member stays with that member's account but is unreachable while the conversation sits in an org project; personal memories and knowledge-graph rows they derived are not retroactively purged.
+
+## Deletion lifecycle
+
+`POST /organizations/{id}/delete` (owner, slug + password) sets `status='deleted'` and `deleted_at`; access ends immediately and SSO config, identities, invitations and shares are removed at once. After `ORG_PURGE_RETENTION_DAYS` (default 30) the beat task `purge_deleted_organizations` (`app/services/organization_purge_service.py`) removes org workspaces/projects (with file blobs, batch by batch), policy entries, quota and memberships, then sets `purged_at`. Every step is idempotent and committed separately, so an interrupted purge resumes on the next sweep. The organization row (tombstone) and its audit trail are retained (`audit_logs.organization_id` is RESTRICT); a final `org.purged` entry is written. Member-owned data (personal workspaces, conversations, memories, goals, knowledge) is never touched.

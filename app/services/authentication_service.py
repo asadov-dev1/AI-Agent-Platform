@@ -69,7 +69,7 @@ class AuthenticationService:
     async def _issue_token_pair(
         self, user_id: int, token_family_id: str, device_id: int | None = None
     ) -> tuple[str, str]:
-        access_token = create_access_token(user_id, self._settings, device_id)
+        access_token = create_access_token(user_id, self._settings, device_id, session_id=token_family_id)
 
         raw_refresh_token = generate_refresh_token()
         expires_at = datetime.now(timezone.utc) + timedelta(

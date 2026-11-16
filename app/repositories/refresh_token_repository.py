@@ -3,12 +3,28 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cache import token_revocation
+from app.core.config import get_settings
 from app.domain.users.refresh_token_model import RefreshToken
 
 
 class RefreshTokenRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
+
+    async def _revoke(self, *conditions) -> int:
+        """Revokes the matching live tokens and, in the same step, cuts off the
+        access tokens of every affected session (family) immediately through
+        the Redis revocation list -- they would otherwise live to their expiry."""
+        rows = await self._session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.revoked_at.is_(None), *conditions)
+            .values(revoked_at=datetime.now(timezone.utc))
+            .returning(RefreshToken.token_family_id)
+        )
+        families = sorted({f for (f,) in rows.all()})
+        await token_revocation.revoke_sessions(families, get_settings().jwt_expire_minutes * 60)
+        return len(families)
 
     async def create(
         self,
@@ -61,27 +77,11 @@ class RefreshTokenRepository:
         already-rotated (single-use) token is presented again, which
         signals the token was stolen and used by an attacker after the
         legitimate client already rotated past it."""
-        await self._session.execute(
-            update(RefreshToken)
-            .where(
-                RefreshToken.token_family_id == token_family_id,
-                RefreshToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=datetime.now(timezone.utc))
-        )
+        await self._revoke(RefreshToken.token_family_id == token_family_id)
 
     async def revoke_for_device(self, user_id: int, device_id: int) -> int:
         """Ends every refresh session bound to ``device_id`` (owner-scoped)."""
-        result = await self._session.execute(
-            update(RefreshToken)
-            .where(
-                RefreshToken.user_id == user_id,
-                RefreshToken.device_id == device_id,
-                RefreshToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=datetime.now(timezone.utc))
-        )
-        return result.rowcount
+        return await self._revoke(RefreshToken.user_id == user_id, RefreshToken.device_id == device_id)
 
     async def family_started_at(self, token_family_id: str) -> datetime | None:
         """Creation time of the family's first token = when the user logged in."""
@@ -111,20 +111,10 @@ class RefreshTokenRepository:
         ]
 
     async def revoke_session(self, user_id: int, token_family_id: str) -> int:
-        result = await self._session.execute(
-            update(RefreshToken)
-            .where(
-                RefreshToken.user_id == user_id, RefreshToken.token_family_id == token_family_id,
-                RefreshToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=datetime.now(timezone.utc))
-        )
-        return result.rowcount
+        return await self._revoke(RefreshToken.user_id == user_id, RefreshToken.token_family_id == token_family_id)
 
     async def revoke_all_for_user(self, user_id: int, except_family: str | None = None) -> int:
-        statement = update(RefreshToken).where(
-            RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None)
-        )
+        conditions = [RefreshToken.user_id == user_id]
         if except_family is not None:
-            statement = statement.where(RefreshToken.token_family_id != except_family)
-        return (await self._session.execute(statement.values(revoked_at=datetime.now(timezone.utc)))).rowcount
+            conditions.append(RefreshToken.token_family_id != except_family)
+        return await self._revoke(*conditions)

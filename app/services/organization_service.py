@@ -154,6 +154,12 @@ class OrganizationService:
         await self._reauthenticate(actor, password)
         org = await self.orgs.get(ctx.org.id, for_update=True)
         org.status = "deleted"
+        org.deleted_at = datetime.now(timezone.utc)
+        # Credentials and open invitations/shares end now; the bulk purge of
+        # org-owned data waits out the retention window (organization_purge_service).
+        from app.services.organization_purge_service import revoke_org_credentials
+
+        await revoke_org_credentials(self._session, org.id)
         await self._session.flush()
         await self.audit.record(
             "org.deleted", actor_user_id=actor.id, organization_id=org.id,

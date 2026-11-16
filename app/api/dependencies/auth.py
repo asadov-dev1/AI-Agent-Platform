@@ -103,6 +103,9 @@ async def get_current_user(
     if await token_revocation.is_revoked(decoded.jti):
         raise AuthenticationError("Token has been revoked")
 
+    if decoded.session_id is not None and await token_revocation.is_session_revoked(decoded.session_id):
+        raise AuthenticationError("This session has been revoked")
+
     if decoded.device_id is not None and await DeviceRepository(session).get_active_by_id(
         decoded.device_id
     ) is None:

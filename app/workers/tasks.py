@@ -1745,6 +1745,14 @@ def check_integration_health(self: Task) -> int:
     return run_async(lambda: run_due_health_checks(get_settings().integration_health_interval_seconds))
 
 
+@celery_app.task(name="app.workers.tasks.purge_deleted_organizations", bind=True)
+def purge_deleted_organizations(self: Task) -> int:
+    """Periodic: purge deleted organizations past retention (resumable)."""
+    from app.services.organization_purge_service import run_due_purges
+
+    return run_async(lambda: run_due_purges(get_settings().org_purge_retention_days))
+
+
 @celery_app.task(name="app.workers.tasks.dispatch_scheduled_workflows", bind=True)
 def dispatch_scheduled_workflows(self: Task) -> int:
     """Periodic: start a run for every enabled workflow whose schedule is due."""

@@ -26,6 +26,7 @@ class DecodedToken:
     jti: str
     expires_at: datetime
     device_id: int | None = None  # set when the session is bound to a device
+    session_id: str | None = None  # refresh-token family; lets a session revocation kill access tokens
 
 
 def hash_password(plain_password: str) -> str:
@@ -68,7 +69,9 @@ async def verify_password_async(plain_password: str, password_hash: str) -> bool
     )
 
 
-def create_access_token(user_id: int, settings: Settings, device_id: int | None = None) -> str:
+def create_access_token(
+    user_id: int, settings: Settings, device_id: int | None = None, session_id: str | None = None
+) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
@@ -82,6 +85,8 @@ def create_access_token(user_id: int, settings: Settings, device_id: int | None 
     }
     if device_id is not None:
         payload["did"] = device_id  # checked against the device row on every request
+    if session_id is not None:
+        payload["sid"] = session_id  # checked against the session-revocation list
     return jwt.encode(payload, settings.app_secret_key, algorithm=settings.jwt_algorithm)
 
 
@@ -123,9 +128,13 @@ def decode_access_token(token: str, settings: Settings) -> DecodedToken:
     if device_id is not None and (not isinstance(device_id, int) or isinstance(device_id, bool)):
         raise AuthenticationError("Invalid token device")
 
+    session_id = payload.get("sid")
+    if session_id is not None and not isinstance(session_id, str):
+        raise AuthenticationError("Invalid token session")
+
     return DecodedToken(
         user_id=user_id, jti=jti, expires_at=datetime.fromtimestamp(exp, tz=timezone.utc),
-        device_id=device_id,
+        device_id=device_id, session_id=session_id,
     )
 
 

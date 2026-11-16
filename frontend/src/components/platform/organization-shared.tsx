@@ -4,9 +4,10 @@ import { useState, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
 import { Card, Empty, ErrorNote, formatDate, Loading } from '@/components/ui/panel';
+import { listEntities } from '@/lib/api/memory';
 import { listMyAgents, listWorkflows } from '@/lib/api/platform';
 import {
-  can, cloneSharedWorkflow, listShared, shareResource, unshareResource, type Organization, type ShareType,
+  can, cloneSharedWorkflow, listMyGoals, listShared, shareResource, unshareResource, type Organization, type ShareType,
 } from '@/lib/api/organizations';
 import { useAction, useLoader } from '@/lib/use-loader';
 
@@ -27,8 +28,15 @@ export function OrganizationShared({ org, userId }: { org: Organization; userId:
   const shared = useLoader((req) => listShared(req, org.id, kind), [org.id, kind]);
   const mineAgents = useLoader((req) => (kind === 'agent' ? listMyAgents(req) : Promise.resolve([])), [kind]);
   const mineWorkflows = useLoader((req) => (kind === 'workflow' ? listWorkflows(req) : Promise.resolve([])), [kind]);
+  const mineGoals = useLoader((req) => (kind === 'goal' ? listMyGoals(req) : Promise.resolve([])), [kind]);
+  const mineKnowledge = useLoader((req) => (kind === 'knowledge' ? listEntities(req) : Promise.resolve([])), [kind]);
   const { busy, act } = useAction(setError);
-  const mine: Array<{ id: number; name: string }> = kind === 'agent' ? (mineAgents.data ?? []) : kind === 'workflow' ? (mineWorkflows.data ?? []) : [];
+  const mine: Array<{ id: number; name: string }> =
+    kind === 'agent' ? (mineAgents.data ?? [])
+      : kind === 'workflow' ? (mineWorkflows.data ?? [])
+        : kind === 'goal' ? (mineGoals.data ?? []).map((g) => ({ id: g.id, name: g.title }))
+          : (mineKnowledge.data ?? []).map((e) => ({ id: e.id, name: e.name }));
+  const noun = { agent: 'agent', workflow: 'workflow', goal: 'goal', knowledge: 'knowledge entity' }[kind];
   const canShare = can(org, 'org:resources:share') && (kind === 'agent' || kind === 'workflow' ? can(org, 'org:developer:tools') : true);
   const sharedIds = new Set((shared.data ?? []).map((s) => s.resource_id));
 
@@ -41,27 +49,26 @@ export function OrganizationShared({ org, userId }: { org: Organization; userId:
             onClick={() => { setKind(k.type); setPick(''); setNotice(null); }}>{k.label}</button>
         ))}
       </div>
-      <ErrorNote message={error ?? shared.error} />
+      <ErrorNote message={error ?? shared.error ?? mineGoals.error ?? mineKnowledge.error} />
       {notice ? <div className="panel-card" role="status">{notice}</div> : null}
-      {(kind === 'agent' || kind === 'workflow') ? (
-        <Card title={`Share one of your ${kind}s`}>
-          {!canShare ? <p className="panel-muted">Sharing {kind}s requires the developer role.</p> : (
-            <div className="panel-row">
-              <label className="auth-label" htmlFor="share-pick">{kind === 'agent' ? 'Agent' : 'Workflow'}</label>
-              <select id="share-pick" className="field-control" style={{ width: '16rem' }} value={pick} onChange={(e) => setPick(e.target.value)}>
-                <option value="">Choose…</option>
-                {mine.filter((m) => !sharedIds.has(m.id)).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-              </select>
-              <button type="button" className="button-primary panel-button-sm" disabled={busy || !pick}
-                onClick={() => void act(() => shareResource(r, org.id, kind, Number(pick))).then(() => { setPick(''); return shared.reload(); })}>Share with organization</button>
-            </div>
-          )}
-          <p className="panel-muted">
-            {kind === 'agent' ? 'Members can run shared agents from chat; they never see the agent’s system prompt. They run with each member’s own tool permissions and quotas.'
-              : 'Members can copy a shared workflow into their own account. The copy has no schedule or webhook and runs under the copier’s identity.'}
-          </p>
-        </Card>
-      ) : <p className="panel-muted">Goals and knowledge entities you own can be shared via the API (<code>POST /organizations/{'{id}'}/shared</code>) and are listed here read-only.</p>}
+      <Card title={`Share one of your ${noun === 'knowledge entity' ? 'knowledge entities' : `${noun}s`}`}>
+        {!canShare ? <p className="panel-muted">Your role cannot share {kind === 'agent' || kind === 'workflow' ? `${kind}s (developer role required)` : 'resources'}.</p> : (
+          <div className="panel-row">
+            <label className="auth-label" htmlFor="share-pick">{noun}</label>
+            <select id="share-pick" className="field-control" style={{ width: '16rem' }} value={pick} onChange={(e) => setPick(e.target.value)}>
+              <option value="">Choose…</option>
+              {mine.filter((m) => !sharedIds.has(m.id)).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+            <button type="button" className="button-primary panel-button-sm" disabled={busy || !pick}
+              onClick={() => void act(() => shareResource(r, org.id, kind, Number(pick))).then(() => { setPick(''); return shared.reload(); })}>Share with organization</button>
+          </div>
+        )}
+        <p className="panel-muted">
+          {kind === 'agent' ? 'Members can run shared agents from chat; they never see the agent’s system prompt. They run with each member’s own tool permissions and quotas.'
+            : kind === 'workflow' ? 'Members can copy a shared workflow into their own account. The copy has no schedule or webhook and runs under the copier’s identity.'
+              : 'Members see the title and a short description, read-only. Sharing ends immediately when you unshare it or leave the organization.'}
+        </p>
+      </Card>
       <Card title={`Shared ${KINDS.find((k) => k.type === kind)?.label.toLowerCase()}`}>
         {shared.loading && !shared.data ? <Loading /> : null}
         {shared.data && shared.data.length === 0 ? <Empty>Nothing shared yet.</Empty> : null}

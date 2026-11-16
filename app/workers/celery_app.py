@@ -102,6 +102,13 @@ celery_app.conf.update(
             "schedule": settings.integration_health_interval_seconds,
             "options": {"queue": "chat", "expires": settings.integration_health_interval_seconds},
         },
+        # Organization purge (app/services/organization_purge_service.py): resumes
+        # and finishes purges of deleted organizations past their retention window.
+        "purge-deleted-organizations": {
+            "task": "app.workers.tasks.purge_deleted_organizations",
+            "schedule": settings.org_purge_interval_seconds,
+            "options": {"queue": "chat", "expires": settings.org_purge_interval_seconds},
+        },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker
         # and the workspace root. Stale ticks are dropped, as above.

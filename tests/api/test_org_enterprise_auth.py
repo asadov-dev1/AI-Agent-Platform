@@ -105,7 +105,11 @@ async def test_session_listing_revocation_and_org_session_limit(client, db_sessi
     sessions = (await client.get("/api/v1/auth/sessions", headers=owner)).json()
     assert len(sessions) == 2
     # Revoking one session kills its refresh token.
-    target = sessions[0]["session_id"]
+    from app.core.config import get_settings
+    from app.core.security import decode_access_token
+
+    own = decode_access_token(owner["Authorization"].split()[1], get_settings()).session_id
+    target = next(x["session_id"] for x in sessions if x["session_id"] != own)  # never the caller's own session
     assert (await client.delete(f"/api/v1/auth/sessions/{target}", headers=owner)).status_code == 204
     assert (await client.delete(f"/api/v1/auth/sessions/{target}", headers=owner)).status_code == 404
     # Org session limit: a family older than the limit cannot refresh.
@@ -123,7 +127,8 @@ async def test_session_listing_revocation_and_org_session_limit(client, db_sessi
     # Sign out everywhere.
     await _login(client, "sess_owner")
     assert (await client.delete("/api/v1/auth/sessions", headers=owner)).status_code == 204
-    assert (await client.get("/api/v1/auth/sessions", headers=owner)).json() == []
+    # Revocation is immediate: the access token of the revoked session no longer works.
+    assert (await client.get("/api/v1/auth/sessions", headers=owner)).status_code == 401
 
 
 # ----- SSO -----------------------------------------------------------------

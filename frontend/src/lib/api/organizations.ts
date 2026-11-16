@@ -139,3 +139,6 @@ export const revokeAllAuthSessions = (r: Req) => send<void>(r, 'DELETE', '/api/v
 
 /** Whether a role may perform an action is decided by the server; the UI only hides what it knows will 403. */
 export const can = (org: Organization, permission: string): boolean => org.permissions.includes(permission);
+
+/** The caller's own proactive goals -- candidates for sharing with an organization. */
+export const listMyGoals = (r: Req) => get<Array<{ id: number; title: string }>>(r, '/api/v1/proactive/goals?limit=100');
