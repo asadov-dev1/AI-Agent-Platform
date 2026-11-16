@@ -30,7 +30,16 @@ export function describeDecision(d: RunDecision): string {
     case 'plan_approved': return 'You approved the plan';
     case 'plan_rejected': return `You rejected the plan${d.reason ? `: ${String(d.reason)}` : ''}`;
     case 'delegation': return `Delegated "${d.step}" to ${d.agent_id}${d.reason ? ` — ${d.reason}` : ''}${d.reviewed ? ' (critic review required)' : ''}`;
-    case 'redelegation': return `"${d.step}" moved from ${String(d.from_agent)} to ${String(d.to_agent)} after: ${String(d.error)}`;
+    case 'redelegation': return `"${d.step}" moved from ${String(d.from_agent)} to ${String(d.to_agent)} after ${d.cause === 'review_rejected' ? 'the reviewer kept rejecting it' : 'a failure'}: ${String(d.error)}`;
+    case 'routing': return `Routed "${d.step}" to model ${String(d.model)} — ${String(d.reason)}`;
+    case 'model_fallback': return `Model ${String(d.failed_model)} unavailable (${String(d.reason)}); ${String(d.next_model)} served the call`;
+    case 'context_compressed': return `Context for "${d.step}" compressed to fit the token budget (${(d.sections as string[]).join(', ')})`;
+    case 'verification': return d.outcome === 'passed'
+      ? 'Final output verified against the goal requirements'
+      : d.outcome === 'skipped' ? `Verification skipped (${String(d.reason)})`
+      : d.outcome === 'unmet' ? `Verification found ${String(d.unmet)} unmet requirement(s); remediation started`
+      : d.outcome === 'failed' ? `Verification failed: ${String(d.unmet)} requirement(s) still unmet`
+      : `Verification: ${String(d.outcome)}`;
     case 'review': {
       const who = d.critic === 'fallback' ? 'Fallback critic' : d.critic === 'critic' ? `Critic (${String(d.critic_model ?? 'separate model')})` : 'Critic';
       return `${who} ${d.outcome} "${d.step}" (round ${String(d.round)}, ${String(d.tool_calls)} tool calls checked)${d.feedback ? `: ${d.feedback}` : ''}${d.note ? ` [${String(d.note)}]` : ''}`;

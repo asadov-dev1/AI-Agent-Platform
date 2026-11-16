@@ -161,7 +161,8 @@ export interface RunDecision {
   kind:
     | 'plan' | 'plan_failed' | 'plan_awaiting_approval' | 'plan_edited' | 'plan_approved' | 'plan_rejected'
     | 'delegation' | 'redelegation' | 'review' | 'merge' | 'budget_stop' | 'step_failed'
-    | 'resume' | 'resumed' | 'paused' | 'retry' | 'memory_saved';
+    | 'resume' | 'resumed' | 'paused' | 'retry' | 'memory_saved'
+    | 'routing' | 'model_fallback' | 'context_compressed' | 'verification';
   step?: string;
   agent_id?: string;
   reason?: string;

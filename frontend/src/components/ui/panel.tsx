@@ -51,6 +51,7 @@ const TONES: Record<string, string> = {
   failed: 'bad', contradicted: 'bad', unsupported: 'bad', rejected: 'bad', denied: 'bad', failure: 'bad', expired: 'bad',
   running: 'warn', processing: 'warn', queued: 'warn', pending: 'warn', uploaded: 'warn',
   planned: 'warn', paused: 'warn', single_source: 'warn', outdated: 'warn',
+  blocked: 'bad', awaiting_approval: 'warn', active: 'warn', critical: 'bad', warning: 'warn',
 };
 
 export function Badge({ value }: { value: string }): ReactElement {
