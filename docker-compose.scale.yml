@@ -1,0 +1,79 @@
+# Queue-isolated, horizontally scalable layout.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#                  -f docker-compose.scale.yml up -d
+#
+# Splits background work into separate queues, each with its OWN worker pool,
+# so one class of work cannot starve another:
+#
+#   chat     LLM executions (the default queue)            service: worker
+#   jobs     file processing, research, code, media jobs   service: worker-jobs
+#   control  outbox dispatch, recovery reapers, webhooks,
+#            alert evaluation, audit sealing               service: worker-control
+#   billing  webhook retries, subscription maintenance     service: worker-billing
+#   sandbox  sandboxed code execution                      service: sandbox-worker
+#
+# The QUEUE_* variables are set for EVERY service below, so Beat, the API's
+# outbox and all workers agree on routing. Because they are set here (and only
+# here), starting this overlay can never leave a queue without a consumer.
+#
+# Scale a pool independently:  --scale worker=4 --scale worker-jobs=2
+# (Beat must stay at exactly 1 replica.)  Mind the PostgreSQL connection
+# budget -- see docs/OPERATIONS.md "Scaling" and GET /api/v1/admin/ops/summary
+# ("capacity").
+x-queue-env: &queue-env
+  QUEUE_CONTROL: control
+  QUEUE_JOBS: jobs
+  QUEUE_BILLING: billing
+
+services:
+  api:
+    environment: *queue-env
+  worker:
+    environment: *queue-env
+  beat:
+    environment: *queue-env
+  sandbox-worker:
+    environment: *queue-env
+
+  worker-jobs:
+    extends: { file: docker-compose.yml, service: worker }
+    command: >
+      python -m celery -A app.workers.celery_app.celery_app worker
+      --loglevel=info -Q jobs -n jobs@%h
+    environment:
+      <<: *queue-env
+      CELERY_WORKER_CONCURRENCY: ${JOBS_WORKER_CONCURRENCY:-4}
+    deploy:
+      replicas: ${JOBS_WORKER_REPLICAS:-1}
+      resources:
+        limits: { cpus: "2.0", memory: 1g }
+
+  worker-control:
+    extends: { file: docker-compose.yml, service: worker }
+    command: >
+      python -m celery -A app.workers.celery_app.celery_app worker
+      --loglevel=info -Q control -n control@%h
+    # Short, latency-sensitive tasks: small pool, short grace period.
+    stop_grace_period: 60s
+    environment:
+      <<: *queue-env
+      CELERY_WORKER_CONCURRENCY: ${CONTROL_WORKER_CONCURRENCY:-4}
+    deploy:
+      replicas: ${CONTROL_WORKER_REPLICAS:-1}
+      resources:
+        limits: { cpus: "1.0", memory: 512m }
+
+  worker-billing:
+    extends: { file: docker-compose.yml, service: worker }
+    command: >
+      python -m celery -A app.workers.celery_app.celery_app worker
+      --loglevel=info -Q billing -n billing@%h
+    stop_grace_period: 60s
+    environment:
+      <<: *queue-env
+      CELERY_WORKER_CONCURRENCY: ${BILLING_WORKER_CONCURRENCY:-2}
+    deploy:
+      replicas: ${BILLING_WORKER_REPLICAS:-1}
+      resources:
+        limits: { cpus: "0.5", memory: 384m }

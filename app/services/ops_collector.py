@@ -249,3 +249,62 @@ async def snapshot(session: AsyncSession, redis, broker, settings: Settings) -> 
         "backup": backup_status(settings),
         "circuits": all_breakers(),
     }
+
+
+# ----- database advice (indexes / query performance) --------------------------------
+_MISSING_FK_INDEX = """
+SELECT c.conrelid::regclass::text AS table_name, c.conname AS constraint_name, a.attname AS column_name
+FROM pg_constraint c
+JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+WHERE c.contype = 'f' AND array_length(c.conkey, 1) = 1 AND c.connamespace = 'public'::regnamespace
+  AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])
+ORDER BY 1, 2 LIMIT 50
+"""
+_UNUSED_INDEXES = """
+SELECT s.relname AS table_name, s.indexrelname AS index_name, pg_relation_size(s.indexrelid) AS size_bytes
+FROM pg_stat_user_indexes s JOIN pg_index i ON i.indexrelid = s.indexrelid
+WHERE s.idx_scan = 0 AND NOT i.indisunique AND NOT i.indisprimary AND pg_relation_size(s.indexrelid) > 1048576
+ORDER BY size_bytes DESC LIMIT 25
+"""
+_BLOAT = """
+SELECT relname AS table_name, n_live_tup AS live, n_dead_tup AS dead,
+       round(n_dead_tup::numeric / greatest(n_live_tup + n_dead_tup, 1), 3) AS dead_ratio
+FROM pg_stat_user_tables WHERE n_dead_tup > 1000 AND n_dead_tup::float / greatest(n_live_tup + n_dead_tup, 1) > 0.2
+ORDER BY n_dead_tup DESC LIMIT 25
+"""
+_SEQ_SCANS = """
+SELECT relname AS table_name, seq_scan, idx_scan, n_live_tup AS rows
+FROM pg_stat_user_tables WHERE n_live_tup > 10000 AND seq_scan > 100 AND seq_scan > 5 * coalesce(idx_scan, 0)
+ORDER BY seq_scan DESC LIMIT 25
+"""
+_STATEMENTS = """
+SELECT left(query, 400) AS query, calls, round(mean_exec_time::numeric, 2) AS mean_ms,
+       round(total_exec_time::numeric, 1) AS total_ms, rows
+FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+ORDER BY total_exec_time DESC LIMIT :limit
+"""
+
+
+async def database_advice(session: AsyncSession, statements_limit: int = 15) -> dict:
+    """Index and query-performance findings straight from PostgreSQL's own
+    statistics. ``pg_stat_statements`` (normalised, parameter-free statement
+    text) is optional: absent => ``statements.available = false`` with the
+    enabling hint, never an error."""
+    async def rows(sql: str, **params) -> list[dict]:
+        return [{k: (float(v) if hasattr(v, "quantize") else v) for k, v in r.items()}
+                for r in (await session.execute(text(sql), params)).mappings()]
+
+    advice = {
+        "foreign_keys_without_index": await rows(_MISSING_FK_INDEX),
+        "unused_indexes": await rows(_UNUSED_INDEXES),
+        "dead_tuple_bloat": await rows(_BLOAT),
+        "sequential_scan_heavy_tables": await rows(_SEQ_SCANS),
+    }
+    try:
+        async with session.begin_nested():
+            advice["statements"] = {"available": True, "top_by_total_time": await rows(_STATEMENTS, limit=statements_limit)}
+    except Exception:
+        advice["statements"] = {"available": False, "hint": (
+            "Enable with postgres -c shared_preload_libraries=pg_stat_statements and "
+            "CREATE EXTENSION pg_stat_statements (see docs/OPERATIONS.md)")}
+    return advice

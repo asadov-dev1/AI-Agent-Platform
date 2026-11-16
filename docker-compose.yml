@@ -103,6 +103,27 @@ x-app-env: &app-env
     S3_SERVER_SIDE_ENCRYPTION: ${S3_SERVER_SIDE_ENCRYPTION:-}
     S3_ALLOW_INSECURE_ENDPOINT: ${S3_ALLOW_INSECURE_ENDPOINT:-false}
     EVALUATION_RUN_TIMEOUT_SECONDS: ${EVALUATION_RUN_TIMEOUT_SECONDS:-900}
+    # --- Phase 15: operations (see docs/OPERATIONS.md) -----------------------
+    # Queue isolation: the defaults keep the legacy single "chat" queue.
+    # Use docker-compose.scale.yml to give each class of work its own queue
+    # AND workers; never set these without a consumer for the queue.
+    QUEUE_CONTROL: ${QUEUE_CONTROL:-chat}
+    QUEUE_JOBS: ${QUEUE_JOBS:-chat}
+    QUEUE_BILLING: ${QUEUE_BILLING:-chat}
+    DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+    DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+    DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-30}
+    DB_SLOW_QUERY_MS: ${DB_SLOW_QUERY_MS:-500}
+    CIRCUIT_FAILURE_THRESHOLD: ${CIRCUIT_FAILURE_THRESHOLD:-5}
+    CIRCUIT_RESET_TIMEOUT_SECONDS: ${CIRCUIT_RESET_TIMEOUT_SECONDS:-30}
+    WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-0}
+    ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
+    ALERT_EVALUATION_INTERVAL_SECONDS: ${ALERT_EVALUATION_INTERVAL_SECONDS:-60}
+    APP_SECRET_KEY_PREVIOUS: ${APP_SECRET_KEY_PREVIOUS:-}
+    BACKUP_STATUS_FILE: ${BACKUP_STATUS_FILE:-}
+    RELEASE_VERSION: ${RELEASE_VERSION:-dev}
+    RELEASE_COMMIT: ${RELEASE_COMMIT:-}
 
 x-app-security: &app-security
   # Application containers have no reason to gain privileges or write to
@@ -218,6 +239,7 @@ services:
     <<: [*app-image, *app-env, *app-security]
     command: >
       python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+      --timeout-graceful-shutdown ${API_SHUTDOWN_GRACE_SECONDS:-25}
     ports:
       - "${API_HOST_PORT:-8001}:8000"
     depends_on:
@@ -230,6 +252,7 @@ services:
     volumes:
       - file_data:/var/lib/ai-agent/files
       - code_data:/var/lib/ai-agent/code
+    stop_grace_period: 40s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 10s
@@ -243,6 +266,10 @@ services:
     command: >
       python -m celery -A app.workers.celery_app.celery_app worker
       --loglevel=info -Q chat
+    # Warm shutdown: Celery finishes running tasks on SIGTERM. A chat
+    # execution may run up to CHAT_EXECUTION_TIMEOUT_SECONDS (300s default);
+    # tasks still running at the deadline are redelivered (acks_late).
+    stop_grace_period: 330s
     volumes:
       - file_data:/var/lib/ai-agent/files
       - code_data:/var/lib/ai-agent/code
@@ -282,6 +309,7 @@ services:
     command: >
       python -m celery -A app.workers.celery_app.celery_app worker
       --loglevel=info -Q sandbox
+    stop_grace_period: 120s
     depends_on:
       postgres:
         condition: service_healthy
@@ -330,6 +358,12 @@ services:
       CELERY_WORKER_MAX_TASKS_PER_CHILD: ${CELERY_WORKER_MAX_TASKS_PER_CHILD}
       ENABLE_SELF_REVIEW: ${ENABLE_SELF_REVIEW}
       SELF_REVIEW_MAX_CORRECTIONS: ${SELF_REVIEW_MAX_CORRECTIONS}
+      QUEUE_CONTROL: ${QUEUE_CONTROL:-chat}
+      QUEUE_JOBS: ${QUEUE_JOBS:-chat}
+      QUEUE_BILLING: ${QUEUE_BILLING:-chat}
+      WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-0}
+      APP_SECRET_KEY_PREVIOUS: ${APP_SECRET_KEY_PREVIOUS:-}
+      RELEASE_VERSION: ${RELEASE_VERSION:-dev}
       # The Docker daemon resolves bind-mount sources on the HOST, so the
       # workspace root is mounted at the identical absolute path in this
       # container. The host directory must be writable by uid 1000.

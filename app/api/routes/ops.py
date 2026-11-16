@@ -89,6 +89,14 @@ def capacity(settings: Settings, snap: dict) -> dict:
     return out
 
 
+@router.get("/database/advice")
+async def database_advice(_a: User = _read, session: AsyncSession = Depends(get_db_session)) -> dict:
+    """Index and query-performance findings (missing FK indexes, unused
+    indexes, bloat, seq-scan-heavy tables, top statements if pg_stat_statements
+    is enabled). Read-only; statement text is normalised and parameter-free."""
+    return await ops_collector.database_advice(session)
+
+
 @router.get("/alerts")
 async def list_alerts(status: Literal["firing", "resolved"] | None = None, before_id: int | None = Query(default=None, ge=1),
                       limit: int = Query(default=50, ge=1, le=200), _a: User = _read,

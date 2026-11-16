@@ -387,3 +387,17 @@ async def test_metrics_expose_service_level_series_without_secrets(client, monke
                    "aiagent_ops_section_up{section=\"database\"}", "aiagent_release_info"):
         assert series in body, series
     assert token not in body and get_settings().app_secret_key not in body
+
+
+async def test_database_advice_endpoint_and_capacity(client, db_session):
+    admin = await register_and_login(client, "ops_dba")
+    await make_admin(db_session, await user_id_of(client, admin))
+    advice = await client.get(f"{OPS}/database/advice", headers=admin)
+    assert advice.status_code == 200, advice.text
+    body = advice.json()
+    for key in ("foreign_keys_without_index", "unused_indexes", "dead_tuple_bloat", "sequential_scan_heavy_tables", "statements"):
+        assert key in body
+    assert "available" in body["statements"]
+    assert (await client.get(f"{OPS}/database/advice", headers=await register_and_login(client, "ops_dba_nope"))).status_code == 403
+    summary = (await client.get(f"{OPS}/summary", headers=admin)).json()
+    assert summary["capacity"]["per_api_replica_max_connections"] == 20 and "note" in summary["capacity"]

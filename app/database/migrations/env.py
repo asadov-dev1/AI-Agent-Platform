@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 from logging.config import fileConfig
 from pathlib import Path
@@ -65,6 +66,17 @@ def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
 
     with context.begin_transaction():
+        # Migration safety: a DDL statement that cannot get its lock within
+        # the timeout FAILS the whole (transactional) migration instead of
+        # queueing behind a long query and then blocking every other query
+        # on the table. The deploy is simply retried. Override per run with
+        # MIGRATION_LOCK_TIMEOUT_MS (0 disables); MIGRATION_STATEMENT_TIMEOUT_MS
+        # bounds any single statement (default 0 = unlimited: index builds and
+        # backfills legitimately run long).
+        lock_ms = int(os.environ.get("MIGRATION_LOCK_TIMEOUT_MS", "10000"))
+        stmt_ms = int(os.environ.get("MIGRATION_STATEMENT_TIMEOUT_MS", "0"))
+        context.execute(f"SET LOCAL lock_timeout = {lock_ms}")
+        context.execute(f"SET LOCAL statement_timeout = {stmt_ms}")
         context.run_migrations()
 
 
