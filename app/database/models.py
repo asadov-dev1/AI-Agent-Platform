@@ -58,3 +58,7 @@ from app.domain.organizations.models import (  # noqa: F401
     Organization, OrganizationInvitation, OrganizationMember, OrganizationPolicyEntry,
     OrganizationQuota, OrganizationShare, OrganizationSsoConfig, SsoIdentity, UserMfa,
 )
+from app.domain.billing.models import (  # noqa: F401
+    Adjustment, BillingAccount, BillingEvent, Checkout, Invoice, MarketplacePurchase, Payment,
+    Plan, PublisherRevenueEntry, Subscription, UsageMeterEvent,
+)

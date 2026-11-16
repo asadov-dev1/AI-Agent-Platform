@@ -11,6 +11,8 @@ from app.api.middleware.request_id import RequestIDMiddleware
 from app.api.middleware.security_headers import SecurityHeadersMiddleware
 from app.api.routes import (
     admin,
+    admin_billing,
+    billing,
     agents,
     approvals,
     auth,
@@ -163,6 +165,10 @@ def create_app() -> FastAPI:
     app.include_router(workspaces.project_router)
     app.include_router(sandbox.router)
     app.include_router(usage.router)
+    app.include_router(billing.router)
+    app.include_router(billing.org_router)
+    app.include_router(billing.webhook_router)
+    app.include_router(admin_billing.router)
     app.include_router(admin.router)
     app.include_router(files.project_files_router)
     app.include_router(files.router)

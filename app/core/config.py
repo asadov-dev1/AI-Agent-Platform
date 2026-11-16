@@ -277,6 +277,34 @@ class Settings(BaseSettings):
     quota_default_daily_messages: int = Field(default=0, ge=0)
 
     # ------------------------------------------------------------------
+    # Billing (app/services/billing_*.py, app/billing/). BILLING_PROVIDER:
+    #   disabled -- plans are visible, checkout is unavailable (default)
+    #   test     -- in-process provider, no network and no money; checkout
+    #               is confirmed through the SAME signed-webhook pipeline
+    #               (refused when ENVIRONMENT=production)
+    #   stripe   -- Stripe REST API. sk_live_ keys are refused unless
+    #               BILLING_ALLOW_LIVE=true, so a stray live key can never
+    #               start charging by accident.
+    # Provider secrets come from the environment only; they are never
+    # stored in the database or logged.
+    billing_provider: str = "disabled"
+    billing_allow_live: bool = False
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
+    stripe_api_base: str = "https://api.stripe.com"
+    stripe_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    billing_webhook_tolerance_seconds: int = Field(default=300, ge=30, le=3600)
+    billing_webhook_max_attempts: int = Field(default=8, ge=1, le=50)
+    billing_webhook_max_body_bytes: int = Field(default=262_144, ge=1024, le=2_097_152)
+    # Days a past_due subscription keeps its plan before falling back to Free.
+    billing_past_due_grace_days: int = Field(default=7, ge=0, le=60)
+    billing_success_url: str = "http://localhost:3000/billing?checkout=success"
+    billing_cancel_url: str = "http://localhost:3000/billing?checkout=cancelled"
+    billing_portal_return_url: str = "http://localhost:3000/billing"
+    # Platform share of a paid marketplace sale, in basis points (3000 = 30%).
+    marketplace_platform_fee_bps: int = Field(default=3000, ge=0, le=10_000)
+
+    # ------------------------------------------------------------------
     # File storage (app/services/file_storage.py). An absolute directory
     # that the API and the chat worker both mount; Compose backs it with
     # a named volume. Uploads are limited per file and by type.
@@ -776,6 +804,21 @@ def ensure_valid_runtime_config(settings: Settings) -> None:
             "(or set WORKFLOW_APPROVAL_MODE=deny), otherwise a run waiting for approval "
             "always hits its deadline."
         )
+
+    if settings.billing_provider not in ("disabled", "test", "stripe"):
+        raise RuntimeError("BILLING_PROVIDER must be one of: disabled, test, stripe")
+    if settings.billing_provider == "test" and settings.is_production:
+        raise RuntimeError("BILLING_PROVIDER=test is not allowed when ENVIRONMENT=production")
+    if settings.billing_provider == "stripe":
+        if not settings.stripe_secret_key or not settings.stripe_webhook_secret:
+            raise RuntimeError(
+                "STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET are required when BILLING_PROVIDER=stripe"
+            )
+        if settings.stripe_secret_key.startswith("sk_live_") and not settings.billing_allow_live:
+            raise RuntimeError(
+                "A live Stripe key is configured but BILLING_ALLOW_LIVE is not true; "
+                "refusing to start so no real charge can be initiated unintentionally"
+            )
 
     if not settings.file_storage_root.startswith("/"):
         raise RuntimeError("FILE_STORAGE_ROOT must be an absolute path")

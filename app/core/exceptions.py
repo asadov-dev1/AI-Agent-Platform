@@ -134,3 +134,17 @@ class SessionPolicyExpiredError(AuthenticationError):
 
     def __init__(self, message: str = "Your session expired under your organization's security policy. Sign in again."):
         super().__init__(message)
+
+
+class PaymentRequiredError(AppError):
+    """The action needs a paid plan / purchase the caller does not have."""
+
+    status_code = 402
+    error_code = "payment_required"
+
+
+class PaymentsUnavailableError(AppError):
+    """Billing is not enabled on this deployment (BILLING_PROVIDER=disabled)."""
+
+    status_code = 503
+    error_code = "payments_unavailable"

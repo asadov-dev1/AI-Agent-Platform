@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationAppError
+from app.core.exceptions import AppError, ConflictError, NotFoundError, PaymentRequiredError, ValidationAppError
 from app.domain.agents.models import AgentReviewStatus, AgentVisibility, CustomAgent
 from app.domain.marketplace.models import (
     Install,
@@ -43,10 +43,6 @@ from app.services.agent_catalog_service import custom_agent_ref
 logger = get_logger(__name__)
 
 _SECRETISH = re.compile(r"(secret|token|passw|api[_-]?key|credential|private[_-]?key)", re.I)
-
-
-class PaymentRequiredError(AppError):
-    status_code = 402
 
 
 def validate_config(config: dict) -> dict:

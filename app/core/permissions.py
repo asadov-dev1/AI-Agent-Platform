@@ -24,6 +24,8 @@ class Permission(str, Enum):
     admin_system_read = "admin:system:read"
     admin_agents_moderate = "admin:agents:moderate"
     admin_marketplace_moderate = "admin:marketplace:moderate"
+    admin_billing_read = "admin:billing:read"
+    admin_billing_write = "admin:billing:write"
 
 
 ROLE_USER = "user"

@@ -31,6 +31,8 @@ class OrgPermission(str, Enum):
     audit_read = "org:audit:read"
     sso_manage = "org:sso:manage"
     security_manage = "org:security:manage"
+    billing_read = "org:billing:read"
+    billing_manage = "org:billing:manage"
 
 
 ORG_ROLES = ("owner", "admin", "developer", "member", "viewer")

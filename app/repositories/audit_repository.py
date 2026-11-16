@@ -28,6 +28,7 @@ class AuditLogRepository:
         outcome: str | None = None,
         since: datetime | None = None,
         organization_id: int | None = None,
+        action_prefix: str | None = None,
     ) -> list[AuditLog]:
         statement = select(AuditLog)
         if organization_id is not None:
@@ -40,6 +41,8 @@ class AuditLogRepository:
             statement = statement.where(AuditLog.action == action)
         if outcome is not None:
             statement = statement.where(AuditLog.outcome == outcome)
+        if action_prefix is not None:
+            statement = statement.where(AuditLog.action.like(action_prefix.replace('%', '').replace('_', r'\_') + '%', escape='\\'))
         if since is not None:
             statement = statement.where(AuditLog.created_at >= since)
         result = await self._session.execute(
