@@ -49,6 +49,25 @@ celery_app.conf.update(
                 "expires": settings.execution_recovery_interval_seconds * 2,
             },
         },
+        # Stale background-job reaper (app/workers/jobs.py).
+        "recover-stale-jobs": {
+            "task": "app.workers.tasks.recover_stale_jobs",
+            "schedule": settings.job_recovery_interval_seconds,
+            "options": {
+                "queue": "chat",
+                "expires": settings.job_recovery_interval_seconds * 2,
+            },
+        },
+        # Workflow scheduler (app/services/workflow_service.py): starts a
+        # run for each enabled workflow whose next_run_at has passed.
+        "dispatch-scheduled-workflows": {
+            "task": "app.workers.tasks.dispatch_scheduled_workflows",
+            "schedule": settings.workflow_scheduler_interval_seconds,
+            "options": {
+                "queue": "chat",
+                "expires": settings.workflow_scheduler_interval_seconds * 2,
+            },
+        },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker
         # and the workspace root. Stale ticks are dropped, as above.

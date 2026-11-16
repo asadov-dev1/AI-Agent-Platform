@@ -42,7 +42,18 @@ async def test_catalog_models_returns_safe_fields_only(client):
 
     # Each model entry must contain only the allowed fields
     for model in models:
-        assert set(model.keys()) == {"model_id", "display_name"}
+        # The catalog now also carries what a user needs to choose a
+        # model: the routing tier(s) it serves, its per-token price and
+        # its fallback chain. Still an explicit, closed field list.
+        assert set(model.keys()) == {
+            "model_id",
+            "display_name",
+            "tiers",
+            "is_default",
+            "input_per_token_usd",
+            "output_per_token_usd",
+            "fallbacks",
+        }
         assert isinstance(model["model_id"], str)
         assert isinstance(model["display_name"], str)
 
@@ -80,7 +91,9 @@ async def test_catalog_agents_returns_safe_fields_only(client):
 
     # Each agent entry must contain only the allowed fields
     for agent in agents:
-        assert set(agent.keys()) == {"agent_id", "display_name", "description", "capabilities"}
+        assert set(agent.keys()) == {
+            "agent_id", "display_name", "description", "capabilities", "source",
+        }
         assert isinstance(agent["agent_id"], str)
         assert isinstance(agent["display_name"], str)
         assert isinstance(agent["description"], str)

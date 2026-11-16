@@ -18,12 +18,16 @@ class OutboxRepository:
         payload: dict,
         message_id: int | None = None,
         sandbox_id: int | None = None,
+        job_id: int | None = None,
     ) -> Outbox:
-        if (message_id is None) == (sandbox_id is None):
-            raise ValueError("Exactly one of message_id or sandbox_id must be provided")
+        if sum(ref is not None for ref in (message_id, sandbox_id, job_id)) != 1:
+            raise ValueError(
+                "Exactly one of message_id, sandbox_id or job_id must be provided"
+            )
         outbox = Outbox(
             message_id=message_id,
             sandbox_id=sandbox_id,
+            job_id=job_id,
             task_type=task_type,
             status="pending",
             payload=payload,

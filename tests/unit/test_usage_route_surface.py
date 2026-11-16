@@ -22,4 +22,5 @@ def test_usage_api_is_read_only():
     assert _usage_operations() == {
         "/api/v1/usage": {"GET"},
         "/api/v1/usage/summary": {"GET"},
+        "/api/v1/usage/quota": {"GET"},
     }

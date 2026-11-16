@@ -1,21 +1,23 @@
-"""Dynamic Tool System (Master Spec Sec. 25-27).
+"""Tool system: the contract every tool implements.
 
-Every tool implements this interface: identity, description, an input
-JSON Schema (for the LLM's function-calling request AND for input
-validation before execution), a risk level, and an execute() method.
+A tool declares its identity, a description and JSON Schema for the
+model, a risk level, whether a human must approve each call, and whether
+it needs the execution's context (who is asking, in which project).
 
-Two real tools are registered (see registry.py): a calculator and a
-current-datetime tool. Both are genuinely useful, deterministic, and
-safe -- no sandboxing, filesystem, or network access is needed for
-either, so no permission/sandbox infrastructure had to be invented to
-support them. Tools requiring broader access (file system, code
-execution, web search) are NOT implemented here: building them would
-require the Sandboxed Execution boundary (Sec. 35) first, which has no
-real driver yet either -- adding an unsandboxed "run arbitrary code"
-tool would be a genuine security hole, not a demonstration of
-extensibility.
+Built-in tools (app/tools/registry.py):
+
+* ``calculator``, ``current_datetime`` -- pure, context-free.
+* ``project_file_search``, ``project_file_read`` -- read the extracted
+  text of files in the conversation's project (membership-scoped).
+* ``memory_search``, ``memory_save`` -- the user's long-term memory.
+* ``http_fetch`` -- fetches a public web page. High risk: every call
+  needs the user's approval, and the fetch itself is SSRF-hardened.
+
+There is deliberately no "run arbitrary code" tool here; code execution
+exists only as the separate, container-isolated sandbox feature.
 """
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
@@ -35,15 +37,36 @@ class ToolExecutionError(Exception):
     """
 
 
+@dataclass(frozen=True)
+class ToolContext:
+    """Who a tool call is running for. Built by the worker from the
+    execution's own rows -- never from anything the model produced -- so
+    a tool cannot be talked into acting for another user or project."""
+
+    user_id: int
+    project_id: int | None = None
+    conversation_id: int | None = None
+    execution_id: int | None = None
+
+
 class Tool(ABC):
     id: str
     description: str
     input_schema: dict[str, Any]  # JSON Schema, also used for OpenAI-style function-calling
     risk_level: ToolRiskLevel
+    # A human must approve every call (see ToolExecutor's approval gate).
+    # Where no gate exists (workflows, evaluations) such a tool is denied.
+    requires_approval: bool = False
+    # The tool is called as execute(arguments, context) and cannot run
+    # without a ToolContext.
+    needs_context: bool = False
 
     @abstractmethod
-    async def execute(self, arguments: dict[str, Any]) -> str:
+    async def execute(self, arguments: dict[str, Any], *args: Any) -> str:
         """Runs the tool and returns a string result to feed back to the LLM.
+
+        Context-free tools are called as ``execute(arguments)``; tools
+        with ``needs_context`` as ``execute(arguments, context)``.
 
         Must raise ToolExecutionError on failure -- never let an
         unexpected exception escape to the caller.

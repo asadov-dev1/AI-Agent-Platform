@@ -88,7 +88,7 @@ EVENT_BATCH_SIZE = 200
 MAX_TRACKED_EXECUTIONS = 20
 _MAX_CURSOR_CHARS = 512
 
-_TERMINAL_EXECUTION_STATUSES = frozenset({"completed", "failed"})
+_TERMINAL_EXECUTION_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
 def _explicit(value):

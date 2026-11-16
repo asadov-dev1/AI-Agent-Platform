@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.conversations.execution_metric_model import ExecutionMetric
+from app.domain.conversations.models import Execution
 
 
 class ExecutionMetricsRepository:
@@ -42,12 +43,22 @@ class ExecutionMetricsRepository:
         )
         await self._session.execute(stmt)
 
-    async def get_summary(self, since: datetime | None = None) -> dict:
+    async def get_summary(
+        self, since: datetime | None = None, user_id: int | None = None
+    ) -> dict:
         """Real, queryable aggregation over the execution data already
         collected -- success rate, average latency, average retries,
         and breakdowns by model/agent. Plain SQL, no metrics-server
         dependency."""
         base_filter = [ExecutionMetric.created_at >= since] if since else []
+        if user_id is not None:
+            # Scope to one user's executions. execution id == message id,
+            # and executions carries the owning user (indexed user_id, id).
+            base_filter.append(
+                ExecutionMetric.message_id.in_(
+                    select(Execution.id).where(Execution.user_id == user_id)
+                )
+            )
 
         totals_result = await self._session.execute(
             select(

@@ -29,6 +29,35 @@ class ModelRouter:
         self._default = settings.openrouter_model
         extra = {m.strip() for m in settings.allowed_models_extra.split(",") if m.strip()}
         self._allowed_models = set(self._by_complexity.values()) | {self._default} | extra
+        self._settings = settings
+
+    def catalog(self) -> list[dict]:
+        """Every model a caller may select, with the routing tier(s) it
+        serves, its configured price and its fallback chain. Pricing is
+        None when the model is unpriced (usage is then recorded with
+        cost 0 and pricing_status=unconfigured)."""
+        entries = []
+        for model_id in sorted(self._allowed_models):
+            pricing = self._settings.model_pricing_for(model_id)
+            entries.append(
+                {
+                    "model_id": model_id,
+                    "tiers": [
+                        level.value
+                        for level, tier_model in self._by_complexity.items()
+                        if tier_model == model_id
+                    ],
+                    "is_default": model_id == self._default,
+                    "input_per_token_usd": (
+                        None if pricing is None else format(pricing["input_per_token"], "f")
+                    ),
+                    "output_per_token_usd": (
+                        None if pricing is None else format(pricing["output_per_token"], "f")
+                    ),
+                    "fallbacks": self._settings.fallbacks_for(model_id),
+                }
+            )
+        return entries
 
     def select(self, analysis: TaskAnalysisResult) -> str:
         return self._by_complexity.get(analysis.complexity, self._default)

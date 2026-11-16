@@ -25,3 +25,13 @@ from app.domain.sandbox.models import (  # noqa: F401
     SandboxEvent,
 )
 from app.domain.usages.models import UsageRecord  # noqa: F401
+from app.domain.audit.models import AuditLog  # noqa: F401
+from app.domain.quotas.models import UserQuota  # noqa: F401
+from app.domain.notifications.models import Notification  # noqa: F401
+from app.domain.jobs.models import BackgroundJob  # noqa: F401
+from app.domain.files.models import MessageAttachment, ProjectFile  # noqa: F401
+from app.domain.approvals.models import ToolApproval  # noqa: F401
+from app.domain.memory.models import Memory  # noqa: F401
+from app.domain.agents.models import AgentInstall, CustomAgent  # noqa: F401
+from app.domain.workflows.models import Workflow, WorkflowRun  # noqa: F401
+from app.domain.evaluations.models import EvaluationRun, EvaluationSuite  # noqa: F401

@@ -2,22 +2,51 @@ from app.tools.base import Tool
 from app.tools.calculator_tool import CalculatorTool
 from app.tools.datetime_tool import CurrentDateTimeTool
 
-_TOOLS: dict[str, Tool] = {
-    tool.id: tool
-    for tool in (CalculatorTool(), CurrentDateTimeTool())
-}
+_TOOLS: dict[str, Tool] = {}
+
+
+def register_tool(tool: Tool) -> None:
+    """Adds a tool to the platform catalog. This is the extension point:
+    a new tool is one Tool subclass plus one register_tool() call (and an
+    explicit grant in each agent that should be allowed to use it --
+    registration alone gives no agent access)."""
+    if not tool.id or tool.id in _TOOLS:
+        raise ValueError(f"tool id {tool.id!r} is empty or already registered")
+    _TOOLS[tool.id] = tool
+
+
+def _register_builtin_tools() -> None:
+    # Imported here: these tools use services that import the registry's
+    # consumers, and a module-level import would be circular.
+    from app.tools.http_fetch_tool import HttpFetchTool
+    from app.tools.memory_tools import MemorySaveTool, MemorySearchTool
+    from app.tools.project_file_tools import ProjectFileReadTool, ProjectFileSearchTool
+
+    for tool in (
+        CalculatorTool(),
+        CurrentDateTimeTool(),
+        ProjectFileSearchTool(),
+        ProjectFileReadTool(),
+        MemorySearchTool(),
+        MemorySaveTool(),
+        HttpFetchTool(),
+    ):
+        register_tool(tool)
+
+
+_register_builtin_tools()
+
+
+def known_tool_ids() -> frozenset[str]:
+    return frozenset(_TOOLS)
 
 
 class ToolRegistry:
     """Central catalog of available tools (Master Spec Sec. 26).
 
-    Deliberately a thin, explicit registry -- not a plugin-discovery
-    mechanism scanning the filesystem for tool classes. There are two
-    tools; a discovery mechanism would be speculative infrastructure
-    for a catalog this small (Sec. 27's "build the underlying
-    extensibility first" is satisfied by this class existing as the
-    seam a future discovery mechanism would populate, not by building
-    that mechanism now with nothing to discover).
+    An explicit registry, populated through register_tool() -- not a
+    mechanism that scans the filesystem for tool classes: every tool
+    that can run on the platform is named in code that was reviewed.
     """
 
     def list_tools(self) -> list[Tool]:

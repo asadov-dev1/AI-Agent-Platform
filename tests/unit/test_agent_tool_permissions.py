@@ -41,11 +41,17 @@ def test_every_agent_has_explicit_allow_list():
 def test_each_agent_receives_only_configured_tools():
     """Each agent receives only its explicitly configured tools."""
     expected = {
-        "coder_agent": frozenset({"calculator", "current_datetime"}),
-        "research_agent": frozenset({"current_datetime"}),
-        "writer_agent": frozenset({"current_datetime"}),
-        "database_agent": frozenset({"calculator", "current_datetime"}),
-        "general_agent": frozenset({"calculator", "current_datetime"}),
+        "coder_agent": frozenset(
+            {"calculator", "current_datetime", "project_file_search", "project_file_read", "memory_search"}
+        ),
+        "research_agent": frozenset(
+            {"current_datetime", "project_file_search", "project_file_read", "memory_search", "memory_save", "http_fetch"}
+        ),
+        "writer_agent": frozenset({"current_datetime", "project_file_search", "project_file_read", "memory_search"}),
+        "database_agent": frozenset({"calculator", "current_datetime", "project_file_search", "project_file_read"}),
+        "general_agent": frozenset(
+            {"calculator", "current_datetime", "project_file_search", "project_file_read", "memory_search", "memory_save"}
+        ),
     }
     for agent_id, expected_tools in expected.items():
         agent = get_agent_by_id(agent_id)
@@ -82,15 +88,18 @@ def test_newly_registered_tool_is_not_auto_exposed_to_existing_agents():
 
     registry = ExtendedRegistry()
 
-    # coder_agent should only see calculator and current_datetime
+    # Neither agent's allow-list names the new tool, so neither is offered
+    # it -- each sees exactly (a subset of) its own allow-list.
     schemas = registry.to_openai_function_schemas(_CODER_AGENT.allowed_tool_ids)
     tool_names = {s["function"]["name"] for s in schemas}
-    assert tool_ids_subset(tool_names, {"calculator", "current_datetime"})
+    assert tool_ids_subset(tool_names, set(_CODER_AGENT.allowed_tool_ids))
+    assert "new_secret_tool" not in tool_names
 
-    # research_agent should only see current_datetime
     schemas = registry.to_openai_function_schemas(_RESEARCH_AGENT.allowed_tool_ids)
     tool_names = {s["function"]["name"] for s in schemas}
-    assert tool_names == {"current_datetime"}
+    assert tool_ids_subset(tool_names, set(_RESEARCH_AGENT.allowed_tool_ids))
+    assert "new_secret_tool" not in tool_names
+    assert "calculator" not in tool_names
 
 
 def test_disallowed_tool_call_is_rejected_server_side():
@@ -118,14 +127,15 @@ async def test_multi_agent_preserves_each_agents_allow_list():
     """Multi-agent orchestration must preserve each agent's own allow-list."""
     from app.agents.multi_agent_orchestrator import MultiAgentOrchestrator
 
-    # Both agents have different allow-lists:
-    # coder_agent: {calculator, current_datetime}
-    # research_agent: {current_datetime}
+    # The two agents have different allow-lists: only the coder has the
+    # calculator, only the researcher has web fetch and memory writes.
     coder = get_agent_by_id("coder_agent")
     researcher = get_agent_by_id("research_agent")
 
-    assert coder.allowed_tool_ids == frozenset({"calculator", "current_datetime"})
-    assert researcher.allowed_tool_ids == frozenset({"current_datetime"})
+    assert "calculator" in coder.allowed_tool_ids
+    assert "calculator" not in researcher.allowed_tool_ids
+    assert {"http_fetch", "memory_save"} <= researcher.allowed_tool_ids
+    assert not {"http_fetch", "memory_save"} & coder.allowed_tool_ids
 
     # Each agent's allow-list must be preserved independently
     assert coder.allowed_tool_ids != researcher.allowed_tool_ids
@@ -150,7 +160,7 @@ def test_agent_tool_permissions_via_base_agent():
 
     # The agent's allowed_tool_ids should match the researcher's
     assert agent._allowed_tool_ids == researcher.allowed_tool_ids
-    assert agent._allowed_tool_ids == frozenset({"current_datetime"})
+    assert "calculator" not in agent._allowed_tool_ids
 
 
 def tool_ids_subset(tool_ids: set, expected: set):

@@ -43,11 +43,46 @@ def _no_live_llm_provider_calls(request, monkeypatch):
     yield
     recorder.assert_no_unexpected_calls(request.node.nodeid)
 
+@pytest.fixture(autouse=True)
+def _no_live_embedding_calls(monkeypatch):
+    """The embedding provider is never contacted from tests: by default
+    it behaves as "unavailable" (None), which is a supported state --
+    memory then works through full-text search. Tests that exercise
+    vector search install their own deterministic embedder."""
+    from app.clients.embedding_client import EmbeddingClient
+
+    async def _unavailable(self, text):
+        return None
+
+    monkeypatch.setattr(EmbeddingClient, "embed", _unavailable)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_file_storage(tmp_path, monkeypatch):
+    """Uploaded test files go to a per-test temporary directory."""
+    monkeypatch.setattr(get_settings(), "file_storage_root", str(tmp_path / "files"))
+
+
 # Every table owned by the application. Fixtures that commit through the
 # real engine (the only way production code opening its own session can
 # see their data) must clean up explicitly, because there is no enclosing
 # transaction to roll back.
 _TEST_TABLES = (
+    "audit_logs",
+    "notifications",
+    "user_quotas",
+    "tool_approvals",
+    "message_attachments",
+    "project_files",
+    "memories",
+    "agent_installs",
+    "custom_agents",
+    "evaluation_runs",
+    "evaluation_suites",
+    "workflow_runs",
+    "workflows",
+    "background_jobs",
+    "usage_records",
     "sandbox_events",
     "sandboxes",
     "outbox",

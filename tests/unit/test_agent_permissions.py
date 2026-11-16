@@ -7,14 +7,22 @@ from app.tools.registry import ToolRegistry
 
 
 
-def test_research_agent_is_restricted_to_current_datetime_only():
+def test_research_agent_has_its_explicit_allow_list_without_calculator():
     research_agent = get_agent_by_id("research_agent")
-    assert research_agent.allowed_tool_ids == frozenset({"current_datetime"})
+    assert research_agent.allowed_tool_ids == frozenset({
+        "current_datetime", "project_file_search", "project_file_read",
+        "memory_search", "memory_save", "http_fetch",
+    })
+    assert "calculator" not in research_agent.allowed_tool_ids
 
 
-def test_coder_agent_is_restricted_to_calculator_and_datetime():
+def test_coder_agent_has_its_explicit_allow_list_without_web_or_memory_writes():
     coder_agent = get_agent_by_id("coder_agent")
-    assert coder_agent.allowed_tool_ids == frozenset({"calculator", "current_datetime"})
+    assert coder_agent.allowed_tool_ids == frozenset({
+        "calculator", "current_datetime", "project_file_search", "project_file_read",
+        "memory_search",
+    })
+    assert not {"http_fetch", "memory_save"} & coder_agent.allowed_tool_ids
 
 
 class CapturingSchemasClient:
@@ -48,7 +56,10 @@ async def test_unrestricted_agent_is_offered_all_tools():
 
     await agent.respond_with_tools([{"role": "user", "content": "hi"}], ToolRegistry())
 
-    assert set(client.offered_tool_names) == {"calculator", "current_datetime"}
+    assert set(client.offered_tool_names) == {
+        "calculator", "current_datetime", "project_file_search", "project_file_read",
+        "memory_search", "memory_save", "http_fetch",
+    }
 
 
 class ForbiddenToolRequestingClient:

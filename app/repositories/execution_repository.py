@@ -231,12 +231,32 @@ class ExecutionRepository:
             return HEARTBEAT_ALIVE
         current = (
             await self._session.execute(
-                select(Execution.recovery_count).where(Execution.id == execution_id)
+                select(Execution.recovery_count, Execution.status).where(
+                    Execution.id == execution_id
+                )
             )
-        ).scalar_one_or_none()
-        if current is None or current != recovery_count:
+        ).one_or_none()
+        if current is None or current[0] != recovery_count:
+            return HEARTBEAT_LOST
+        if current[1] == "cancelled":
+            # Cancelled by its owner (POST /executions/{id}/cancel): the
+            # worker must stop, exactly as if it had lost the lease.
             return HEARTBEAT_LOST
         return HEARTBEAT_FINISHED
+
+    async def cancel_open(self, execution_id: int, user_id: int) -> bool:
+        """pending/running -> cancelled, for the owner only. False if the
+        execution is not theirs or is already terminal."""
+        result = await self._session.execute(
+            update(Execution)
+            .where(
+                Execution.id == execution_id,
+                Execution.user_id == user_id,
+                Execution.status.in_(("pending", "running")),
+            )
+            .values(status="cancelled", completed_at=func.now())
+        )
+        return result.rowcount == 1
 
     async def lock_next_stale(
         self,

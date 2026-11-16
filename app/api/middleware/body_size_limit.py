@@ -1,3 +1,5 @@
+import re
+
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -68,14 +70,32 @@ class BodySizeLimitMiddleware:
     outward through the request-ID and security-header middleware.
     """
 
-    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        max_bytes: int,
+        route_limits: tuple[tuple[str, re.Pattern[str], int], ...] = (),
+    ) -> None:
+        """route_limits: (METHOD, path pattern, max bytes) overrides for
+        the few routes that legitimately accept a larger body (file
+        upload). Matched with fullmatch, so an override can never widen
+        the limit for a neighbouring path."""
         self._app = app
         self._max_bytes = max_bytes
+        self._route_limits = route_limits
+
+    def _limit_for(self, scope: Scope) -> int:
+        for method, pattern, limit in self._route_limits:
+            if scope["method"] == method and pattern.fullmatch(scope["path"]):
+                return limit
+        return self._max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
+
+        max_bytes = self._limit_for(scope)
 
         try:
             declared = _declared_content_length(scope)
@@ -86,8 +106,8 @@ class BodySizeLimitMiddleware:
             )
             return
 
-        if declared is not None and declared > self._max_bytes:
-            self._log_too_large(scope)
+        if declared is not None and declared > max_bytes:
+            self._log_too_large(scope, max_bytes)
             await _rejection(413, "payload_too_large", "Request body too large")(
                 scope, receive, send
             )
@@ -108,11 +128,11 @@ class BodySizeLimitMiddleware:
                 return message
 
             received += len(message.get("body", b""))
-            if received <= self._max_bytes:
+            if received <= max_bytes:
                 return message
 
             rejected = True
-            self._log_too_large(scope)
+            self._log_too_large(scope, max_bytes)
             if not response_started:
                 # Uses the original send: downstream output is dropped
                 # from here on (see guarded_send).
@@ -141,8 +161,8 @@ class BodySizeLimitMiddleware:
             if not rejected:
                 raise
 
-    def _log_too_large(self, scope: Scope) -> None:
+    def _log_too_large(self, scope: Scope, limit: int) -> None:
         logger.warning(
             "request_body_too_large",
-            extra={"path": scope["path"], "limit_bytes": self._max_bytes},
+            extra={"path": scope["path"], "limit_bytes": limit},
         )

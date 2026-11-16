@@ -35,3 +35,39 @@ async def get_current_user(
         raise AuthenticationError("Account is inactive or does not exist")
 
     return user
+
+
+def require_permission(permission):
+    """Dependency factory: the current user must hold ``permission``
+    (app/core/permissions.py). The role is read from the database row
+    loaded by get_current_user, so a demotion applies to the very next
+    request.
+
+    A denial is written to the audit log and committed before the 403 is
+    raised -- otherwise the failed request would roll the entry back and
+    probing for admin endpoints would leave no trace.
+    """
+    from fastapi import Request
+
+    from app.core.exceptions import AuthorizationError
+    from app.core.permissions import role_has_permission
+    from app.services.audit_service import DENIED, AuditService
+
+    async def dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session),
+    ) -> User:
+        if role_has_permission(current_user.role, permission):
+            return current_user
+        await AuditService(session).record(
+            "permission.denied",
+            actor_user_id=current_user.id,
+            outcome=DENIED,
+            details={"permission": permission.value, "path": request.url.path},
+            request=request,
+        )
+        await session.commit()
+        raise AuthorizationError("You do not have permission to perform this action")
+
+    return dependency

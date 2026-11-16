@@ -18,7 +18,10 @@ from app.repositories.message_repository import MessageRepository
 from app.repositories.outbox_repository import OutboxRepository
 from app.repositories.task_analysis_repository import TaskAnalysisRepository
 from app.schemas.chat import MessageResponse, SendMessageRequest
+from app.repositories.file_repository import FileRepository
+from app.services.agent_catalog_service import AgentCatalogService
 from app.services.chat_service import ChatService
+from app.services.quota_service import QuotaService
 from app.workers.queue import CeleryTaskQueue
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["chat"])
@@ -57,6 +60,10 @@ async def send_message(
         ExecutionRepository(session),
         ExecutionEventRepository(session),
         OutboxRepository(session),
+        quota_service=QuotaService(session, _settings),
+        agent_catalog=AgentCatalogService(session, _settings),
+        file_repository=FileRepository(session),
+        max_attachments=_settings.max_attachments_per_message,
     )
     pending_reply = await service.send_message(
         conversation_id,
@@ -64,5 +71,6 @@ async def send_message(
         payload.content,
         preferred_model=payload.preferred_model,
         preferred_agent_id=payload.preferred_agent_id,
+        file_ids=payload.file_ids,
     )
     return MessageResponse.model_validate(pending_reply)

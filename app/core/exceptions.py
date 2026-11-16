@@ -72,6 +72,29 @@ class RateLimitExceededError(AppError):
         self.retry_after_seconds = retry_after_seconds
 
 
+class QuotaExceededError(AppError):
+    """A usage quota (app/services/quota_service.py) is exhausted. 429
+    like a rate limit, but with its own error code: retrying in a few
+    seconds will not help, the quota resets with its calendar window."""
+
+    status_code = 429
+    error_code = "quota_exceeded"
+
+    def __init__(self, message: str = "Usage quota exceeded", limit: str | None = None):
+        super().__init__(message)
+        self.limit = limit
+
+
+class PayloadTooLargeError(AppError):
+    status_code = 413
+    error_code = "payload_too_large"
+
+
+class UnsupportedMediaTypeError(AppError):
+    status_code = 415
+    error_code = "unsupported_media_type"
+
+
 class ProviderError(AppError):
     """LLM / external provider failure."""
 

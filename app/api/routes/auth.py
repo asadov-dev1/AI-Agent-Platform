@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,13 +6,16 @@ from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.rate_limit import rate_limiter
 from app.cache import token_revocation
 from app.core.config import Settings, get_settings
-from app.core.exceptions import TokenReuseDetectedError
+from app.core.exceptions import AuthenticationError, TokenReuseDetectedError
+from app.core.permissions import permissions_for_role
 from app.core.security import decode_access_token
 from app.database.session import get_db_session
 from app.domain.users.models import User
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
+from app.schemas.admin import MeResponse
 from app.schemas.auth import LoginRequest, RefreshRequest, RegisterRequest, TokenResponse
+from app.services.audit_service import FAILURE, AuditService
 from app.services.authentication_service import AuthenticationService
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -30,12 +33,20 @@ def _service(session: AsyncSession, settings: Settings) -> AuthenticationService
 @router.post("/register", status_code=201)
 async def register(
     payload: RegisterRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
     _rate_limit: None = Depends(rate_limiter("register", _settings.rate_limit_login_per_minute)),
 ) -> dict:
     service = _service(session, settings)
     user_id = await service.register(payload.username, payload.password)
+    await AuditService(session).record(
+        "auth.register",
+        actor_user_id=user_id,
+        resource_type="user",
+        resource_id=user_id,
+        request=request,
+    )
     await session.commit()
     return {"user_id": user_id, "username": payload.username}
 
@@ -43,12 +54,25 @@ async def register(
 @router.post("/login", response_model=TokenResponse)
 async def login(
     payload: LoginRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
     _rate_limit: None = Depends(rate_limiter("login", _settings.rate_limit_login_per_minute)),
 ) -> TokenResponse:
     service = _service(session, settings)
-    access_token, refresh_token = await service.login(payload.username, payload.password)
+    try:
+        access_token, refresh_token = await service.login(payload.username, payload.password)
+    except AuthenticationError:
+        # Audited and committed before the 401 propagates. The submitted
+        # username is deliberately not stored: on a failed login it is
+        # untrusted input and routinely holds a mistyped password.
+        await AuditService(session).record("auth.login", outcome=FAILURE, request=request)
+        await session.commit()
+        raise
+    decoded = decode_access_token(access_token, settings)
+    await AuditService(session).record(
+        "auth.login", actor_user_id=decoded.user_id, request=request
+    )
     await session.commit()
     return TokenResponse(access_token=access_token, refresh_token=refresh_token)
 
@@ -56,6 +80,7 @@ async def login(
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(
     payload: RefreshRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
     _rate_limit: None = Depends(rate_limiter("refresh", _settings.rate_limit_login_per_minute)),
@@ -70,6 +95,9 @@ async def refresh(
         # The service has just revoked the whole token family. Without this
         # commit the session is discarded with the failed request and the
         # revocation is rolled back -- detection would work only on paper.
+        await AuditService(session).record(
+            "auth.refresh_token_reuse", outcome=FAILURE, request=request
+        )
         await session.commit()
         raise
     await session.commit()
@@ -78,12 +106,32 @@ async def refresh(
 
 @router.post("/logout", status_code=204)
 async def logout(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
     settings: Settings = Depends(get_settings),
     current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
 ) -> None:
     """Revokes the presented token immediately (Sec. 12: logout,
     token revocation) -- it stops working right away rather than
     remaining valid until its natural expiry."""
     decoded = decode_access_token(credentials.credentials, settings)
     await token_revocation.revoke(decoded.jti, decoded.expires_at)
+    await AuditService(session).record(
+        "auth.logout", actor_user_id=current_user.id, request=request
+    )
+    await session.commit()
+
+
+@router.get("/me", response_model=MeResponse)
+async def me(current_user: User = Depends(get_current_user)) -> MeResponse:
+    """The authenticated account and the platform permissions its role
+    grants. Clients use this to decide what to SHOW; the server enforces
+    every permission again on each request."""
+    return MeResponse(
+        id=current_user.id,
+        username=current_user.username,
+        role=current_user.role,
+        permissions=sorted(p.value for p in permissions_for_role(current_user.role)),
+        created_at=current_user.created_at,
+    )

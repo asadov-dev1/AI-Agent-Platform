@@ -37,16 +37,19 @@ async def test_datetime_tool_returns_iso_utc_timestamp():
     assert result.endswith("+00:00")
 
 
-def test_registry_exposes_both_real_tools():
+def test_registry_exposes_exactly_the_builtin_tools():
     registry = ToolRegistry()
     ids = {tool.id for tool in registry.list_tools()}
-    assert ids == {"calculator", "current_datetime"}
+    assert ids == {
+        "calculator", "current_datetime", "project_file_search", "project_file_read",
+        "memory_search", "memory_save", "http_fetch",
+    }
 
 
 def test_registry_produces_valid_openai_function_schema():
     registry = ToolRegistry()
     schemas = registry.to_openai_function_schemas()
-    assert len(schemas) == 2
+    assert len(schemas) == 7
     for schema in schemas:
         assert schema["type"] == "function"
         assert "name" in schema["function"]

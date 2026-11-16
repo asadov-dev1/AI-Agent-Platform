@@ -6,7 +6,9 @@ from app.core.config import get_settings
 from app.database.session import get_db_session
 from app.domain.users.models import User
 from app.repositories.usage_repository import UsageRepository
+from app.schemas.admin import QuotaStatusResponse
 from app.schemas.usage import UsageRecordResponse, UsageSummary
+from app.services.quota_service import QuotaService
 from app.services.usage_service import UsageService
 
 router = APIRouter(prefix="/api/v1/usage", tags=["usage"])
@@ -40,6 +42,18 @@ async def get_usage_summary(
     """Get usage summary for the current user."""
     service = _service(session)
     return await service.get_summary(user_id=current_user.id)
+
+
+@router.get("/quota", response_model=QuotaStatusResponse)
+async def get_quota(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> QuotaStatusResponse:
+    """The caller's usage limits and how much of each is consumed in the
+    current window. Limits are changed by an administrator only."""
+    from app.api.routes.admin import quota_status_response
+
+    return quota_status_response(await QuotaService(session).get_status(current_user.id))
 
 
 # There is deliberately no client-facing write endpoint. usage_records is

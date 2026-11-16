@@ -23,11 +23,19 @@ class BaseAgent:
         llm_client: LLMClient,
         system_prompt: str | None = None,
         allowed_tool_ids: frozenset[str] | None = None,
+        tool_context=None,
+        approval_gate=None,
     ):
         self._llm_client = llm_client
         self._system_prompt = system_prompt or DEFAULT_AGENT.system_prompt
         # None = unrestricted (Sec. 40 Agent Permission System).
         self._allowed_tool_ids = allowed_tool_ids
+        # Who the tools act for (app.tools.base.ToolContext) and how a
+        # human approves approval-gated tools. Both optional: without a
+        # context, context-bound tools refuse to run; without a gate,
+        # approval-gated tools are denied.
+        self._tool_context = tool_context
+        self._approval_gate = approval_gate
 
     async def respond(
         self, history: list[ChatMessage], model: str | None = None
@@ -74,7 +82,9 @@ class BaseAgent:
         the aggregated token usage from all LLM calls made during
         this execution.
         """
-        executor = ToolExecutor(tool_registry)
+        executor = ToolExecutor(
+            tool_registry, context=self._tool_context, approval_gate=self._approval_gate
+        )
         tool_schemas = tool_registry.to_openai_function_schemas(self._allowed_tool_ids)
         on_tool_start = getattr(on_tool_call, "started", None)
 

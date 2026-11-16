@@ -1,0 +1,129 @@
+import enum
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database.base import Base
+
+
+class RunStatus(str, enum.Enum):
+    queued = "queued"
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+OPEN_RUN_STATUSES = (RunStatus.queued.value, RunStatus.running.value)
+
+
+class Workflow(Base):
+    """A reusable multi-agent pipeline: a DAG of agent steps.
+
+    ``definition`` is validated by app.schemas.workflows before it is
+    stored (bounded step count, known agents, acyclic dependencies).
+    ``schedule_interval_minutes`` makes Beat start a run on that cadence;
+    ``next_run_at`` is the durable schedule cursor.
+    """
+
+    __tablename__ = "workflows"
+    __table_args__ = (
+        CheckConstraint(
+            "schedule_interval_minutes IS NULL OR schedule_interval_minutes >= 5",
+            name="ck_workflows_schedule_interval_minutes",
+        ),
+        Index("ix_workflows_owner_id_id", "owner_id", "id"),
+        Index(
+            "ix_workflows_due",
+            "next_run_at",
+            postgresql_where=text("is_enabled AND next_run_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    definition: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    schedule_interval_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    schedule_input: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class WorkflowRun(Base):
+    __tablename__ = "workflow_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued','running','completed','failed','cancelled')",
+            name="ck_workflow_runs_status",
+        ),
+        CheckConstraint(
+            "trigger IN ('manual','schedule')", name="ck_workflow_runs_trigger"
+        ),
+        Index("ix_workflow_runs_workflow_id_id", "workflow_id", "id"),
+        Index("ix_workflow_runs_user_id_id", "user_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workflow_id: Mapped[int] = mapped_column(
+        ForeignKey("workflows.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("background_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=RunStatus.queued.value
+    )
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")
+    input: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Snapshot of the definition this run executes, so editing the
+    # workflow never changes what an in-flight or historical run did.
+    definition: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    step_results: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    total_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cost_usd: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="0.000000", server_default="0.000000"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

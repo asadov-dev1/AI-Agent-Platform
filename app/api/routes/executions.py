@@ -86,3 +86,40 @@ async def list_execution_events(
         execution_id, current_user.id, after_sequence=after_sequence, limit=limit
     )
     return [to_event_response(e) for e in events]
+
+
+@router.post("/{execution_id}/cancel", response_model=ExecutionResponse)
+async def cancel_execution(
+    execution_id: ExecutionIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ExecutionResponse:
+    """Cancels a pending or running execution the caller owns.
+
+    One transaction moves the execution to ``cancelled``, fails its
+    pending assistant message, expires any approval it is waiting on and
+    appends an ``execution_cancelled`` event. The worker notices at its
+    next heartbeat (or immediately, if it was waiting for an approval)
+    and stops; whatever it produces after this point is discarded by the
+    message's own status guard. Tokens the provider already consumed for
+    a cancelled execution are not recorded as usage.
+    """
+    from app.core.exceptions import ConflictError
+    from app.repositories.approval_repository import ApprovalRepository
+    from app.repositories.message_repository import MessageRepository
+
+    service = _service(session)
+    await service.get_execution(execution_id, current_user.id)  # 404 if not the caller's
+    executions = ExecutionRepository(session)
+    if not await executions.cancel_open(execution_id, current_user.id):
+        raise ConflictError("This execution has already finished")
+    await MessageRepository(session).fail_pending(execution_id, "Cancelled by user")
+    await ApprovalRepository(session).expire_for_execution(execution_id)
+    await ExecutionEventRepository(session).append(
+        execution_id,
+        "execution_cancelled",
+        {"execution_id": execution_id, "cancelled_by": "user"},
+    )
+    await session.commit()
+    execution = await executions.get_fresh(execution_id)
+    return to_execution_response(execution)

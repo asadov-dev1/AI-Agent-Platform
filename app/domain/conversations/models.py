@@ -137,7 +137,7 @@ class Execution(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending','running','completed','failed')",
+            "status IN ('pending','running','completed','failed','cancelled')",
             name="ck_executions_status",
         ),
         # Partial index over the (small, transient) set of open executions:
@@ -205,7 +205,7 @@ class ExecutionEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('execution_queued','agent_selected','execution_started','execution_completed','execution_failed','execution_contribution','tool_started','tool_completed','tool_failed','message_update')",
+            "event_type IN ('execution_queued','agent_selected','execution_started','execution_completed','execution_failed','execution_contribution','tool_started','tool_completed','tool_failed','message_update','execution_cancelled','approval_requested','approval_resolved','memory_recalled','model_fallback')",
             name="ck_execution_events_event_type",
         ),
         UniqueConstraint("execution_id", "sequence", name="uq_execution_events_execution_id_sequence"),
@@ -241,10 +241,17 @@ class Outbox(Base):
             unique=True,
             postgresql_where=text("sandbox_id IS NOT NULL"),
         ),
+        Index(
+            "uq_outbox_job_id_status",
+            "job_id",
+            "status",
+            unique=True,
+            postgresql_where=text("job_id IS NOT NULL"),
+        ),
         # The poller's hot query is "oldest pending rows first".
         Index("ix_outbox_status_created_at", "status", "created_at"),
         CheckConstraint(
-            "(message_id IS NOT NULL) != (sandbox_id IS NOT NULL)",
+            "num_nonnulls(message_id, sandbox_id, job_id) = 1",
             name="ck_outbox_one_task_ref",
         ),
     )
@@ -255,6 +262,9 @@ class Outbox(Base):
     )
     sandbox_id: Mapped[int | None] = mapped_column(
         ForeignKey("sandboxes.id", ondelete="CASCADE"), nullable=True
+    )
+    job_id: Mapped[int | None] = mapped_column(
+        ForeignKey("background_jobs.id", ondelete="CASCADE"), nullable=True
     )
     task_type: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending")

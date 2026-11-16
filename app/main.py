@@ -1,3 +1,4 @@
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -8,7 +9,28 @@ from app.api.middleware.body_size_limit import BodySizeLimitMiddleware
 from app.api.middleware.error_handling import register_exception_handlers
 from app.api.middleware.request_id import RequestIDMiddleware
 from app.api.middleware.security_headers import SecurityHeadersMiddleware
-from app.api.routes import auth, catalog, chat, conversations, executions, health, metrics, realtime, sandbox, usage, workspaces
+from app.api.routes import (
+    admin,
+    agents,
+    approvals,
+    auth,
+    catalog,
+    chat,
+    conversations,
+    evaluations,
+    executions,
+    files,
+    health,
+    memory,
+    metrics,
+    notifications,
+    prometheus,
+    realtime,
+    sandbox,
+    usage,
+    workflows,
+    workspaces,
+)
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.ports import PortConfigurationError, allocate_api_host_port
@@ -74,11 +96,31 @@ def create_app() -> FastAPI:
             CORSMiddleware,
             allow_origins=origins,
             allow_credentials=True,
-            allow_methods=["GET", "POST"],
-            allow_headers=["Authorization", "Content-Type"],
+            # Every method the API actually serves. PATCH/PUT/DELETE were
+            # missing, so browsers blocked updates and deletes (workspaces,
+            # projects, ...) at the preflight even though the routes exist.
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            # Last-Event-ID is the SSE resume cursor; X-Request-ID lets a
+            # client supply/correlate its own request id.
+            allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "X-Request-ID"],
+            expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition"],
+            max_age=600,
         )
 
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=settings.max_request_body_bytes,
+        # File upload is the one route that accepts a larger body: the
+        # file limit plus room for the multipart envelope.
+        route_limits=(
+            (
+                "POST",
+                re.compile(r"/api/v1/projects/\d+/files"),
+                settings.max_upload_bytes + 64 * 1024,
+            ),
+        ),
+    )
+    app.add_middleware(prometheus.RequestMetricsMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestIDMiddleware)
     register_exception_handlers(app)
@@ -95,6 +137,18 @@ def create_app() -> FastAPI:
     app.include_router(workspaces.project_router)
     app.include_router(sandbox.router)
     app.include_router(usage.router)
+    app.include_router(admin.router)
+    app.include_router(files.project_files_router)
+    app.include_router(files.router)
+    app.include_router(approvals.router)
+    app.include_router(memory.router)
+    app.include_router(notifications.router)
+    app.include_router(agents.router)
+    app.include_router(agents.marketplace_router)
+    app.include_router(workflows.router)
+    app.include_router(workflows.runs_router)
+    app.include_router(evaluations.router)
+    app.include_router(prometheus.router)
 
     return app
 

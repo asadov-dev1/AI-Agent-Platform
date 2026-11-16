@@ -335,7 +335,13 @@ async def test_stalled_worker_stops_when_its_execution_was_requeued(
     message_id = await _execution(
         independent_session, "zombie_user", status="pending", silent_for=None, age=1.0
     )
-    _recovery_settings(monkeypatch, execution_heartbeat_interval_seconds=0.05)
+    # The interval must be long enough that the worker reaches the agent
+    # call AND the reaper below runs before the first heartbeat: a beat
+    # landing between "backdate heartbeat_at" and the reaper's scan would
+    # refresh the lease and the reaper would (correctly) find nothing
+    # stale. 50 ms used to be enough only because the worker did almost
+    # no work before calling the agent.
+    _recovery_settings(monkeypatch, execution_heartbeat_interval_seconds=0.5)
     observed = {"cancelled": False}
     working = asyncio.Event()
 

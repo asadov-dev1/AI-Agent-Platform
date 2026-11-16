@@ -57,3 +57,33 @@ class UserRepository:
                 raise UsernameTakenError() from exc
             raise
         return user
+
+    async def list_page(
+        self, *, before_id: int | None = None, limit: int = 50, search: str | None = None
+    ) -> list[User]:
+        statement = select(User)
+        if before_id is not None:
+            statement = statement.where(User.id < before_id)
+        if search:
+            # Prefix match on the indexed column; "%" and "_" are literals.
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            statement = statement.where(User.username.like(f"{escaped}%", escape="\\"))
+        result = await self._session.execute(statement.order_by(User.id.desc()).limit(limit))
+        return list(result.scalars().all())
+
+    async def count_active_admins(self, *, lock: bool = False) -> int:
+        """Number of active administrators. With ``lock`` the admin rows
+        are locked first, so two concurrent "remove the last admin"
+        requests cannot both pass the check."""
+        from sqlalchemy import func
+
+        if lock:
+            await self._session.execute(
+                select(User.id)
+                .where(User.role == "admin", User.is_active.is_(True))
+                .with_for_update()
+            )
+        result = await self._session.execute(
+            select(func.count(User.id)).where(User.role == "admin", User.is_active.is_(True))
+        )
+        return int(result.scalar_one())

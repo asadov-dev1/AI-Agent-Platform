@@ -87,10 +87,14 @@ class MultiAgentOrchestrator:
         llm_client: LLMClient,
         tool_registry: ToolRegistry,
         reviewer: Reviewer | None = None,
+        tool_context=None,
+        approval_gate=None,
     ):
         self._llm_client = llm_client
         self._tool_registry = tool_registry
         self._reviewer = reviewer
+        self._tool_context = tool_context
+        self._approval_gate = approval_gate
 
     async def run(
         self,
@@ -133,6 +137,8 @@ class MultiAgentOrchestrator:
                 self._llm_client,
                 system_prompt=agent_def.system_prompt,
                 allowed_tool_ids=agent_def.allowed_tool_ids,
+                tool_context=self._tool_context,
+                approval_gate=self._approval_gate,
             )
 
             context_note = "\n\n".join(
@@ -206,6 +212,8 @@ class MultiAgentOrchestrator:
             self._llm_client,
             system_prompt=primary_agent.system_prompt,
             allowed_tool_ids=primary_agent.allowed_tool_ids,
+            tool_context=self._tool_context,
+            approval_gate=self._approval_gate,
         )
         synthesis_messages: list[ChatMessage] = [
             {

@@ -1,13 +1,18 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.core.logging import get_logger
-from app.tools.base import ToolExecutionError
+from app.tools.base import Tool, ToolContext, ToolExecutionError
 from app.tools.registry import ToolRegistry
+from app.tools.validation import validate_arguments
 
 logger = get_logger(__name__)
 
 _TOOL_EXECUTION_TIMEOUT_SECONDS = 5.0
+
+# Asks a human whether one tool call may run. Returns (approved, reason).
+ApprovalGate = Callable[[Tool, dict], Awaitable[tuple[bool, str]]]
 
 
 @dataclass
@@ -20,17 +25,24 @@ class ToolExecutionResult:
 class ToolExecutor:
     """Validates and safely executes a tool call requested by the LLM.
 
-    Master Spec Sec. 15/26 requirements this satisfies: never allow
-    arbitrary tool execution (only registry-known tool ids run), tools
-    must have an execution policy (bounded timeout, all exceptions
-    caught and normalized), and tool actions must be observable
-    (structured logging with tool id and outcome -- never raw
-    arguments, which could contain user-controlled content unsafe to
-    log verbatim in all cases).
+    In order: the tool must exist in the registry; its arguments must
+    conform to its schema; a context-bound tool must have a context; a
+    tool that requires approval must be approved by a human through the
+    approval gate (no gate = denied); then it runs under a bounded
+    timeout with every exception caught and normalized. Tool actions are
+    observable through structured logs carrying the tool id and outcome
+    -- never the raw arguments, which hold user-controlled content.
     """
 
-    def __init__(self, registry: ToolRegistry):
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        context: ToolContext | None = None,
+        approval_gate: ApprovalGate | None = None,
+    ):
         self._registry = registry
+        self._context = context
+        self._approval_gate = approval_gate
 
     async def execute(self, tool_id: str, arguments: dict) -> ToolExecutionResult:
         tool = self._registry.get(tool_id)
@@ -40,10 +52,46 @@ class ToolExecutor:
                 tool_id=tool_id, success=False, output=f"Unknown tool: {tool_id}"
             )
 
-        try:
-            output = await asyncio.wait_for(
-                tool.execute(arguments), timeout=_TOOL_EXECUTION_TIMEOUT_SECONDS
+        problem = validate_arguments(tool.input_schema, arguments)
+        if problem is not None:
+            logger.warning("tool_execution_invalid_arguments", extra={"tool_id": tool_id})
+            return ToolExecutionResult(
+                tool_id=tool_id, success=False, output=f"Invalid arguments: {problem}"
             )
+
+        if tool.needs_context and self._context is None:
+            logger.warning("tool_execution_missing_context", extra={"tool_id": tool_id})
+            return ToolExecutionResult(
+                tool_id=tool_id, success=False, output="This tool is not available here"
+            )
+
+        if tool.requires_approval:
+            if self._approval_gate is None:
+                logger.warning("tool_execution_approval_unavailable", extra={"tool_id": tool_id})
+                return ToolExecutionResult(
+                    tool_id=tool_id,
+                    success=False,
+                    output=(
+                        "This tool needs the user's approval, which is not available "
+                        "in this context. Continue without it."
+                    ),
+                )
+            approved, reason = await self._approval_gate(tool, arguments)
+            if not approved:
+                logger.info("tool_execution_not_approved", extra={"tool_id": tool_id})
+                return ToolExecutionResult(
+                    tool_id=tool_id,
+                    success=False,
+                    output=f"The user did not approve this action ({reason}). Continue without it.",
+                )
+
+        try:
+            call = (
+                tool.execute(arguments, self._context)
+                if tool.needs_context
+                else tool.execute(arguments)
+            )
+            output = await asyncio.wait_for(call, timeout=_TOOL_EXECUTION_TIMEOUT_SECONDS)
             logger.info("tool_execution_succeeded", extra={"tool_id": tool_id})
             return ToolExecutionResult(tool_id=tool_id, success=True, output=output)
         except asyncio.TimeoutError:

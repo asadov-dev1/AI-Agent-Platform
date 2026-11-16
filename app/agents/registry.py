@@ -5,11 +5,10 @@ Research, Writer, Database, ...). This registry defines them for real
 -- distinct identities and system prompts -- rather than a fake stub,
 since Agent Selection (Sec. 22) needs something real to select between.
 
-Each agent currently differs only by system prompt (no distinct tools
-or model yet -- Dynamic Tool System and Adaptive Model Router are
-separate, not-yet-built stages). That's a deliberate, honest scope
-boundary: this registry is real and used, not a placeholder for
-capabilities that don't exist yet.
+Each built-in agent has its own system prompt and an explicit tool
+allow-list. User-defined agents (custom agents / marketplace) live in
+the database and are resolved to the same AgentDefinition shape by
+app/services/agent_catalog_service.py.
 """
 import re
 from dataclasses import dataclass
@@ -42,7 +41,10 @@ _CODER_AGENT = AgentDefinition(
         "reviewing, and explaining code. Be precise, prefer correct and safe code "
         "over clever code, and call out risks or edge cases explicitly."
     ),
-    allowed_tool_ids=frozenset({"calculator", "current_datetime"}),
+    allowed_tool_ids=frozenset({
+        "calculator", "current_datetime", "project_file_search", "project_file_read",
+        "memory_search",
+    }),
     public_description="Helps with writing, reviewing, and debugging code.",
     public_capabilities=("coding", "code_review", "debugging"),
 )
@@ -55,7 +57,10 @@ _RESEARCH_AGENT = AgentDefinition(
         "synthesize, and clearly summarize information. Distinguish between what "
         "you are confident about and what is uncertain; never fabricate sources."
     ),
-    allowed_tool_ids=frozenset({"current_datetime"}),
+    allowed_tool_ids=frozenset({
+        "current_datetime", "project_file_search", "project_file_read",
+        "memory_search", "memory_save", "http_fetch",
+    }),
     public_description="Helps gather, synthesize, and summarize information.",
     public_capabilities=("research", "summarization", "fact_checking"),
 )
@@ -68,7 +73,9 @@ _WRITER_AGENT = AgentDefinition(
         "and improve written content, adapting tone and structure to the user's "
         "stated purpose and audience."
     ),
-    allowed_tool_ids=frozenset({"current_datetime"}),
+    allowed_tool_ids=frozenset({
+        "current_datetime", "project_file_search", "project_file_read", "memory_search",
+    }),
     public_description="Helps draft, edit, and improve written content.",
     public_capabilities=("writing", "editing", "content_creation"),
 )
@@ -81,7 +88,9 @@ _DATABASE_AGENT = AgentDefinition(
         "database schema design, queries, and data modeling. Prioritize data "
         "integrity, correct constraints, and safe migrations."
     ),
-    allowed_tool_ids=frozenset({"calculator", "current_datetime"}),
+    allowed_tool_ids=frozenset({
+        "calculator", "current_datetime", "project_file_search", "project_file_read",
+    }),
     public_description="Helps with database schema design, queries, and data modeling.",
     public_capabilities=("sql", "schema_design", "data_modeling"),
 )
@@ -93,7 +102,10 @@ _GENERAL_AGENT = AgentDefinition(
         "You are the AI Agent Platform's general-purpose assistant. Answer "
         "clearly, concisely, and only state facts you are confident about."
     ),
-    allowed_tool_ids=frozenset({"calculator", "current_datetime"}),
+    allowed_tool_ids=frozenset({
+        "calculator", "current_datetime", "project_file_search", "project_file_read",
+        "memory_search", "memory_save",
+    }),
     public_description="General-purpose assistant for conversation and Q&A.",
     public_capabilities=("general_qa", "conversation"),
 )

@@ -49,8 +49,10 @@ class UsageService:
         input_tokens: int,
         output_tokens: int,
         total_tokens: int,
+        usage_by_model: dict | None = None,
+        source: dict | None = None,
     ):
-        """Record token usage for a message execution.
+        """Record token usage for one execution.
 
         Cost is computed server-side from trusted model pricing -- never
         accepted from the client. The price applied is snapshotted into
@@ -58,17 +60,58 @@ class UsageService:
         what an old execution cost; an unpriced model is recorded as
         pricing_status=unconfigured (and logged) instead of silently
         looking free.
+
+        usage_by_model: per-model token breakdown ({model: LLMUsage}) when
+        more than the selected model served the execution (model
+        fallback). Each model is then costed at ITS OWN price and the
+        breakdown is stored under metadata["models"]; ``model_id`` stays
+        the model that was selected.
+
+        source: what produced this usage when it is not a chat message
+        (e.g. {"type": "workflow_run", "id": 7}); stored in metadata.
         """
-        pricing = get_settings().model_pricing_for(model_id)
-        if pricing is None:
-            logger.warning("usage_pricing_unconfigured", extra={"model_id": model_id})
-            metadata = {"pricing_status": PRICING_UNCONFIGURED}
-        else:
+        settings = get_settings()
+        breakdown = usage_by_model or {}
+        # Per-model costing only when a model other than the selected one
+        # actually served part of the execution.
+        if breakdown and set(breakdown) != {model_id}:
+            total_cost = Decimal(0)
+            models: dict[str, dict] = {}
+            all_priced = True
+            for model, usage in breakdown.items():
+                pricing = settings.model_pricing_for(model)
+                if pricing is None:
+                    all_priced = False
+                    logger.warning("usage_pricing_unconfigured", extra={"model_id": model})
+                cost = compute_cost_usd(usage.input_tokens, usage.output_tokens, pricing)
+                total_cost += Decimal(cost)
+                models[model] = {
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "cost_usd": cost,
+                    "pricing_status": (
+                        PRICING_CONFIGURED if pricing is not None else PRICING_UNCONFIGURED
+                    ),
+                }
             metadata = {
-                "pricing_status": PRICING_CONFIGURED,
-                "input_per_token": format(pricing["input_per_token"], "f"),
-                "output_per_token": format(pricing["output_per_token"], "f"),
+                "pricing_status": PRICING_CONFIGURED if all_priced else PRICING_UNCONFIGURED,
+                "models": models,
             }
+            cost_usd = f"{total_cost:.6f}"
+        else:
+            pricing = settings.model_pricing_for(model_id)
+            if pricing is None:
+                logger.warning("usage_pricing_unconfigured", extra={"model_id": model_id})
+                metadata = {"pricing_status": PRICING_UNCONFIGURED}
+            else:
+                metadata = {
+                    "pricing_status": PRICING_CONFIGURED,
+                    "input_per_token": format(pricing["input_per_token"], "f"),
+                    "output_per_token": format(pricing["output_per_token"], "f"),
+                }
+            cost_usd = compute_cost_usd(input_tokens, output_tokens, pricing)
+        if source:
+            metadata["source"] = source
 
         usage = await self._usage_repo.add(
             user_id=user_id,
@@ -79,7 +122,7 @@ class UsageService:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
-            cost_usd=compute_cost_usd(input_tokens, output_tokens, pricing),
+            cost_usd=cost_usd,
             metadata=metadata,
         )
         return usage

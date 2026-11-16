@@ -235,6 +235,99 @@ class Settings(BaseSettings):
     enable_self_review: bool = True
     self_review_max_corrections: int = 1
 
+
+    # ------------------------------------------------------------------
+    # Model fallback. A JSON object mapping a model id to the ordered
+    # list of models to try when a call to it fails with a provider
+    # error, timeout or rate limit, e.g.
+    #   {"openai/gpt-4o": ["anthropic/claude-sonnet-4"], "*": ["deepseek/deepseek-chat"]}
+    # "*" applies to any model without its own entry. Empty = no fallback
+    # (a provider failure is retried/failed exactly as before). Every
+    # fallback model is implicitly permitted for execution but is only
+    # costed if it also has a MODEL_PRICING entry.
+    model_fallbacks: str = "{}"
+
+    # ------------------------------------------------------------------
+    # Usage quotas (app/services/quota_service.py). Platform defaults; a
+    # per-user row in user_quotas overrides any of them. 0 = unlimited.
+    quota_default_monthly_tokens: int = Field(default=0, ge=0)
+    quota_default_monthly_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    quota_default_daily_messages: int = Field(default=0, ge=0)
+
+    # ------------------------------------------------------------------
+    # File storage (app/services/file_storage.py). An absolute directory
+    # that the API and the chat worker both mount; Compose backs it with
+    # a named volume. Uploads are limited per file and by type.
+    file_storage_root: str = "/var/lib/ai-agent/files"
+    max_upload_bytes: int = Field(default=10_000_000, gt=0)
+    max_files_per_project: int = Field(default=200, gt=0)
+    # Upper bound on the text kept from one file (characters).
+    max_extracted_text_chars: int = Field(default=200_000, gt=0)
+    # Characters of attached-file text placed into one prompt.
+    max_attachment_context_chars: int = Field(default=12_000, gt=0)
+    max_attachments_per_message: int = Field(default=5, gt=0, le=20)
+    file_processing_timeout_seconds: float = Field(default=60.0, gt=0)
+    rate_limit_file_upload_per_minute: int = 20
+
+    # ------------------------------------------------------------------
+    # Human-in-the-loop tool approvals. A tool call that needs approval
+    # waits this long for the owner's decision, then expires (treated as
+    # rejected). Must leave room inside chat_execution_timeout_seconds.
+    approval_timeout_seconds: float = Field(default=120.0, gt=0)
+    approval_poll_interval_seconds: float = Field(default=1.5, gt=0)
+
+    # http_fetch tool (app/tools/http_fetch_tool.py): response size cap
+    # and total deadline. The tool always requires approval.
+    http_fetch_max_bytes: int = Field(default=200_000, gt=0)
+    http_fetch_timeout_seconds: float = Field(default=4.0, gt=0, le=5)
+
+    # ------------------------------------------------------------------
+    # Long-term memory (app/services/memory_service.py).
+    enable_long_term_memory: bool = True
+    # OpenAI-compatible embeddings endpoint. Empty key = reuse
+    # OPENROUTER_API_KEY. If the endpoint is unreachable or returns a
+    # vector of the wrong width, memories are stored without an
+    # embedding and found by full-text search instead.
+    embedding_base_url: str = "https://openrouter.ai/api/v1/embeddings"
+    embedding_model: str = "openai/text-embedding-3-small"
+    embedding_api_key: str = ""
+    embedding_dimensions: int = 1536
+    embedding_timeout_seconds: float = Field(default=10.0, gt=0)
+    memory_recall_limit: int = Field(default=5, ge=0, le=20)
+    # Cosine distance above which a vector match is considered unrelated.
+    memory_recall_max_distance: float = Field(default=0.75, gt=0, le=2)
+    max_memories_per_user: int = Field(default=2000, gt=0)
+
+    # ------------------------------------------------------------------
+    # Background jobs (file processing, workflow runs, evaluation runs).
+    job_heartbeat_interval_seconds: float = Field(default=15.0, gt=0)
+    job_stale_after_seconds: float = Field(default=180.0, gt=0)
+    job_recovery_interval_seconds: float = Field(default=60.0, gt=0)
+
+    # Workflows
+    workflow_max_steps: int = Field(default=12, gt=0, le=50)
+    workflow_run_timeout_seconds: float = Field(default=900.0, gt=0)
+    workflow_max_parallel_steps: int = Field(default=3, gt=0, le=8)
+    workflow_scheduler_interval_seconds: float = Field(default=60.0, gt=0)
+    rate_limit_workflow_run_per_minute: int = 10
+
+    # Evaluations
+    evaluation_max_cases: int = Field(default=25, gt=0, le=100)
+    evaluation_run_timeout_seconds: float = Field(default=900.0, gt=0)
+    rate_limit_evaluation_run_per_minute: int = 5
+
+    # Custom agents
+    max_custom_agents_per_user: int = Field(default=50, gt=0)
+
+    # ------------------------------------------------------------------
+    # Prometheus scrape endpoint (GET /metrics). Disabled (404) while the
+    # token is empty. When set, the scraper must send it as a bearer
+    # token; it is compared in constant time.
+    metrics_token: str = ""
+
+    # Audit log retention is an operator decision; nothing is deleted
+    # automatically. See DEPLOYMENT.md.
+
     @property
     def is_production(self) -> bool:
         # Every production safeguard (secret check, CORS wildcard ban, docs
@@ -257,6 +350,20 @@ class Settings(BaseSettings):
         """Pricing for one model, or None when it is not configured.
         None means "unknown price", which is not the same as free."""
         return self.model_pricing_map().get(model_id)
+
+
+    def model_fallback_map(self) -> dict[str, list[str]]:
+        return parse_model_fallbacks(self.model_fallbacks)
+
+    def fallbacks_for(self, model_id: str) -> list[str]:
+        """Ordered fallback models for ``model_id`` (never including it)."""
+        mapping = self.model_fallback_map()
+        chain = mapping.get(model_id, mapping.get("*", []))
+        return [m for m in chain if m != model_id]
+
+    @property
+    def resolved_embedding_api_key(self) -> str:
+        return self.embedding_api_key or self.openrouter_api_key
 
 
 _PRICING_KEYS = ("input_per_token", "output_per_token")
@@ -300,6 +407,39 @@ def parse_model_pricing(raw: str) -> dict[str, dict[str, Decimal]]:
     return pricing
 
 
+_MAX_FALLBACKS_PER_MODEL = 5
+
+
+def parse_model_fallbacks(raw: str) -> dict[str, list[str]]:
+    """Strictly parses MODEL_FALLBACKS: a JSON object of model id (or
+    "*") -> list of distinct, non-empty model ids."""
+    if not raw or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("MODEL_FALLBACKS is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("MODEL_FALLBACKS must be a JSON object keyed by model id")
+    parsed: dict[str, list[str]] = {}
+    for model_id, chain in data.items():
+        if not model_id.strip():
+            raise ValueError("MODEL_FALLBACKS contains an empty model id")
+        if not isinstance(chain, list) or not all(
+            isinstance(m, str) and m.strip() for m in chain
+        ):
+            raise ValueError(
+                f"MODEL_FALLBACKS[{model_id!r}] must be a list of non-empty model ids"
+            )
+        if len(chain) > _MAX_FALLBACKS_PER_MODEL or len(set(chain)) != len(chain):
+            raise ValueError(
+                f"MODEL_FALLBACKS[{model_id!r}] must list at most "
+                f"{_MAX_FALLBACKS_PER_MODEL} distinct models"
+            )
+        parsed[model_id] = [m.strip() for m in chain]
+    return parsed
+
+
 def ensure_valid_runtime_config(settings: Settings) -> None:
     """Startup checks that apply in every environment. Like
     ensure_safe_for_production below, a plain function rather than a
@@ -308,6 +448,28 @@ def ensure_valid_runtime_config(settings: Settings) -> None:
         parse_model_pricing(settings.model_pricing)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from None
+
+    try:
+        parse_model_fallbacks(settings.model_fallbacks)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
+
+    from app.domain.memory.models import EMBEDDING_DIMENSIONS
+
+    if settings.embedding_dimensions != EMBEDDING_DIMENSIONS:
+        raise RuntimeError(
+            f"EMBEDDING_DIMENSIONS must be {EMBEDDING_DIMENSIONS}: it is the width of the "
+            "memories.embedding column. Changing it requires a schema migration."
+        )
+
+    if settings.approval_timeout_seconds >= settings.chat_execution_timeout_seconds:
+        raise RuntimeError(
+            "APPROVAL_TIMEOUT_SECONDS must be smaller than CHAT_EXECUTION_TIMEOUT_SECONDS, "
+            "otherwise an execution waiting for approval always hits its deadline."
+        )
+
+    if not settings.file_storage_root.startswith("/"):
+        raise RuntimeError("FILE_STORAGE_ROOT must be an absolute path")
 
     if settings.execution_stale_after_seconds < 3 * settings.execution_heartbeat_interval_seconds:
         raise RuntimeError(
@@ -346,6 +508,12 @@ def ensure_safe_for_production(settings: Settings) -> None:
             f"random secret of at least {_MIN_PRODUCTION_SECRET_LENGTH} characters and "
             "must not be the .env.example placeholder. Generate one with: "
             'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+        )
+
+    if settings.metrics_token and len(settings.metrics_token) < 24:
+        raise RuntimeError(
+            "METRICS_TOKEN must be at least 24 characters in production "
+            "(or empty to disable the /metrics endpoint)."
         )
 
     # Production requires explicit trusted hosts configuration

@@ -1,0 +1,151 @@
+"""Workflows: CRUD, start a run, follow and cancel runs."""
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, Query, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies.auth import get_current_user
+from app.api.dependencies.params import POSTGRES_INTEGER_MAX, BeforeIdQuery
+from app.api.dependencies.rate_limit import rate_limiter
+from app.core.config import get_settings
+from app.database.session import get_db_session
+from app.domain.users.models import User
+from app.repositories.workflow_repository import WorkflowRepository
+from app.schemas.workflows import (
+    WorkflowCreateRequest,
+    WorkflowResponse,
+    WorkflowRunRequest,
+    WorkflowRunResponse,
+    WorkflowUpdateRequest,
+)
+from app.services.workflow_service import WorkflowService
+
+router = APIRouter(prefix="/api/v1/workflows", tags=["workflows"])
+runs_router = APIRouter(prefix="/api/v1/workflow-runs", tags=["workflows"])
+_settings = get_settings()
+
+WorkflowIdPath = Annotated[int, Path(ge=1, le=POSTGRES_INTEGER_MAX)]
+RunIdPath = Annotated[int, Path(ge=1, le=POSTGRES_INTEGER_MAX)]
+
+
+@router.post("", response_model=WorkflowResponse, status_code=status.HTTP_201_CREATED)
+async def create_workflow(
+    payload: WorkflowCreateRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_create", _settings.rate_limit_project_create_per_minute)
+    ),
+) -> WorkflowResponse:
+    service = WorkflowService(session)
+    workflow = await service.create(current_user.id, payload)
+    await session.flush()
+    response = WorkflowResponse.model_validate(await service.get(workflow.id, current_user.id))
+    await session.commit()
+    return response
+
+
+@router.get("", response_model=list[WorkflowResponse])
+async def list_workflows(
+    before_id: BeforeIdQuery = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[WorkflowResponse]:
+    workflows = await WorkflowRepository(session).list_owned(current_user.id, before_id, limit)
+    return [WorkflowResponse.model_validate(w) for w in workflows]
+
+
+@router.get("/{workflow_id}", response_model=WorkflowResponse)
+async def get_workflow(
+    workflow_id: WorkflowIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowResponse:
+    return WorkflowResponse.model_validate(
+        await WorkflowService(session).get(workflow_id, current_user.id)
+    )
+
+
+@router.patch("/{workflow_id}", response_model=WorkflowResponse)
+async def update_workflow(
+    workflow_id: WorkflowIdPath,
+    payload: WorkflowUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowResponse:
+    workflow = await WorkflowService(session).update(workflow_id, current_user.id, payload)
+    response = WorkflowResponse.model_validate(workflow)
+    await session.commit()
+    return response
+
+
+@router.delete("/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workflow(
+    workflow_id: WorkflowIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await WorkflowService(session).delete(workflow_id, current_user.id)
+    await session.commit()
+
+
+@router.post(
+    "/{workflow_id}/runs", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED
+)
+async def run_workflow(
+    workflow_id: WorkflowIdPath,
+    payload: WorkflowRunRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> WorkflowRunResponse:
+    """Queues a run. 202: it executes in the background; poll the run."""
+    service = WorkflowService(session)
+    workflow = await service.get(workflow_id, current_user.id)
+    run = await service.start_run(
+        workflow, run_input=payload.input, trigger="manual", request=request
+    )
+    response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
+    await session.commit()
+    return response
+
+
+@runs_router.get("", response_model=list[WorkflowRunResponse])
+async def list_runs(
+    workflow_id: int | None = Query(default=None, ge=1, le=POSTGRES_INTEGER_MAX),
+    before_id: BeforeIdQuery = None,
+    limit: int = Query(default=30, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[WorkflowRunResponse]:
+    runs = await WorkflowRepository(session).list_runs(
+        current_user.id, workflow_id, before_id, limit
+    )
+    return [WorkflowRunResponse.model_validate(r) for r in runs]
+
+
+@runs_router.get("/{run_id}", response_model=WorkflowRunResponse)
+async def get_run(
+    run_id: RunIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowRunResponse:
+    return WorkflowRunResponse.model_validate(
+        await WorkflowService(session).get_run(run_id, current_user.id)
+    )
+
+
+@runs_router.post("/{run_id}/cancel", response_model=WorkflowRunResponse)
+async def cancel_run(
+    run_id: RunIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowRunResponse:
+    run = await WorkflowService(session).cancel_run(run_id, current_user.id)
+    response = WorkflowRunResponse.model_validate(run)
+    await session.commit()
+    return response

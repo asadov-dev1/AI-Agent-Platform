@@ -17,15 +17,16 @@ async def get_metrics_summary(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    """Master Spec Sec. 44/47: success rate, latency, retry rate,
-    model usage, agent usage -- aggregated from real execution data,
-    not simulated.
+    """Success rate, latency, retry rate, model usage and agent usage,
+    aggregated from real execution data -- for the CALLER's executions
+    only.
 
-    Requires authentication (any valid user) since no RBAC/admin role
-    exists in this platform yet -- there is nothing to scope "admin
-    only" against. Documented as a known limitation, not silently
-    left fully open.
+    Platform-wide figures expose other users' activity (volumes, models,
+    failure rates), so they live behind the admin:metrics:read permission
+    at GET /api/v1/admin/metrics/summary.
     """
     since = datetime.now(timezone.utc) - timedelta(hours=since_hours)
-    summary = await ExecutionMetricsRepository(session).get_summary(since=since)
-    return {"since_hours": since_hours, **summary}
+    summary = await ExecutionMetricsRepository(session).get_summary(
+        since=since, user_id=current_user.id
+    )
+    return {"since_hours": since_hours, "scope": "user", **summary}

@@ -55,6 +55,10 @@ class ChatService:
         execution_repository: ExecutionRepository,
         execution_event_repository: ExecutionEventRepository,
         outbox_repository: OutboxRepository,
+        quota_service=None,
+        agent_catalog=None,
+        file_repository=None,
+        max_attachments: int = 5,
     ):
         self._session = session
         self._conversations = conversation_repository
@@ -67,6 +71,12 @@ class ChatService:
         self._executions = execution_repository
         self._execution_events = execution_event_repository
         self._outbox = outbox_repository
+        # Optional collaborators (the route always supplies them):
+        # usage quota gate, custom-agent resolution, file attachments.
+        self._quota = quota_service
+        self._agent_catalog = agent_catalog
+        self._files = file_repository
+        self._max_attachments = max_attachments
 
     async def send_message(
         self,
@@ -75,6 +85,7 @@ class ChatService:
         content: str,
         preferred_model: str | None = None,
         preferred_agent_id: str | None = None,
+        file_ids: list[int] | None = None,
     ) -> Message:
         # Ownership check -- raises NotFoundError if not this user's conversation.
         conversation = await self._conversations.get_owned(conversation_id, user_id)
@@ -90,10 +101,34 @@ class ChatService:
         # already-persisted rows -- a fresh manual request has no such
         # excuse).
         if preferred_agent_id is not None and not is_known_agent_id(preferred_agent_id):
-            raise ValidationAppError(f"Unknown agent id: {preferred_agent_id}")
+            # Not a built-in: it may be a custom agent ("custom:<id>") that
+            # this user owns or installed. Anything else is a client error.
+            usable = self._agent_catalog is not None and await self._agent_catalog.is_usable_agent_ref(
+                preferred_agent_id, user_id
+            )
+            if not usable:
+                raise ValidationAppError(f"Unknown agent id: {preferred_agent_id}")
 
         if preferred_model is not None and not self._model_router.is_allowed_model(preferred_model):
             raise ValidationAppError(f"Model not permitted: {preferred_model}")
+
+        # Attachments: every id must be a file the caller can access
+        # (project membership). An id that is unknown or belongs to a
+        # project they are not in is rejected the same way.
+        attachment_ids = list(dict.fromkeys(file_ids or []))
+        if attachment_ids:
+            if self._files is None or len(attachment_ids) > self._max_attachments:
+                raise ValidationAppError(
+                    f"At most {self._max_attachments} files can be attached to a message"
+                )
+            accessible = await self._files.list_accessible_by_ids(attachment_ids, user_id)
+            if len(accessible) != len(attachment_ids):
+                raise ValidationAppError("One or more attached files were not found")
+
+        # Usage quota gate, before anything is written or any provider
+        # call (the Task Analyzer below is one) is made.
+        if self._quota is not None:
+            await self._quota.ensure_within_quota(user_id)
 
         user_message = await self._messages.add(
             conversation_id=conversation_id,
@@ -119,15 +154,26 @@ class ChatService:
             raise
 
         await self._task_analyses.create(user_message.id, analysis_result)
+        if attachment_ids:
+            await self._files.attach(user_message.id, attachment_ids)
 
         # Manual override wins when provided; otherwise automatic
         # Agent Selection / Model Router decides (Sec. 17, Sec. 22).
-        selected_agent = (
-            get_agent_by_id(preferred_agent_id)
-            if preferred_agent_id is not None
-            else self._agent_selector.select(analysis_result)
+        agent_default_model = None
+        if preferred_agent_id is None:
+            selected_agent = self._agent_selector.select(analysis_result)
+        elif is_known_agent_id(preferred_agent_id):
+            selected_agent = get_agent_by_id(preferred_agent_id)
+        else:
+            selected_agent = await self._agent_catalog.resolve(preferred_agent_id, user_id)
+            # A custom agent may pin a model. It is honoured only while
+            # the operator still permits that model.
+            pinned = await self._agent_catalog.default_model_for(preferred_agent_id, user_id)
+            if pinned and self._model_router.is_allowed_model(pinned):
+                agent_default_model = pinned
+        selected_model = (
+            preferred_model or agent_default_model or self._model_router.select(analysis_result)
         )
-        selected_model = preferred_model or self._model_router.select(analysis_result)
 
         pending_reply = await self._messages.add(
             conversation_id=conversation_id,
