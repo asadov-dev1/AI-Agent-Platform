@@ -58,6 +58,11 @@ class Workflow(Base):
             name="ck_workflows_chain_on",
         ),
         Index("ix_workflows_owner_id_id", "owner_id", "id"),
+        # Created by migration b8d2e4f6a1c3; declared here so `alembic check`
+        # (the CI migration gate) sees the model and the schema agree.
+        Index("ix_workflows_chain_source_id", "chain_source_id"),
+        Index("ix_workflows_owner_event", "owner_id", "trigger_event"),
+        Index("ux_workflows_webhook_secret_hash", "webhook_secret_hash", unique=True),
         Index(
             "ix_workflows_due",
             "next_run_at",

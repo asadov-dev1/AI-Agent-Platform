@@ -58,6 +58,10 @@ class AuditService:
             ip_address=client_ip(request),
             details=sanitize_event_payload("audit", details or {}),
         )
+        if outcome != SUCCESS:
+            from app.core.metrics import SECURITY_EVENTS
+
+            SECURITY_EVENTS.labels(action[:64]).inc()
         logger.info(
             "audit_event",
             extra={

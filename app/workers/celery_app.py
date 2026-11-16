@@ -21,7 +21,13 @@ celery_app.conf.update(
     task_time_limit=settings.celery_task_time_limit,
     broker_connection_retry_on_startup=True,
     task_default_queue="chat",
+    # Queue isolation (see docs/OPERATIONS.md "Scaling"). With the defaults all
+    # of these resolve to "chat" -- the single-queue layout every existing
+    # deployment runs. docker-compose.prod.yml gives each class of work its own
+    # queue and worker pool so a saturated chat queue cannot starve the outbox
+    # dispatcher, billing retries or alert evaluation, and vice versa.
     task_routes={
+        "app.workers.tasks.process_job": {"queue": settings.queue_jobs},
         "app.workers.tasks.process_sandbox": {"queue": "sandbox"},
         "app.workers.tasks.reap_orphan_sandboxes": {"queue": "sandbox"},
     },
@@ -34,7 +40,7 @@ celery_app.conf.update(
             "task": "app.workers.tasks.process_outbox",
             "schedule": settings.outbox_poll_interval_seconds,
             "kwargs": {"limit": settings.outbox_batch_size},
-            "options": {"queue": "chat"},
+            "options": {"queue": settings.queue_control},
         },
         # Stale-execution reaper (app/workers/execution_recovery.py): the
         # only thing that can finish an execution whose worker died hard.
@@ -45,7 +51,7 @@ celery_app.conf.update(
             "task": "app.workers.tasks.recover_stale_executions",
             "schedule": settings.execution_recovery_interval_seconds,
             "options": {
-                "queue": "chat",
+                "queue": settings.queue_control,
                 "expires": settings.execution_recovery_interval_seconds * 2,
             },
         },
@@ -54,7 +60,7 @@ celery_app.conf.update(
             "task": "app.workers.tasks.recover_stale_jobs",
             "schedule": settings.job_recovery_interval_seconds,
             "options": {
-                "queue": "chat",
+                "queue": settings.queue_control,
                 "expires": settings.job_recovery_interval_seconds * 2,
             },
         },
@@ -63,12 +69,12 @@ celery_app.conf.update(
         "dispatch-webhooks": {
             "task": "app.workers.tasks.dispatch_webhooks",
             "schedule": settings.webhook_dispatch_interval_seconds,
-            "options": {"queue": "chat", "expires": 60},
+            "options": {"queue": settings.queue_control, "expires": 60},
         },
         "purge-webhook-deliveries": {
             "task": "app.workers.tasks.purge_webhook_deliveries",
             "schedule": 86400.0,
-            "options": {"queue": "chat", "expires": 3600},
+            "options": {"queue": settings.queue_control, "expires": 3600},
         },
         # Workflow scheduler (app/services/workflow_service.py): starts a
         # run for each enabled workflow whose next_run_at has passed.
@@ -76,7 +82,7 @@ celery_app.conf.update(
             "task": "app.workers.tasks.dispatch_scheduled_workflows",
             "schedule": settings.workflow_scheduler_interval_seconds,
             "options": {
-                "queue": "chat",
+                "queue": settings.queue_control,
                 "expires": settings.workflow_scheduler_interval_seconds * 2,
             },
         },
@@ -86,7 +92,7 @@ celery_app.conf.update(
             "task": "app.workers.tasks.dispatch_proactive",
             "schedule": settings.proactive_dispatch_interval_seconds,
             "options": {
-                "queue": "chat",
+                "queue": settings.queue_control,
                 "expires": settings.proactive_dispatch_interval_seconds * 2,
             },
         },
@@ -94,32 +100,44 @@ celery_app.conf.update(
         "purge-sync-tombstones": {
             "task": "app.workers.tasks.purge_sync_tombstones",
             "schedule": 6 * 3600,
-            "options": {"queue": "chat", "expires": 12 * 3600},
+            "options": {"queue": settings.queue_control, "expires": 12 * 3600},
         },
         # Marketplace integration health sweep (app/services/integration_service.py).
         "check-integration-health": {
             "task": "app.workers.tasks.check_integration_health",
             "schedule": settings.integration_health_interval_seconds,
-            "options": {"queue": "chat", "expires": settings.integration_health_interval_seconds},
+            "options": {"queue": settings.queue_control, "expires": settings.integration_health_interval_seconds},
         },
         # Organization purge (app/services/organization_purge_service.py): resumes
         # and finishes purges of deleted organizations past their retention window.
         "purge-deleted-organizations": {
             "task": "app.workers.tasks.purge_deleted_organizations",
             "schedule": settings.org_purge_interval_seconds,
-            "options": {"queue": "chat", "expires": settings.org_purge_interval_seconds},
+            "options": {"queue": settings.queue_control, "expires": settings.org_purge_interval_seconds},
         },
         # Billing (app/workers/billing_support.py): webhook retry sweep and
         # subscription maintenance. No-ops while BILLING_PROVIDER=disabled.
         "retry-billing-events": {
             "task": "app.workers.tasks.retry_billing_events",
             "schedule": 60,
-            "options": {"queue": "chat", "expires": 120},
+            "options": {"queue": settings.queue_billing, "expires": 120},
         },
         "billing-maintenance": {
             "task": "app.workers.tasks.billing_maintenance",
             "schedule": 900,
-            "options": {"queue": "chat", "expires": 1800},
+            "options": {"queue": settings.queue_billing, "expires": 1800},
+        },
+        # Operations (app/workers/ops_support.py): alert evaluation and audit
+        # sealing. Stale ticks are dropped; the next tick does the same work.
+        "evaluate-alerts": {
+            "task": "app.workers.tasks.evaluate_alerts",
+            "schedule": settings.alert_evaluation_interval_seconds,
+            "options": {"queue": settings.queue_control, "expires": settings.alert_evaluation_interval_seconds * 2},
+        },
+        "seal-audit-log": {
+            "task": "app.workers.tasks.seal_audit_log",
+            "schedule": 300.0,
+            "options": {"queue": settings.queue_control, "expires": 600},
         },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker

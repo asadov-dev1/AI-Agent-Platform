@@ -23,6 +23,7 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -147,5 +148,21 @@ async def prometheus_metrics(
         (await session.execute(select(func.count(User.id)))).scalar_one()
     )
 
-    body = generate_latest(registry) + generate_latest(_REQUEST_REGISTRY)
+    # Phase 15 service-level metrics: scrape-time operational gauges plus the
+    # process-local flow metrics (provider calls, spans, slow queries, circuits).
+    from app.cache.redis_client import get_redis
+    from app.core.metrics import OPS_REGISTRY
+    from app.services import ops_collector
+    from app.services.ops_metrics_service import register_ops_gauges
+
+    broker = Redis.from_url(settings.celery_broker_url)
+    try:
+        snap = await ops_collector.snapshot(session, get_redis(settings), broker, settings)
+    finally:
+        await broker.aclose()
+    ops_registry = CollectorRegistry()
+    await register_ops_gauges(ops_registry, snap, session, settings)
+
+    body = (generate_latest(registry) + generate_latest(ops_registry)
+            + generate_latest(OPS_REGISTRY) + generate_latest(_REQUEST_REGISTRY))
     return Response(content=body, media_type=CONTENT_TYPE_LATEST)

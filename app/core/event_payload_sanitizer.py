@@ -219,7 +219,7 @@ def _secret_literals(*raw_values: str) -> tuple[str, ...]:
 def _configured_secret_literals() -> tuple[str, ...]:
     settings = get_settings()
     return _secret_literals(
-        settings.app_secret_key,
+        *settings.secret_key_ring(),
         settings.openrouter_api_key,
         settings.database_url,
         settings.redis_url,

@@ -20,6 +20,12 @@ class Settings(BaseSettings):
 
     # Security / auth
     app_secret_key: str
+    # Secret rotation window: comma-separated PREVIOUS APP_SECRET_KEY values.
+    # They are accepted for verification/decryption only (access tokens,
+    # stored credentials, audit seals); everything new uses app_secret_key.
+    # Run `python -m app.maintenance.rotate_secrets` to re-encrypt stored
+    # credentials, then remove the previous key. See docs/OPERATIONS.md.
+    app_secret_key_previous: str = ""
     # HMAC family only. app_secret_key is a shared secret, so asymmetric
     # algorithms (RS*/ES*) could never work with it anyway -- and "none" or a
     # typo must fail at startup, not at the first login. It also keeps the
@@ -78,6 +84,16 @@ class Settings(BaseSettings):
     # reset timeout. 0 failures threshold is rejected at startup.
     circuit_failure_threshold: int = Field(default=5, ge=1, le=100)
     circuit_reset_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+
+    # Celery queue names per class of work (isolation). Defaults keep the
+    # legacy single "chat" queue; every name set here MUST have a consumer.
+    queue_control: str = Field(default="chat", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    queue_jobs: str = Field(default="chat", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    queue_billing: str = Field(default="chat", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+
+    # Status record written by scripts/backup.sh (mount it read-only into the
+    # API/worker). Empty = backup freshness is not monitored from this stack.
+    backup_status_file: str = ""
 
     # Operations (Phase 15). See docs/OPERATIONS.md.
     # Statements slower than this are logged (parameters never included) and
@@ -674,6 +690,11 @@ class Settings(BaseSettings):
     # Audit log retention is an operator decision; nothing is deleted
     # automatically. See DEPLOYMENT.md.
 
+    def secret_key_ring(self) -> list[str]:
+        """Current signing/derivation secret first, then rotation-window keys."""
+        previous = [k.strip() for k in self.app_secret_key_previous.split(",") if k.strip()]
+        return [self.app_secret_key, *[k for k in previous if k != self.app_secret_key]]
+
     @property
     def is_production(self) -> bool:
         # Every production safeguard (secret check, CORS wildcard ban, docs
@@ -918,6 +939,15 @@ def ensure_safe_for_production(settings: Settings) -> None:
             "must not be the .env.example placeholder. Generate one with: "
             'python -c "import secrets; print(secrets.token_urlsafe(48))"'
         )
+
+    for old in settings.secret_key_ring()[1:]:
+        if len(old) < _MIN_PRODUCTION_SECRET_LENGTH:
+            raise RuntimeError("Every APP_SECRET_KEY_PREVIOUS entry must be at least "
+                               f"{_MIN_PRODUCTION_SECRET_LENGTH} characters in production.")
+    if settings.alert_webhook_url and not settings.alert_webhook_url.lower().startswith("https://"):
+        raise RuntimeError("ALERT_WEBHOOK_URL must use https:// in production.")
+    if settings.alert_webhook_url and len(settings.alert_webhook_secret) < 24:
+        raise RuntimeError("ALERT_WEBHOOK_SECRET (>= 24 characters) is required when ALERT_WEBHOOK_URL is set.")
 
     if settings.metrics_token and len(settings.metrics_token) < 24:
         raise RuntimeError(

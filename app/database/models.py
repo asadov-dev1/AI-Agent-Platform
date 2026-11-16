@@ -62,3 +62,4 @@ from app.domain.billing.models import (  # noqa: F401
     Adjustment, BillingAccount, BillingEvent, Checkout, Invoice, MarketplacePurchase, Payment,
     Plan, PublisherRevenueEntry, Subscription, UsageMeterEvent,
 )
+from app.domain.ops.models import AuditSeal, OpsAlertEvent, OpsAlertRule  # noqa: F401

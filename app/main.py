@@ -38,6 +38,7 @@ from app.api.routes import (
     memory,
     metrics,
     notifications,
+    ops,
     organizations,
     prometheus,
     realtime,
@@ -196,6 +197,7 @@ def create_app() -> FastAPI:
     app.include_router(proactive.router)
     app.include_router(media.router)
     app.include_router(evaluations.router)
+    app.include_router(ops.router)
     app.include_router(prometheus.router)
 
     return app

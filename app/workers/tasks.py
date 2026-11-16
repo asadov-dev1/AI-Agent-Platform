@@ -1817,3 +1817,19 @@ def run_monitor_check(self: Task, monitor_id: int) -> str:
     from app.services.proactive_service import run_monitor
 
     return run_async(lambda: run_monitor(monitor_id))
+
+
+@celery_app.task(name="app.workers.tasks.evaluate_alerts", bind=True)
+def evaluate_alerts(self: Task) -> dict:
+    """Periodic: evaluate alert rules, open/resolve incidents, notify."""
+    from app.workers.ops_support import evaluate_alerts as run
+
+    return run_async(run)
+
+
+@celery_app.task(name="app.workers.tasks.seal_audit_log", bind=True)
+def seal_audit_log(self: Task) -> int:
+    """Periodic: seal new audit rows (tamper evidence)."""
+    from app.workers.ops_support import seal_audit_log as run
+
+    return run_async(run)

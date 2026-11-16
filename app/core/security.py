@@ -101,16 +101,19 @@ def decode_access_token(token: str, settings: Settings) -> DecodedToken:
     Raises AuthenticationError (never a bare/broad except) for every
     failure mode, so callers get one consistent, safe error type.
     """
-    try:
-        payload = jwt.decode(
-            token,
-            settings.app_secret_key,
-            algorithms=[settings.jwt_algorithm],
-            issuer="ai-agent-platform",
-        )
-    except ExpiredSignatureError:
-        raise AuthenticationError("Token has expired")
-    except JWTError:
+    payload = None
+    # Current key first; keys of an in-progress rotation (APP_SECRET_KEY_PREVIOUS)
+    # still verify tokens issued before the switch. A token is expired only
+    # once its signature verified, so ExpiredSignatureError is conclusive.
+    for key in settings.secret_key_ring():
+        try:
+            payload = jwt.decode(token, key, algorithms=[settings.jwt_algorithm], issuer="ai-agent-platform")
+            break
+        except ExpiredSignatureError:
+            raise AuthenticationError("Token has expired")
+        except JWTError:
+            continue
+    if payload is None:
         raise AuthenticationError("Invalid token")
 
     subject = payload.get("sub")
