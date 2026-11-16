@@ -118,3 +118,45 @@ class AutonomousProjectResponse(BaseModel):
 
 class AutonomousProjectDetail(AutonomousProjectResponse):
     checkpoints: list[CheckpointResponse]
+
+
+# --- performance and proactive insights ----------------------------------------
+
+
+class PerformanceBucket(BaseModel):
+    steps: int
+    completion_rate: float | None
+    review_pass_rate: float | None
+    revision_rate: float | None
+    reliability: float | None
+    avg_latency_ms: int | None
+    avg_tokens: int | None
+
+
+class PerformanceSummary(BaseModel):
+    window_days: int
+    runs: int
+    run_completion_rate: float | None
+    verification_first_pass_rate: float | None
+    avg_cost_usd: str | None
+    total_tokens: int
+    avg_duration_seconds: float | None
+    model_fallbacks: int
+    failure_causes: dict[str, int]
+    agents: dict[str, PerformanceBucket]
+    models: dict[str, PerformanceBucket]
+
+
+class InsightAction(BaseModel):
+    kind: str
+    label: str
+
+
+class Insight(BaseModel):
+    kind: Literal["blocker", "missing_requirement", "risk", "next_action"]
+    severity: Literal["critical", "warning", "info"]
+    title: str
+    detail: str
+    resource_type: str
+    resource_id: int | None
+    action: InsightAction | None = None

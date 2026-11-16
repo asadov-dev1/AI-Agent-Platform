@@ -60,6 +60,7 @@ from app.repositories.research_repository import ResearchRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.services.agent_catalog_service import AgentCatalogService
 from app.schemas.review import ToolEvidence
+from app.services.agent_performance_service import AgentPerformanceService
 from app.services.autonomy_service import advance_for_run
 from app.services.notification_service import NotificationService
 from app.services.quota_service import QuotaService
@@ -279,7 +280,14 @@ async def _run(session, job) -> None:
             decisions.append(decision("model_fallback", failed_model=failed, next_model=next_model, reason=code))
 
     llm = FallbackLLMClient(OpenRouterClient(settings), settings, on_fallback=on_model_fallback)
-    model_router = AdaptiveModelRouter(settings) if is_goal and settings.model_routing_enabled else None
+    model_router = None
+    if is_goal and settings.model_routing_enabled and len(router.catalog()) > 1:
+        # Routing only matters with several permitted models; then the
+        # user's own review outcomes per model inform the quality score.
+        model_router = AdaptiveModelRouter(
+            settings, measured_quality=await AgentPerformanceService(session).model_quality(run.user_id)
+        )
+        await session.commit()  # end the read transaction
     # Goal runs use the separately configured critic (if any); stored
     # workflows keep reviewing on the primary provider and model.
     critic = CriticPanel(

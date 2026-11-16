@@ -3,7 +3,7 @@ projects, agent performance and proactive project insights. Thin routes over
 services that reuse the goal-run, memory, approval and evaluation systems."""
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Request, status
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
@@ -19,11 +19,15 @@ from app.schemas.autonomy import (
     AutonomousProjectUpdate,
     CrossProjectHitResponse,
     CrossProjectSearchRequest,
+    Insight,
+    PerformanceSummary,
     ProvenanceSource,
 )
 from app.schemas.memory import MemoryResponse
 from app.services.autonomy_service import AutonomyService, progress_of
+from app.services.agent_performance_service import AgentPerformanceService
 from app.services.cross_project_memory_service import CrossProjectMemoryService
+from app.services.project_assistant_service import ProjectAssistantService
 
 router = APIRouter(prefix="/api/v1/autonomy", tags=["autonomy"])
 _settings = get_settings()
@@ -187,3 +191,35 @@ async def milestone_action(
     else:
         project = await service.skip_milestone(project_id, current_user.id, milestone_id, request)
     return await _act(session, service, project)
+
+
+# --- performance and proactive insights ----------------------------------------
+
+
+@router.get("/performance", response_model=PerformanceSummary)
+async def agent_performance(
+    days: Annotated[int, Query(ge=1, le=90)] = 30,
+    project_id: Annotated[int | None, Query(ge=1, le=POSTGRES_INTEGER_MAX)] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Measured quality, completion, reliability, cost and latency of the
+    caller's own goal runs, per agent and per model."""
+    if project_id is not None:
+        from app.core.exceptions import NotFoundError
+        from app.repositories.workspace_repository import ProjectMemberRepository
+
+        if await ProjectMemberRepository(session).get(project_id, current_user.id) is None:
+            raise NotFoundError("Project not found")
+    return await AgentPerformanceService(session).summary(current_user.id, days, project_id)
+
+
+@router.get("/insights", response_model=list[Insight])
+async def project_insights(
+    project_id: Annotated[int | None, Query(ge=1, le=POSTGRES_INTEGER_MAX)] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Blockers, unmet requirements, risks and next actions detected from
+    the caller's authorized project context."""
+    return await ProjectAssistantService(session).insights(current_user.id, project_id)
