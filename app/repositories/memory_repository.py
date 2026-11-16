@@ -137,6 +137,13 @@ class MemoryRepository:
 
     async def touch(self, memory_ids: list[int]) -> None:
         if memory_ids:
+            # synchronize_session=False: the default would expire
+            # last_accessed_at on the already-loaded Memory objects, and
+            # reading an expired attribute needs I/O that asyncio cannot
+            # do implicitly. Callers that want the new value re-read it.
             await self._session.execute(
-                update(Memory).where(Memory.id.in_(memory_ids)).values(last_accessed_at=func.now())
+                update(Memory)
+                .where(Memory.id.in_(memory_ids))
+                .values(last_accessed_at=func.now())
+                .execution_options(synchronize_session=False)
             )

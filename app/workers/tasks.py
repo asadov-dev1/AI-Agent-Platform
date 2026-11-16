@@ -273,13 +273,16 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
         # message and give it to the agents as delimited reference data.
         # Best-effort: a recall failure never fails the reply.
         if owner_id is not None and history:
+            # Runs in its own short-lived session: a failure there (or its
+            # rollback) can then never disturb this attempt's session and
+            # the ORM objects already loaded in it.
             try:
-                hits = await MemoryService(session).recall_for_prompt(
-                    owner_id, history[-1]["content"], project_id
-                )
-                await session.commit()
+                async with new_worker_session_context() as memory_session:
+                    hits = await MemoryService(memory_session).recall_for_prompt(
+                        owner_id, history[-1]["content"], project_id
+                    )
+                    await memory_session.commit()
             except Exception:
-                await session.rollback()
                 hits = []
                 logger.warning(
                     "memory_recall_failed", exc_info=True, extra={"message_id": message_id}

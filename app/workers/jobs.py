@@ -85,15 +85,18 @@ async def run_job(job_id: int) -> str:
         if job is None:
             logger.warning("job_missing", extra={"job_id": job_id})
             return "skipped"
-        handler = JOB_HANDLERS.get(job.job_type)
+        # Plain values, read once: a rollback below expires the ORM object,
+        # and touching an expired attribute would trigger implicit I/O.
+        job_type, seen_status = job.job_type, job.status
+        handler = JOB_HANDLERS.get(job_type)
         if handler is None:
-            await repo.fail_queued(job_id, f"unsupported job type: {job.job_type}")
+            await repo.fail_queued(job_id, f"unsupported job type: {job_type}")
             await session.commit()
-            logger.error("job_type_unsupported", extra={"job_id": job_id, "job_type": job.job_type})
+            logger.error("job_type_unsupported", extra={"job_id": job_id, "job_type": job_type})
             return JobStatus.failed.value
         if not await repo.claim(job_id):
             await session.rollback()
-            logger.info("job_claim_skipped", extra={"job_id": job_id, "status": job.status})
+            logger.info("job_claim_skipped", extra={"job_id": job_id, "status": seen_status})
             return "skipped"
         await session.commit()
 
@@ -136,11 +139,11 @@ async def run_job(job_id: int) -> str:
             if not finished:
                 # Cancelled/reaped between the handler's last commit and here.
                 return "skipped"
-            logger.info("job_completed", extra={"job_id": job_id, "job_type": job.job_type})
+            logger.info("job_completed", extra={"job_id": job_id, "job_type": job_type})
             return JobStatus.completed.value
         except JobCancelled:
             await session.rollback()
-            logger.info("job_cancelled", extra={"job_id": job_id, "job_type": job.job_type})
+            logger.info("job_cancelled", extra={"job_id": job_id, "job_type": job_type})
             await _finish_failed(job_id, JobStatus.cancelled.value, "Cancelled")
             return JobStatus.cancelled.value
         except TimeoutError:
@@ -156,7 +159,7 @@ async def run_job(job_id: int) -> str:
         except Exception as exc:
             await session.rollback()
             logger.error(
-                "job_failed", exc_info=True, extra={"job_id": job_id, "job_type": job.job_type}
+                "job_failed", exc_info=True, extra={"job_id": job_id, "job_type": job_type}
             )
             # Only messages of the application's own error types are safe
             # to show to the user; anything else is an internal detail.

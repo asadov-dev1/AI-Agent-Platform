@@ -149,6 +149,8 @@ class AgentCatalogService:
             agent.review_status = AgentReviewStatus.pending.value
             agent.review_note = None
         await self._session.flush()
+        # updated_at is set by the database; load it before the caller reads it.
+        await self._session.refresh(agent)
         return agent
 
     async def request_publication(self, agent_id: int, owner_id: int, request: Request | None = None) -> CustomAgent:
@@ -169,6 +171,7 @@ class AgentCatalogService:
             resource_id=agent.id,
             request=request,
         )
+        await self._session.refresh(agent)
         return agent
 
     async def unpublish(self, agent_id: int, owner_id: int) -> CustomAgent:
@@ -177,6 +180,8 @@ class AgentCatalogService:
         agent.review_status = AgentReviewStatus.none.value
         agent.review_note = None
         await self._session.flush()
+        # updated_at is set by the database; load it before the caller reads it.
+        await self._session.refresh(agent)
         return agent
 
     async def delete(self, agent_id: int, owner_id: int) -> None:
@@ -235,4 +240,5 @@ class AgentCatalogService:
             resource_type="agent",
             resource_id=agent.id,
         )
+        await self._session.refresh(agent)
         return agent
