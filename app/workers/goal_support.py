@@ -25,6 +25,10 @@ from decimal import Decimal
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.memory.types import SourceRef
+from app.services.cross_project_memory_service import (
+    CrossProjectMemoryService,
+    format_cross_project_for_prompt,
+)
 from app.services.memory_service import MemoryService, format_memories_for_prompt
 
 logger = get_logger(__name__)
@@ -135,7 +139,30 @@ async def recall_project_context(session, settings: Settings, run) -> tuple[str,
     except Exception:
         logger.warning("goal_memory_recall_failed", exc_info=True, extra={"run_id": run.id})
         return "", 0
-    return (format_memories_for_prompt(hits), len(hits)) if hits else ("", 0)
+    text, count = (format_memories_for_prompt(hits), len(hits)) if hits else ("", 0)
+    related = await recall_related_projects(session, settings, run)
+    if related:
+        text = f"{text}\n\n{related[0]}" if text else related[0]
+        count += related[1]
+    return text, count
+
+
+async def recall_related_projects(session, settings: Settings, run) -> tuple[str, int] | None:
+    """Knowledge from the owner's other projects (same workspace), under the
+    same permission checks as any project access. Never raises."""
+    if run.project_id is None or settings.goal_cross_project_memory_limit == 0:
+        return None
+    try:
+        hits = await CrossProjectMemoryService(session, settings).search(
+            run.user_id,
+            run.goal or run.input,
+            current_project_id=run.project_id,
+            limit=settings.goal_cross_project_memory_limit,
+        )
+    except Exception:
+        logger.warning("goal_cross_project_recall_failed", exc_info=True, extra={"run_id": run.id})
+        return None
+    return (format_cross_project_for_prompt(hits), len(hits)) if hits else None
 
 
 def build_step_preamble(
