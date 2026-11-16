@@ -86,7 +86,7 @@ class OrganizationService:
         self, org_id: int, user: User, permission: OrgPermission, request: Request | None = None
     ) -> OrgContext:
         ctx = await self.context(org_id, user)
-        if ctx.org.require_mfa and not await self._mfa_enabled(user.id):
+        if ctx.org.require_mfa and not await self._mfa_ok(ctx.org.id, user.id):
             raise MfaRequiredError(
                 "This organization requires multi-factor authentication. Enable it in your security settings."
             )
@@ -101,6 +101,13 @@ class OrganizationService:
             await self._session.commit()
             raise AuthorizationError("You do not have permission to perform this action")
         return ctx
+
+    async def _mfa_ok(self, org_id: int, user_id: int) -> bool:
+        """Second factor satisfied: TOTP enrolled, or signed in through the
+        organization's SSO (the identity provider enforces MFA there)."""
+        from app.repositories.organization_repository import SsoRepository
+
+        return await self._mfa_enabled(user_id) or await SsoRepository(self._session).has_identity(org_id, user_id)
 
     async def _mfa_enabled(self, user_id: int) -> bool:
         row = await MfaRepository(self._session).get(user_id)
@@ -352,7 +359,7 @@ class OrganizationService:
                 resource_type="invitation", resource_id=invitation.id, request=request,
             )
             return invitation, None
-        if org.require_mfa and not await self._mfa_enabled(user.id):
+        if org.require_mfa and not await self._mfa_ok(org.id, user.id):
             raise MfaRequiredError("This organization requires multi-factor authentication; enable it before joining.")
         invitation.status = "accepted"
         member = await self.members.add(org.id, user.id, invitation.role)

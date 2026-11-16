@@ -394,6 +394,11 @@ class SsoRepository:
             select(SsoIdentity).where(SsoIdentity.organization_id == org_id, SsoIdentity.subject == subject)
         )).scalar_one_or_none()
 
+    async def has_identity(self, org_id: int, user_id: int) -> bool:
+        return (await self._session.scalar(
+            select(SsoIdentity.id).where(SsoIdentity.organization_id == org_id, SsoIdentity.user_id == user_id)
+        )) is not None
+
     async def add_identity(self, org_id: int, user_id: int, subject: str, email: str | None) -> SsoIdentity:
         identity = SsoIdentity(organization_id=org_id, user_id=user_id, subject=subject, email=email)
         self._session.add(identity)

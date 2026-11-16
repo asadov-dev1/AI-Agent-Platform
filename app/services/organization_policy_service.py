@@ -107,7 +107,7 @@ class OrganizationPolicyService:
                            session_max_age_hours: int | None, clear_session_limit: bool,
                            request: Request | None = None) -> Organization:
         org = ctx.org
-        if require_mfa is True and not await self._has_mfa(actor_id):
+        if require_mfa is True and not await self._mfa_ok(org.id, actor_id):
             # Prevents the admin locking themselves out of their own org.
             raise ValidationAppError("Enable multi-factor authentication on your own account before enforcing it")
         if require_mfa is not None:
@@ -126,6 +126,11 @@ class OrganizationPolicyService:
             request=request,
         )
         return org
+
+    async def _mfa_ok(self, org_id: int, user_id: int) -> bool:
+        from app.repositories.organization_repository import SsoRepository
+
+        return await self._has_mfa(user_id) or await SsoRepository(self._session).has_identity(org_id, user_id)
 
     async def _has_mfa(self, user_id: int) -> bool:
         row = await MfaRepository(self._session).get(user_id)
@@ -194,7 +199,7 @@ class OrganizationPolicyService:
         )).scalar_one_or_none()
         if member is None or org.status != "active":
             raise NotFoundError("Not found")
-        if org.require_mfa and not await self._has_mfa(user_id):
+        if org.require_mfa and not await self._mfa_ok(org.id, user_id):
             raise MfaRequiredError(
                 "This organization requires multi-factor authentication. Enable it in your security settings.")
         return member

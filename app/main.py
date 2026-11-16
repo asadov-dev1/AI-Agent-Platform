@@ -42,6 +42,7 @@ from app.api.routes import (
     research,
     code,
     sandbox,
+    sso,
     usage,
     workflows,
     workspaces,
@@ -156,6 +157,7 @@ def create_app() -> FastAPI:
     app.include_router(metrics.router)
     app.include_router(organizations.router)
     app.include_router(organizations.invitations_router)
+    app.include_router(sso.router)
     app.include_router(workspaces.router)
     app.include_router(workspaces.project_router)
     app.include_router(sandbox.router)

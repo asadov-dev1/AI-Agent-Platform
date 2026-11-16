@@ -14,7 +14,7 @@ def relaxed_auth_rate_limits(monkeypatch):
     real = rate_limit._check_bucket
 
     async def check(redis, key, limit, refill):
-        if ":register:" in key or ":login:" in key:
+        if any(f":{scope}:" in key for scope in ("register", "login", "sso_start", "sso_callback")):
             return True, 0.0
         return await real(redis, key, limit, refill)
 

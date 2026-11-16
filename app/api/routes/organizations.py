@@ -24,8 +24,9 @@ from app.schemas.organizations import (
     OrgDeleteRequest, OrgProjectCreateRequest, OrgProjectResponse, OrgResponse, OrgUpdateRequest,
     OrgWorkspaceCreateRequest, OrgWorkspaceResponse, OrgWorkspaceVisibilityRequest, OwnershipTransferRequest,
     PolicyResponse, PolicyUpdateRequest, QuotaResponse, QuotaUpdateRequest, RoleChangeRequest,
-    SecurityUpdateRequest, ShareRequest, SharedResourceResponse,
+    SecurityUpdateRequest, ShareRequest, SharedResourceResponse, SsoConfigRequest, SsoConfigResponse,
 )
+from app.services.sso_service import SsoService
 from app.services.organization_policy_service import OrganizationPolicyService
 from app.services.organization_service import OrganizationService
 from app.services.organization_share_service import OrganizationShareService
@@ -397,6 +398,40 @@ async def get_usage(
 ) -> dict:
     await _ctx(session, org_id, user, P.usage_read, request)
     return await OrganizationPolicyService(session).usage_summary(org_id, days)
+
+
+# ----- single sign-on ------------------------------------------------------
+
+
+@router.get("/{org_id}/sso", response_model=SsoConfigResponse | None)
+async def get_sso(
+    org_id: int, request: Request,
+    user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+):
+    await _ctx(session, org_id, user, P.sso_manage, request)
+    return await SsoService(session).get(org_id)
+
+
+@router.put("/{org_id}/sso", response_model=SsoConfigResponse)
+async def put_sso(
+    org_id: int, payload: SsoConfigRequest, request: Request,
+    user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+):
+    await _ctx(session, org_id, user, P.sso_manage, request)
+    result = await SsoService(session).configure(org_id, user.id, payload.model_dump(), request)
+    await session.commit()
+    return result
+
+
+@router.delete("/{org_id}/sso", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_sso(
+    org_id: int, request: Request,
+    user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    await _ctx(session, org_id, user, P.sso_manage, request)
+    await SsoService(session).remove(org_id, user.id, request)
+    await session.commit()
+    return Response(status_code=204)
 
 
 # ----- audit --------------------------------------------------------------

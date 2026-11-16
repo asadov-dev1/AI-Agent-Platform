@@ -121,6 +121,16 @@ class AuthenticationService:
             user.id, token_family_id=str(uuid.uuid4()), device_id=device_id
         )
 
+    async def sign_in_verified_user(self, user_id: int) -> tuple[str, str]:
+        """Starts a session for a user whose identity an external provider
+        (organization SSO) has already verified. A fresh token family, like
+        a password login."""
+        user = await self._users.get_by_id(user_id)
+        if user is None or not user.is_active:
+            raise AuthenticationError("Account is disabled")
+        logger.info("sso_login_succeeded", extra={"user_id": user.id})
+        return await self._issue_token_pair(user.id, token_family_id=str(uuid.uuid4()))
+
     async def _reject_token_reuse(self, user_id: int, token_family_id: str) -> None:
         logger.warning(
             "refresh_token_replay_detected_revoking_family",
