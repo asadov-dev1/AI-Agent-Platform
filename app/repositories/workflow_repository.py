@@ -40,6 +40,43 @@ class WorkflowRepository:
         result = await self._session.execute(statement.order_by(Workflow.id.desc()).limit(limit))
         return list(result.scalars().all())
 
+    async def list_templates(self, owner_id: int) -> list[Workflow]:
+        result = await self._session.execute(
+            select(Workflow)
+            .where(Workflow.owner_id == owner_id, Workflow.is_template.is_(True))
+            .order_by(Workflow.id.desc())
+            .limit(100)
+        )
+        return list(result.scalars().all())
+
+    async def get_by_webhook_hash(self, secret_hash: str) -> Workflow | None:
+        result = await self._session.execute(
+            select(Workflow).where(Workflow.webhook_secret_hash == secret_hash)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_by_event(self, owner_id: int, event: str) -> list[Workflow]:
+        result = await self._session.execute(
+            select(Workflow).where(
+                Workflow.owner_id == owner_id,
+                Workflow.trigger_event == event,
+                Workflow.is_enabled.is_(True),
+                Workflow.is_template.is_(False),
+            ).limit(20)
+        )
+        return list(result.scalars().all())
+
+    async def list_chained(self, source_id: int, outcome: str) -> list[Workflow]:
+        result = await self._session.execute(
+            select(Workflow).where(
+                Workflow.chain_source_id == source_id,
+                Workflow.is_enabled.is_(True),
+                Workflow.is_template.is_(False),
+                Workflow.chain_on.in_((outcome, "any")),
+            ).limit(20)
+        )
+        return list(result.scalars().all())
+
     async def delete(self, workflow: Workflow) -> None:
         await self._session.delete(workflow)
         await self._session.flush()

@@ -16,8 +16,12 @@ from app.schemas.workflows import (
     PlanDecisionRequest,
     PlanEditRequest,
     RunRetryRequest,
+    WebhookPayload,
+    WebhookSecretResponse,
     WorkflowCreateRequest,
+    WorkflowEventRequest,
     WorkflowResponse,
+    WorkflowTemplateItem,
     WorkflowRunRequest,
     WorkflowRunResponse,
     WorkflowUpdateRequest,
@@ -25,6 +29,7 @@ from app.schemas.workflows import (
 from app.services.workflow_service import WorkflowService
 
 router = APIRouter(prefix="/api/v1/workflows", tags=["workflows"])
+webhook_router = APIRouter(prefix="/api/v1/webhooks", tags=["workflows"])
 runs_router = APIRouter(prefix="/api/v1/workflow-runs", tags=["workflows"])
 _settings = get_settings()
 
@@ -58,6 +63,43 @@ async def list_workflows(
 ) -> list[WorkflowResponse]:
     workflows = await WorkflowRepository(session).list_owned(current_user.id, before_id, limit)
     return [WorkflowResponse.model_validate(w) for w in workflows]
+
+
+@router.get("/templates", response_model=list[WorkflowTemplateItem])
+async def list_templates(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[WorkflowTemplateItem]:
+    return [WorkflowTemplateItem(**t) for t in await WorkflowService(session).list_templates(current_user.id)]
+
+
+@router.post("/templates/{key}/instantiate", response_model=WorkflowResponse, status_code=status.HTTP_201_CREATED)
+async def instantiate_template(
+    key: Annotated[str, Path(min_length=1, max_length=64)],
+    name: Annotated[str | None, Query(max_length=120)] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowResponse:
+    workflow = await WorkflowService(session).instantiate_template(key, current_user.id, name)
+    response = WorkflowResponse.model_validate(workflow)
+    await session.commit()
+    return response
+
+
+@router.post("/events", response_model=list[WorkflowRunResponse], status_code=status.HTTP_202_ACCEPTED)
+async def emit_event(
+    payload: WorkflowEventRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> list[WorkflowRunResponse]:
+    """Starts every enabled workflow of yours triggered by this event name."""
+    runs = await WorkflowService(session).emit_event(current_user.id, payload.name, payload.input)
+    response = [WorkflowRunResponse.model_validate(r) for r in runs]
+    await session.commit()
+    return response
 
 
 @router.get("/{workflow_id}", response_model=WorkflowResponse)
@@ -116,6 +158,62 @@ async def run_workflow(
     response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
     await session.commit()
     return response
+
+
+@router.post("/{workflow_id}/duplicate", response_model=WorkflowResponse, status_code=status.HTTP_201_CREATED)
+async def duplicate_workflow(
+    workflow_id: WorkflowIdPath,
+    name: Annotated[str | None, Query(max_length=120)] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WorkflowResponse:
+    workflow = await WorkflowService(session).duplicate(workflow_id, current_user.id, name)
+    response = WorkflowResponse.model_validate(workflow)
+    await session.commit()
+    return response
+
+
+@router.post("/{workflow_id}/webhook", response_model=WebhookSecretResponse)
+async def rotate_webhook(
+    workflow_id: WorkflowIdPath,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> WebhookSecretResponse:
+    """Creates or rotates the webhook secret. It is shown once."""
+    secret = await WorkflowService(session).rotate_webhook(workflow_id, current_user.id, request)
+    await session.commit()
+    return WebhookSecretResponse(url_path=f"/api/v1/webhooks/workflows/{secret}", secret=secret)
+
+
+@router.delete("/{workflow_id}/webhook", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_webhook(
+    workflow_id: WorkflowIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    await WorkflowService(session).revoke_webhook(workflow_id, current_user.id)
+    await session.commit()
+
+
+@webhook_router.post("/workflows/{secret}", status_code=status.HTTP_202_ACCEPTED)
+async def trigger_webhook(
+    secret: Annotated[str, Path(min_length=20, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")],
+    request: Request,
+    payload: WebhookPayload | None = None,
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("workflow_webhook", _settings.rate_limit_workflow_run_per_minute)
+    ),
+) -> dict:
+    """Unauthenticated by design: the unguessable secret authorises the
+    call (stored only as a hash). Per-IP rate limited; input is capped."""
+    run = await WorkflowService(session).run_from_webhook(
+        secret, payload.input if payload else "", request
+    )
+    run_id = run.id
+    await session.commit()
+    return {"run_id": run_id, "status": "queued"}
 
 
 @runs_router.post("/goal", response_model=WorkflowRunResponse, status_code=status.HTTP_202_ACCEPTED)

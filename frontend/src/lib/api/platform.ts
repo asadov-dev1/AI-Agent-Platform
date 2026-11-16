@@ -19,6 +19,7 @@ import type {
   WorkflowItem,
   WorkflowRun,
   WorkflowStepDef,
+  WorkflowTemplate,
 } from '@/types/platform';
 
 export type AuthenticatedRequest = <T>(path: string, init?: RequestInit & { json?: unknown }) => Promise<T>;
@@ -88,7 +89,20 @@ export interface WorkflowInput {
   is_enabled: boolean;
   schedule_interval_minutes: number | null;
   schedule_input: string | null;
+  is_template?: boolean;
+  trigger_event?: string | null;
+  chain_source_id?: number | null;
+  chain_on?: 'completed' | 'failed' | 'any' | null;
 }
+export const listWorkflowTemplates = (r: Req) => get<WorkflowTemplate[]>(r, '/api/v1/workflows/templates');
+export const instantiateWorkflowTemplate = (r: Req, key: string) =>
+  send<WorkflowItem>(r, 'POST', `/api/v1/workflows/templates/${encodeURIComponent(key)}/instantiate`);
+export const duplicateWorkflow = (r: Req, id: number) => send<WorkflowItem>(r, 'POST', `/api/v1/workflows/${id}/duplicate`);
+export const rotateWorkflowWebhook = (r: Req, id: number) =>
+  send<{ url_path: string; secret: string }>(r, 'POST', `/api/v1/workflows/${id}/webhook`);
+export const revokeWorkflowWebhook = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/workflows/${id}/webhook`);
+export const emitWorkflowEvent = (r: Req, name: string, input: string) =>
+  send<WorkflowRun[]>(r, 'POST', '/api/v1/workflows/events', { name, input });
 export const createWorkflow = (r: Req, input: WorkflowInput) => send<WorkflowItem>(r, 'POST', '/api/v1/workflows', input);
 export const updateWorkflow = (r: Req, id: number, input: Partial<WorkflowInput>) =>
   send<WorkflowItem>(r, 'PATCH', `/api/v1/workflows/${id}`, input);

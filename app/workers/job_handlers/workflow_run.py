@@ -59,7 +59,7 @@ from app.schemas.review import ToolEvidence
 from app.services.notification_service import NotificationService
 from app.services.quota_service import QuotaService
 from app.services.usage_service import UsageService
-from app.services.workflow_service import WORKFLOW_RUN_JOB
+from app.services.workflow_service import WORKFLOW_RUN_JOB, WorkflowService
 from app.tools.base import ToolContext
 from app.tools.registry import ToolRegistry
 from app.workers.approval_gate import WorkflowApprovalGate
@@ -107,11 +107,41 @@ def render_prompt(template: str, run_input: str, outputs: dict[str, str]) -> str
 def final_output(steps: list[dict], outputs: dict[str, str]) -> str:
     """Output of the sink steps (those nothing depends on)."""
     depended_on = {dep for step in steps for dep in step.get("depends_on", [])}
-    sinks = [step for step in steps if step["id"] not in depended_on and step["id"] in outputs]
+    sinks = [step for step in steps if step["id"] not in depended_on and outputs.get(step["id"])]
     if len(sinks) == 1:
         return outputs[sinks[0]["id"]]
     return "\n\n".join(
         f"## {step.get('name') or step['id']}\n{outputs[step['id']]}" for step in sinks
+    )
+
+
+def eval_condition(cond: dict, run_input: str, outputs: dict[str, str], own: str | None) -> bool:
+    """Evaluates a declarative step condition (no eval, no regex):
+    case-insensitive contains/equals/emptiness over the run input, a
+    dependency's output, or the step's own latest output."""
+    source = cond["source"]
+    if source == "input":
+        text = run_input
+    elif source == "output":
+        text = own or ""
+    else:
+        text = outputs.get(source.split(".")[1], "")
+    text, value = text.strip().lower(), str(cond.get("value", "")).strip().lower()
+    return {
+        "contains": value in text,
+        "not_contains": value not in text,
+        "equals": text == value,
+        "not_equals": text != value,
+        "is_empty": not text,
+        "not_empty": bool(text),
+    }[cond["op"]]
+
+
+def _loop_prompt(prompt: str, previous: str) -> str:
+    return (
+        f"{prompt}\n\n--- Your previous output did not yet meet the loop's exit condition ---\n"
+        f"<previous_output>\n{previous[:3000]}\n</previous_output>\n"
+        "Continue from it and produce an improved, complete answer."
     )
 
 
@@ -270,7 +300,7 @@ async def _run(session, job) -> None:
         await session.commit()  # end the read transaction; nothing pending
         if current is None or current[0] != RunStatus.running.value or current[1] != attempt:
             return "superseded"
-        return "pause" if current[2] and is_goal else None
+        return "pause" if current[2] else None
 
     async def record_spend() -> str:
         """Records this attempt's usage once (quota / usage history) and
@@ -502,6 +532,14 @@ async def _run(session, job) -> None:
 
     async def execute(step: dict) -> None:
         result = results[step["id"]]
+        when = step.get("when")
+        if when and not eval_condition(when, run.input, outputs, None):
+            # Branch not taken: dependants proceed with an empty output.
+            result["status"] = "skipped"
+            result["skip_reason"] = "condition not met"
+            outputs[step["id"]] = ""
+            await persist()
+            return
         async with semaphore:
             result["status"] = "running"
             await persist()
@@ -606,6 +644,14 @@ async def _run(session, job) -> None:
                     result["error"] = str(exc)
                     break
                 except ProviderError as exc:
+                    if result.get("attempts", 0) < int(step.get("retries") or 0) and not budget.stop_reason(
+                        spent(), spent_cost()
+                    ):
+                        result["attempts"] = result.get("attempts", 0) + 1
+                        result["error"] = exc.message[:300]
+                        await persist()
+                        await asyncio.sleep(min(2 ** result["attempts"], 8))
+                        continue
                     fallback_agent = settings.goal_fallback_agent_id
                     if (
                         is_goal
@@ -635,11 +681,35 @@ async def _run(session, job) -> None:
                     result["error"] = exc.message
                     break
                 else:
+                    loop_spec = step.get("loop")
+                    if loop_spec:
+                        iterations = result.get("iterations", 1)
+                        result["iterations"] = iterations
+                        if (
+                            not eval_condition(loop_spec["until"], run.input, outputs, reply)
+                            and iterations < int(loop_spec["max_iterations"])
+                            and not budget.stop_reason(spent(), spent_cost())
+                        ):
+                            result["iterations"] = iterations + 1
+                            prompt = _loop_prompt(base_prompt, reply)
+                            await persist()
+                            continue
+                        if not eval_condition(loop_spec["until"], run.input, outputs, reply):
+                            result["loop_exhausted"] = True
                     outputs[step["id"]] = reply
+                    result["error"] = None
                     result["status"] = "completed"
                     result["output"] = reply
                     break
             result["latency_ms"] = int((time.monotonic() - started) * 1000)
+            if (
+                result["status"] == "failed"
+                and step.get("on_error") == "continue"
+                and "Deadline reached" not in (result["error"] or "")
+            ):
+                # Error handling: carry on; dependants see an empty output.
+                result["continued"] = True
+                outputs[step["id"]] = ""
             await persist()
 
     pending = {step["id"]: step for step in steps if step["id"] not in outputs}
@@ -669,7 +739,7 @@ async def _run(session, job) -> None:
         ready = [
             step
             for step in pending.values()
-            if all(results[dep]["status"] == "completed" for dep in step.get("depends_on", []))
+            if all(dep in outputs for dep in step.get("depends_on", []))
         ]
         if not ready:  # unreachable for a validated DAG; never spin
             break
@@ -677,7 +747,12 @@ async def _run(session, job) -> None:
             del pending[step["id"]]
         await asyncio.gather(*(execute(step) for step in ready))
         failed_step = next(
-            (results[s["id"]] for s in ready if results[s["id"]]["status"] == "failed"), None
+            (
+                results[s["id"]]
+                for s in ready
+                if results[s["id"]]["status"] == "failed" and not results[s["id"]].get("continued")
+            ),
+            None,
         )
 
     if parked is not None:
@@ -730,6 +805,16 @@ async def _run(session, job) -> None:
         if succeeded and await remember_outcome(session, settings, run, output or ""):
             decisions.append(decision("memory_saved", project_id=run.project_id))
     cost_usd = await record_spend()
+    run_error_text = (
+        None
+        if succeeded
+        else finalize_error
+        if finalize_error
+        else f"Step '{failed_step['name']}' failed: {failed_step['error']}"
+        if failed_step
+        else f"Stopped: {stop_reason}" if stop_reason
+        else "The workflow could not make progress"
+    )
     changed = await repo.transition(
         run.id,
         RunStatus.completed.value if succeeded else RunStatus.failed.value,
@@ -739,16 +824,7 @@ async def _run(session, job) -> None:
         total_tokens=spent(),
         cost_usd=cost_usd,
         output=output,
-        error=(
-            None
-            if succeeded
-            else finalize_error
-            if finalize_error
-            else f"Step '{failed_step['name']}' failed: {failed_step['error']}"
-            if failed_step
-            else f"Stopped: {stop_reason}" if stop_reason
-            else "The workflow could not make progress"
-        ),
+        error=run_error_text,
         **({"decisions": decisions} if is_goal else {}),
     )
     if changed and code_task is not None:
@@ -767,6 +843,11 @@ async def _run(session, job) -> None:
                 MEMORY_INGEST_JOB, {"source_type": "goal_run", "source_id": run.id}, run.user_id
             )
         await ApprovalRepository(session).expire_for_workflow_run(run.id)
+        if not is_goal:
+            await WorkflowService(session).start_chained(
+                run, "completed" if succeeded else "failed",
+                (output if succeeded else run_error_text) or "",
+            )
         await NotificationService(session).notify(
             run.user_id,
             kind="workflow.completed" if succeeded else "workflow.failed",

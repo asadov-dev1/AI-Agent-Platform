@@ -91,6 +91,23 @@ export interface WorkflowStepDef {
   depends_on: string[];
   model?: string | null;
   review?: { criteria: string; max_revisions: number } | null;
+  when?: StepCondition | null;
+  loop?: { until: StepCondition; max_iterations: number } | null;
+  retries?: number;
+  on_error?: 'fail' | 'continue';
+  position?: { x: number; y: number } | null;
+}
+
+export type ConditionOp = 'contains' | 'not_contains' | 'equals' | 'not_equals' | 'is_empty' | 'not_empty';
+export interface StepCondition { source: string; op: ConditionOp; value: string }
+
+export interface WorkflowTemplate {
+  key: string;
+  name: string;
+  description: string;
+  definition: { steps: WorkflowStepDef[] };
+  builtin: boolean;
+  workflow_id: number | null;
 }
 
 export interface WorkflowItem {
@@ -104,6 +121,11 @@ export interface WorkflowItem {
   schedule_interval_minutes: number | null;
   schedule_input: string | null;
   next_run_at: string | null;
+  is_template: boolean;
+  trigger_event: string | null;
+  chain_source_id: number | null;
+  chain_on: 'completed' | 'failed' | 'any' | null;
+  has_webhook: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -113,6 +135,11 @@ export interface WorkflowStepResult {
   name: string;
   agent_id: string;
   status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  skip_reason?: string;
+  attempts?: number;
+  iterations?: number;
+  loop_exhausted?: boolean;
+  continued?: boolean;
   output: string | null;
   error: string | null;
   tokens: number;

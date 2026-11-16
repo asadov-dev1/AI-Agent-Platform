@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -8,6 +9,8 @@ from app.api.dependencies.params import POSTGRES_INTEGER_MAX
 _STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 _STEP_REF_RE = re.compile(r"^steps\.([a-z][a-z0-9_]{0,31})\.output$")
+
+_EVENT_RE_STR = r"^[a-z][a-z0-9_.:-]{0,63}$"
 
 # Hard ceiling of the schema; the operator's WORKFLOW_MAX_STEPS (<= this)
 # is enforced by the service.
@@ -24,6 +27,41 @@ class StepReview(BaseModel):
     max_revisions: int = Field(default=1, ge=0, le=3)
 
 
+_COND_SOURCE_RE = re.compile(r"^(input|output|steps\.[a-z][a-z0-9_]{0,31}\.output)$")
+
+
+class StepCondition(BaseModel):
+    """A safe, declarative predicate (no expression evaluation).
+
+    ``source`` is ``input`` (the run input), ``steps.<id>.output`` (a
+    dependency's output) or, inside a loop's ``until``, ``output`` (the
+    step's own latest output). Comparisons are case-insensitive."""
+
+    source: str = Field(max_length=64)
+    op: Literal["contains", "not_contains", "equals", "not_equals", "is_empty", "not_empty"]
+    value: str = Field(default="", max_length=500)
+
+    @field_validator("source")
+    @classmethod
+    def _valid_source(cls, value: str) -> str:
+        if not _COND_SOURCE_RE.fullmatch(value):
+            raise ValueError("condition source must be input, output or steps.<id>.output")
+        return value
+
+
+class StepLoop(BaseModel):
+    """Re-run the step (feeding back its previous output) until ``until``
+    holds on its output, at most ``max_iterations`` times in total."""
+
+    until: StepCondition
+    max_iterations: int = Field(default=3, ge=2, le=5)
+
+
+class StepPosition(BaseModel):
+    x: float = Field(ge=-100_000, le=100_000)
+    y: float = Field(ge=-100_000, le=100_000)
+
+
 class WorkflowStep(BaseModel):
     id: str = Field(min_length=1, max_length=32)
     name: str = Field(default="", max_length=120)
@@ -32,6 +70,16 @@ class WorkflowStep(BaseModel):
     depends_on: list[str] = Field(default_factory=list, max_length=MAX_STEPS_HARD_LIMIT)
     model: str | None = Field(default=None, max_length=128)
     review: StepReview | None = None
+    # Branching: the step runs only when ``when`` holds, else it is skipped
+    # (and its dependants proceed with an empty output).
+    when: StepCondition | None = None
+    loop: StepLoop | None = None
+    # Error handling: retry a failed step, then either fail the run
+    # (default) or carry on with an empty output.
+    retries: int = Field(default=0, ge=0, le=3)
+    on_error: Literal["fail", "continue"] = "fail"
+    # Editor canvas position (cosmetic).
+    position: StepPosition | None = None
 
     @field_validator("id")
     @classmethod
@@ -65,6 +113,19 @@ class WorkflowDefinition(BaseModel):
                 if dependency == step.id or dependency not in known:
                     raise ValueError(
                         f"step '{step.id}' depends on unknown step '{dependency}'"
+                    )
+            for cond in (step.when, step.loop.until if step.loop else None):
+                if cond is None:
+                    continue
+                if cond is step.when and cond.source == "output":
+                    raise ValueError(f"step '{step.id}': 'when' cannot test its own output")
+                if cond is not step.when and cond.source != "output":
+                    raise ValueError(f"step '{step.id}': loop 'until' must test 'output'")
+                ref = _STEP_REF_RE.fullmatch(cond.source)
+                if ref and ref.group(1) not in step.depends_on:
+                    raise ValueError(
+                        f"step '{step.id}' tests the output of '{ref.group(1)}' "
+                        "without listing it in depends_on"
                     )
             for placeholder in _PLACEHOLDER_RE.findall(step.prompt):
                 if placeholder == "input":
@@ -101,6 +162,10 @@ class WorkflowCreateRequest(BaseModel):
     # Run automatically every N minutes (5 minutes to 30 days); null = manual only.
     schedule_interval_minutes: int | None = Field(default=None, ge=5, le=43_200)
     schedule_input: str | None = Field(default=None, max_length=8000)
+    is_template: bool = False
+    trigger_event: str | None = Field(default=None, pattern=_EVENT_RE_STR)
+    chain_source_id: int | None = Field(default=None, ge=1, le=POSTGRES_INTEGER_MAX)
+    chain_on: Literal["completed", "failed", "any"] | None = None
 
 
 class WorkflowUpdateRequest(BaseModel):
@@ -110,6 +175,10 @@ class WorkflowUpdateRequest(BaseModel):
     is_enabled: bool | None = None
     schedule_interval_minutes: int | None = Field(default=None, ge=5, le=43_200)
     schedule_input: str | None = Field(default=None, max_length=8000)
+    is_template: bool | None = None
+    trigger_event: str | None = Field(default=None, pattern=_EVENT_RE_STR)
+    chain_source_id: int | None = Field(default=None, ge=1, le=POSTGRES_INTEGER_MAX)
+    chain_on: Literal["completed", "failed", "any"] | None = None
 
 
 class WorkflowResponse(BaseModel):
@@ -123,10 +192,51 @@ class WorkflowResponse(BaseModel):
     schedule_interval_minutes: int | None
     schedule_input: str | None
     next_run_at: datetime | None
+    is_template: bool = False
+    trigger_event: str | None = None
+    chain_source_id: int | None = None
+    chain_on: str | None = None
+    has_webhook: bool = False
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _webhook_flag(cls, data):
+        # Never expose the secret hash; only whether a webhook exists.
+        if not isinstance(data, dict) and hasattr(data, "webhook_secret_hash"):
+            return {
+                **{k: getattr(data, k) for k in cls.model_fields if k != "has_webhook" and hasattr(data, k)},
+                "has_webhook": data.webhook_secret_hash is not None,
+            }
+        return data
+
+
+class WebhookSecretResponse(BaseModel):
+    """Shown once: the secret is stored only as a hash."""
+
+    url_path: str
+    secret: str
+
+
+class WorkflowEventRequest(BaseModel):
+    name: str = Field(pattern=_EVENT_RE_STR)
+    input: str = Field(default="", max_length=8000)
+
+
+class WebhookPayload(BaseModel):
+    input: str = Field(default="", max_length=8000)
+
+
+class WorkflowTemplateItem(BaseModel):
+    key: str
+    name: str
+    description: str
+    definition: dict
+    builtin: bool
+    workflow_id: int | None = None
 
 
 class WorkflowRunRequest(BaseModel):

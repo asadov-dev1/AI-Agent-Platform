@@ -7,6 +7,9 @@ job handler in app/workers/job_handlers/workflow_run.py executes it.
 Each run carries a snapshot of the definition, so editing a workflow
 never changes a run that is in flight or already recorded.
 """
+import hashlib
+import secrets
+
 from fastapi import Request
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +40,37 @@ from app.workers.goal_support import PLAN_APPROVAL_TOOL, decision, issue_plan_ap
 logger = get_logger(__name__)
 
 WORKFLOW_RUN_JOB = "workflow_run"
+MAX_CHAIN_DEPTH = 3
+BUILTIN_TEMPLATES = [
+    {
+        "key": "research-and-write",
+        "name": "Research and write",
+        "description": "Research a topic, then write a polished summary.",
+        "definition": {"steps": [
+            {"id": "research", "name": "Research", "agent_id": "research_agent", "prompt": "Research: {{input}}", "depends_on": [], "retries": 1, "position": {"x": 40, "y": 60}},
+            {"id": "write", "name": "Write", "agent_id": "writer_agent", "prompt": "Write a clear summary from this research:\n{{steps.research.output}}", "depends_on": ["research"], "position": {"x": 360, "y": 60}},
+        ]},
+    },
+    {
+        "key": "parallel-analysis",
+        "name": "Parallel analysis + merge",
+        "description": "Two agents work in parallel; a writer merges the results.",
+        "definition": {"steps": [
+            {"id": "facts", "name": "Gather facts", "agent_id": "research_agent", "prompt": "Collect key facts about: {{input}}", "depends_on": [], "on_error": "continue", "position": {"x": 40, "y": 20}},
+            {"id": "risks", "name": "List risks", "agent_id": "general_agent", "prompt": "List risks and caveats of: {{input}}", "depends_on": [], "on_error": "continue", "position": {"x": 40, "y": 180}},
+            {"id": "merge", "name": "Merge", "agent_id": "writer_agent", "prompt": "Combine into one brief.\nFacts:\n{{steps.facts.output}}\nRisks:\n{{steps.risks.output}}", "depends_on": ["facts", "risks"], "position": {"x": 380, "y": 100}},
+        ]},
+    },
+    {
+        "key": "draft-refine-loop",
+        "name": "Draft and refine (loop)",
+        "description": "Drafts, then loops the editor until the text is marked APPROVED.",
+        "definition": {"steps": [
+            {"id": "draft", "name": "Draft", "agent_id": "writer_agent", "prompt": "Draft: {{input}}", "depends_on": [], "position": {"x": 40, "y": 60}},
+            {"id": "refine", "name": "Refine until approved", "agent_id": "writer_agent", "prompt": "Improve this draft. End with the word APPROVED when it is final.\n{{steps.draft.output}}", "depends_on": ["draft"], "loop": {"until": {"source": "output", "op": "contains", "value": "APPROVED"}, "max_iterations": 3}, "position": {"x": 360, "y": 60}},
+        ]},
+    },
+]
 _MAX_WORKFLOWS_PER_USER = 100
 _SCHEDULER_BATCH = 20
 
@@ -79,6 +113,8 @@ class WorkflowService:
             is_enabled=payload.is_enabled,
             schedule_interval_minutes=payload.schedule_interval_minutes,
             schedule_input=payload.schedule_input,
+            is_template=payload.is_template,
+            **await self._trigger_fields(owner_id, None, payload),
             # First scheduled run happens one interval from now, never
             # immediately on creation.
             next_run_at=(
@@ -87,6 +123,25 @@ class WorkflowService:
                 else None
             ),
         )
+
+    async def _trigger_fields(self, owner_id: int, workflow_id: int | None, payload) -> dict:
+        """Validated event/chain trigger columns from a create/update payload."""
+        changes = payload.model_dump(exclude_unset=True)
+        fields: dict = {}
+        if "trigger_event" in changes:
+            fields["trigger_event"] = changes["trigger_event"]
+        if "chain_source_id" in changes or "chain_on" in changes:
+            source_id = changes.get("chain_source_id")
+            if source_id is not None:
+                if source_id == workflow_id:
+                    raise ValidationAppError("A workflow cannot chain from itself")
+                if await self._repo.get_owned(source_id, owner_id) is None:
+                    raise NotFoundError("Chain source workflow not found")
+                fields["chain_on"] = changes.get("chain_on") or "completed"
+            else:
+                fields["chain_on"] = None
+            fields["chain_source_id"] = source_id
+        return fields
 
     async def get(self, workflow_id: int, owner_id: int) -> Workflow:
         workflow = await self._repo.get_owned(workflow_id, owner_id)
@@ -110,7 +165,16 @@ class WorkflowService:
             workflow.schedule_interval_minutes = changes["schedule_interval_minutes"]
         if "schedule_input" in changes:
             workflow.schedule_input = changes["schedule_input"]
-        scheduled = workflow.is_enabled and workflow.schedule_interval_minutes is not None
+        if changes.get("is_template") is not None:
+            workflow.is_template = changes["is_template"]
+        for key, value in (await self._trigger_fields(owner_id, workflow.id, payload)).items():
+            setattr(workflow, key, value)
+        if workflow.is_template:
+            workflow.next_run_at = None
+        scheduled = (
+            workflow.is_enabled and not workflow.is_template
+            and workflow.schedule_interval_minutes is not None
+        )
         if not scheduled:
             workflow.next_run_at = None
         elif schedule_changed or workflow.next_run_at is None:
@@ -133,8 +197,11 @@ class WorkflowService:
         run_input: str,
         trigger: str,
         request: Request | None = None,
+        config: dict | None = None,
     ) -> WorkflowRun:
         """Creates a queued run + job + outbox row (no commit)."""
+        if workflow.is_template:
+            raise ConflictError("Templates cannot be run; duplicate it into a workflow first")
         if not workflow.is_enabled:
             raise ConflictError("This workflow is disabled")
         if await self._repo.has_open_run(workflow.id):
@@ -147,6 +214,7 @@ class WorkflowService:
             trigger=trigger,
             input=run_input,
             definition=workflow.definition,
+            config=config,
         )
         job = await JobRepository(self._session).enqueue(
             WORKFLOW_RUN_JOB, {"run_id": run.id, "attempt": run.attempt}, workflow.owner_id
@@ -387,7 +455,7 @@ class WorkflowService:
         """Queued runs park at once; a running run is asked to park and
         does so at its next safe point (between steps/waves -- steps in
         flight finish and their results are kept)."""
-        run = await self._goal_run(run_id, user_id)
+        run = await self.get_run(run_id, user_id)
         if run.status == RunStatus.queued.value:
             if run.job_id is not None:
                 await JobRepository(self._session).cancel(run.job_id)
@@ -412,18 +480,21 @@ class WorkflowService:
         return await self.get_run(run_id, user_id)
 
     async def resume_run(self, run_id: int, user_id: int, request=None) -> WorkflowRun:
-        run = await self._goal_run(run_id, user_id)
+        run = await self.get_run(run_id, user_id)
         if run.status != RunStatus.paused.value:
             raise ConflictError("Only a paused run can be resumed")
-        await self._ensure_goal_capacity(user_id)
-        deadline = func.now() + func.make_interval(0, 0, 0, 0, 0, 0, self._seconds_allowance(run))
-        await self._requeue(
-            run,
-            user_id,
-            expected=(RunStatus.paused.value,),
-            deadline_at=deadline,
-            decisions=[*run.decisions, decision("resumed", by="user")],
-        )
+        if run.trigger == "goal":
+            await self._ensure_goal_capacity(user_id)
+            deadline = func.now() + func.make_interval(0, 0, 0, 0, 0, 0, self._seconds_allowance(run))
+            await self._requeue(
+                run,
+                user_id,
+                expected=(RunStatus.paused.value,),
+                deadline_at=deadline,
+                decisions=[*run.decisions, decision("resumed", by="user")],
+            )
+        else:
+            await self._requeue(run, user_id, expected=(RunStatus.paused.value,))
         await AuditService(self._session).record(
             "workflow.run.resume",
             actor_user_id=user_id,
@@ -490,6 +561,112 @@ class WorkflowService:
             request=request,
         )
         return await self.get_run(run_id, user_id)
+
+
+    # --- templates, duplication, triggers ------------------------------------
+
+    async def duplicate(self, workflow_id: int, owner_id: int, name: str | None = None) -> Workflow:
+        """Copies definition and description only; triggers are not copied
+        (a duplicate must not silently start firing on the same schedule,
+        webhook or chain), and the copy is a normal, runnable workflow."""
+        source = await self.get(workflow_id, owner_id)
+        return await self._copy(owner_id, source.name, source.description, source.definition, source.project_id, name)
+
+    async def _copy(self, owner_id, name, description, definition, project_id, new_name) -> Workflow:
+        if await self._repo.count_owned(owner_id) >= _MAX_WORKFLOWS_PER_USER:
+            raise ConflictError(f"You already have {_MAX_WORKFLOWS_PER_USER} workflows")
+        validated = await self._validate_definition(WorkflowDefinition.model_validate(definition), owner_id)
+        return await self._repo.add(
+            owner_id=owner_id,
+            project_id=project_id,
+            name=(new_name or f"{name} (copy)")[:120],
+            description=description,
+            definition=validated,
+            is_enabled=True,
+            is_template=False,
+        )
+
+    async def list_templates(self, owner_id: int) -> list[dict]:
+        items = [{**t, "builtin": True, "workflow_id": None} for t in BUILTIN_TEMPLATES]
+        for w in await self._repo.list_templates(owner_id):
+            items.append(
+                {"key": f"user-{w.id}", "name": w.name, "description": w.description,
+                 "definition": w.definition, "builtin": False, "workflow_id": w.id}
+            )
+        return items
+
+    async def instantiate_template(self, key: str, owner_id: int, name: str | None) -> Workflow:
+        if key.startswith("user-") and key[5:].isdigit():
+            return await self.duplicate(int(key[5:]), owner_id, name)
+        template = next((t for t in BUILTIN_TEMPLATES if t["key"] == key), None)
+        if template is None:
+            raise NotFoundError("Template not found")
+        return await self._copy(owner_id, template["name"], template["description"], template["definition"], None, name or template["name"])
+
+    async def rotate_webhook(self, workflow_id: int, owner_id: int, request=None) -> str:
+        """Creates/rotates the webhook secret; returned once, stored hashed."""
+        workflow = await self.get(workflow_id, owner_id)
+        if workflow.is_template:
+            raise ConflictError("Templates cannot have triggers")
+        secret = secrets.token_urlsafe(32)
+        workflow.webhook_secret_hash = hashlib.sha256(secret.encode()).hexdigest()
+        await self._session.flush()
+        await AuditService(self._session).record(
+            "workflow.webhook.rotate", actor_user_id=owner_id, resource_type="workflow",
+            resource_id=workflow.id, details={}, request=request,
+        )
+        return secret
+
+    async def revoke_webhook(self, workflow_id: int, owner_id: int) -> None:
+        workflow = await self.get(workflow_id, owner_id)
+        workflow.webhook_secret_hash = None
+        await self._session.flush()
+
+    async def run_from_webhook(self, secret: str, run_input: str, request=None) -> WorkflowRun:
+        workflow = await self._repo.get_by_webhook_hash(hashlib.sha256(secret.encode()).hexdigest())
+        if workflow is None:
+            raise NotFoundError("Webhook not found")
+        run = await self.start_run(workflow, run_input=run_input, trigger="webhook", request=request)
+        await AuditService(self._session).record(
+            "workflow.webhook.run", actor_user_id=workflow.owner_id, resource_type="workflow",
+            resource_id=workflow.id, details={"run_id": run.id}, request=request,
+        )
+        return run
+
+    async def emit_event(self, owner_id: int, name: str, run_input: str) -> list[WorkflowRun]:
+        runs = []
+        for workflow in await self._repo.list_by_event(owner_id, name):
+            try:
+                async with self._session.begin_nested():
+                    runs.append(await self.start_run(workflow, run_input=run_input, trigger="event",
+                                                     config={"event": name}))
+            except (ConflictError, QuotaExceededError) as exc:
+                logger.info("workflow_event_skipped", extra={"workflow_id": workflow.id, "reason": exc.error_code})
+        return runs
+
+    async def start_chained(self, run: WorkflowRun, outcome: str, text: str) -> int:
+        """Starts workflows chained to the finished run's workflow; the
+        run's output is their input. Depth-limited against cycles."""
+        if run.workflow_id is None:
+            return 0
+        depth = int((run.config or {}).get("chain_depth", 0))
+        if depth >= MAX_CHAIN_DEPTH:
+            logger.warning("workflow_chain_depth_exceeded", extra={"run_id": run.id})
+            return 0
+        started = 0
+        for workflow in await self._repo.list_chained(run.workflow_id, outcome):
+            try:
+                async with self._session.begin_nested():
+                    await self.start_run(
+                        workflow,
+                        run_input=text[:8000],
+                        trigger="chain",
+                        config={"chain_depth": depth + 1, "chain_from_run": run.id},
+                    )
+                started += 1
+            except (ConflictError, QuotaExceededError) as exc:
+                logger.info("workflow_chain_skipped", extra={"workflow_id": workflow.id, "reason": exc.error_code})
+        return started
 
 
 async def dispatch_due_workflows() -> int:

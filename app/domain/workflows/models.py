@@ -53,6 +53,10 @@ class Workflow(Base):
             "schedule_interval_minutes IS NULL OR schedule_interval_minutes >= 5",
             name="ck_workflows_schedule_interval_minutes",
         ),
+        CheckConstraint(
+            "chain_on IS NULL OR chain_on IN ('completed','failed','any')",
+            name="ck_workflows_chain_on",
+        ),
         Index("ix_workflows_owner_id_id", "owner_id", "id"),
         Index(
             "ix_workflows_due",
@@ -79,6 +83,18 @@ class Workflow(Base):
     next_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Reusable template flag; webhook trigger (only the SHA-256 of the
+    # secret is stored); named-event trigger; chaining (start when
+    # ``chain_source_id`` finishes with a matching outcome).
+    is_template: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    webhook_secret_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trigger_event: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    chain_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("workflows.id", ondelete="SET NULL"), nullable=True
+    )
+    chain_on: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -95,7 +111,8 @@ class WorkflowRun(Base):
             name="ck_workflow_runs_status",
         ),
         CheckConstraint(
-            "trigger IN ('manual','schedule','goal')", name="ck_workflow_runs_trigger"
+            "trigger IN ('manual','schedule','goal','webhook','event','chain')",
+            name="ck_workflow_runs_trigger",
         ),
         CheckConstraint(
             "(trigger = 'goal') = (workflow_id IS NULL)", name="ck_workflow_runs_goal_shape"
