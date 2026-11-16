@@ -109,6 +109,18 @@ celery_app.conf.update(
             "schedule": settings.org_purge_interval_seconds,
             "options": {"queue": "chat", "expires": settings.org_purge_interval_seconds},
         },
+        # Billing (app/workers/billing_support.py): webhook retry sweep and
+        # subscription maintenance. No-ops while BILLING_PROVIDER=disabled.
+        "retry-billing-events": {
+            "task": "app.workers.tasks.retry_billing_events",
+            "schedule": 60,
+            "options": {"queue": "chat", "expires": 120},
+        },
+        "billing-maintenance": {
+            "task": "app.workers.tasks.billing_maintenance",
+            "schedule": 900,
+            "options": {"queue": "chat", "expires": 1800},
+        },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker
         # and the workspace root. Stale ticks are dropped, as above.

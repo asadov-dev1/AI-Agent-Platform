@@ -43,6 +43,9 @@ class CodeExecService:
             raise ConflictError("This task is closed")
         if await ProjectMemberRepository(self._session).get(project.project_id, task.owner_id) is None:
             raise NotFoundError("Project not found")
+        from app.services.usage_meter_service import UsageMeterService
+
+        await UsageMeterService(self._session).ensure_available(task.owner_id, "sandbox_seconds")
         try:
             spec = build_run_spec(profile, params)
         except RunProfileError as exc:

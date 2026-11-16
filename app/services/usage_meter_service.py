@@ -93,8 +93,8 @@ class UsageMeterService:
                     "api_requests", 1, idempotency_key=f"api:{api_key_id}:{bucket:%Y%m%d%H}", user_id=user_id,
                     resource_type="api_key", resource_id=api_key_id, accumulate=True, occurred_at=bucket,
                 )
-        except Exception:  # metering must never fail the request it observes
-            logger.warning("api_request_metering_failed", extra={"api_key_id": api_key_id})
+        except Exception as exc:  # metering must never fail the request it observes
+            logger.warning("api_request_metering_failed: %s: %s", type(exc).__name__, str(exc)[:300], extra={"api_key_id": api_key_id})
 
     # ----- read -----------------------------------------------------------
     async def user_usage(self, user_id: int, effective: EffectivePlan | None = None) -> list[MeterLine]:

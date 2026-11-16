@@ -154,8 +154,17 @@ class OrganizationPolicyService:
         messages = await self._quotas.messages_since(org_id, day)
         member_messages = await self._quotas.messages_since(org_id, day, user_id) if user_id else None
 
+        from app.services.entitlement_service import EntitlementService
+
+        effective = await EntitlementService(self._session).for_org(org_id)
+        plan_key = {"monthly_token_limit": "monthly_tokens", "monthly_cost_limit_usd": "monthly_cost_usd",
+                    "daily_message_limit": "daily_messages"}
+
         def pick(name):
+            # Admin-set org quota > the org's plan limit > unlimited.
             value = getattr(quota, name, None) if quota else None
+            if value is None and name in plan_key:
+                value = effective.limit(plan_key[name])
             return 0 if value is None else value
 
         return OrgQuotaStatus(

@@ -19,6 +19,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.entitlement_service import EntitlementService
 from app.core.exceptions import (
     AuthorizationError, ConflictError, MfaRequiredError, NotFoundError, ValidationAppError,
 )
@@ -307,6 +308,7 @@ class OrganizationService:
             raise ConflictError("That user is already a member")
         if await self.members.count(org.id) >= MAX_MEMBERS:
             raise ValidationAppError("Organization member limit reached")
+        await EntitlementService(self._session).ensure_seat_for_invite(org.id)
         existing = await self.invitations.get_pending(org.id, invitee.id)
         if existing is not None:
             if existing.expires_at > datetime.now(timezone.utc):
@@ -367,6 +369,7 @@ class OrganizationService:
             return invitation, None
         if org.require_mfa and not await self._mfa_ok(org.id, user.id):
             raise MfaRequiredError("This organization requires multi-factor authentication; enable it before joining.")
+        await EntitlementService(self._session).ensure_seat_for_accept(org.id)
         invitation.status = "accepted"
         member = await self.members.add(org.id, user.id, invitation.role)
         await self._resync_member(org.id, user.id, invitation.role)

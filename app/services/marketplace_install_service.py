@@ -141,7 +141,11 @@ class MarketplaceInstallService:
     async def install(self, user_id: int, listing_id: int, accept: list[str], config: dict) -> Install:
         listing, publisher, version = await self._listing_for_install(listing_id)
         if listing.pricing_model != "free":
-            raise PaymentRequiredError("Paid listings cannot be installed yet: payments are not enabled")
+            from app.services.billing_service import BillingService
+
+            # Only a purchase CONFIRMED by the verified payment webhook unlocks a paid listing.
+            if not await BillingService(self._session).has_purchased(user_id, listing.id):
+                raise PaymentRequiredError("This is a paid listing: purchase it before installing")
         if not is_compatible(version.min_platform_version):
             raise ConflictError(
                 f"This listing needs platform {version.min_platform_version} or newer"

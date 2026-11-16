@@ -68,6 +68,15 @@ async def _authenticate_api_key(
             "API key rate limit exceeded. Try again shortly.", retry_after_seconds=retry_after
         )
 
+    # Plan limit on monthly API requests, then durable metering. Committed
+    # here (as the denial paths above do) so a read-only request still records
+    # it. No plan limit => no gate.
+    from app.services.usage_meter_service import UsageMeterService
+
+    meter = UsageMeterService(session)
+    await meter.ensure_available(user.id, "api_requests")
+    await meter.record_api_request(user.id, key.id)
+    await session.commit()
     await api_key_usage.record(key.id, "requests")
     if await api_key_usage.should_touch(key.id):
         from app.database.session import get_session_factory

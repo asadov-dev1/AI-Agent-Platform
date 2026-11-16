@@ -27,6 +27,7 @@ from app.schemas.organizations import (
     PolicyResponse, PolicyUpdateRequest, QuotaResponse, QuotaUpdateRequest, RoleChangeRequest,
     SecurityUpdateRequest, ShareRequest, SharedResourceResponse, SsoConfigRequest, SsoConfigResponse,
 )
+from app.services.entitlement_service import EntitlementService
 from app.services.sso_service import SsoService
 from app.services.organization_policy_service import OrganizationPolicyService
 from app.services.organization_service import OrganizationService
@@ -420,6 +421,7 @@ async def put_sso(
     user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
 ):
     await _ctx(session, org_id, user, P.sso_manage, request)
+    await EntitlementService(session).ensure_org_feature(org_id, "sso")
     result = await SsoService(session).configure(org_id, user.id, payload.model_dump(), request)
     await session.commit()
     return result
@@ -448,6 +450,7 @@ async def org_audit(
     user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
 ) -> list[AuditEntryResponse]:
     await _ctx(session, org_id, user, P.audit_read, request)
+    await EntitlementService(session).ensure_org_feature(org_id, "audit_export")
     rows = await AuditLogRepository(session).list_page(
         before_id=before_id, limit=limit, actor_user_id=actor_user_id, action=action, outcome=outcome,
         organization_id=org_id,

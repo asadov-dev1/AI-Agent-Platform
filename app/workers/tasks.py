@@ -1753,6 +1753,22 @@ def purge_deleted_organizations(self: Task) -> int:
     return run_async(lambda: run_due_purges(get_settings().org_purge_retention_days))
 
 
+@celery_app.task(name="app.workers.tasks.retry_billing_events", bind=True)
+def retry_billing_events(self: Task) -> int:
+    """Periodic: retry stored billing webhook events that failed (backoff, bounded)."""
+    from app.workers.billing_support import retry_billing_events as run
+
+    return run_async(run)
+
+
+@celery_app.task(name="app.workers.tasks.billing_maintenance", bind=True)
+def billing_maintenance(self: Task) -> dict:
+    """Periodic: apply scheduled downgrades, reconcile subscriptions with a missed renewal."""
+    from app.workers.billing_support import billing_maintenance as run
+
+    return run_async(run)
+
+
 @celery_app.task(name="app.workers.tasks.dispatch_scheduled_workflows", bind=True)
 def dispatch_scheduled_workflows(self: Task) -> int:
     """Periodic: start a run for every enabled workflow whose schedule is due."""

@@ -10,6 +10,7 @@ from app.core.exceptions import NotFoundError, ValidationAppError
 from app.database.session import get_db_session
 from app.domain.sandbox.models import SandboxRuntime, SandboxStatus
 from app.domain.users.models import User
+from app.services.usage_meter_service import UsageMeterService
 from app.repositories.sandbox_repository import SandboxEventRepository, SandboxRepository
 from app.repositories.workspace_repository import ProjectRepository
 from app.schemas.sandbox import (
@@ -49,6 +50,9 @@ async def create_sandbox(
     project = await _project_service(session).get_accessible(project_id, current_user.id)
     if project is None:
         raise NotFoundError("Project not found")
+
+    # Plan limit on monthly sandbox execution time (no-op without a plan limit).
+    await UsageMeterService(session).ensure_available(current_user.id, "sandbox_seconds")
 
     # Validate runtime (the request schema already constrains this; the enum
     # check keeps the route correct for programmatic callers).

@@ -98,6 +98,13 @@ class EntitlementService:
         if not effective.has_feature(feature):
             raise PaymentRequiredError(f"Your plan does not include this feature ({feature}). Upgrade to use it.")
 
+    async def ensure_org_feature(self, org_id: int, feature: str) -> None:
+        """Billed organizations need the feature on their plan; unbilled
+        (pre-billing) organizations are not restricted."""
+        effective = await self.for_org(org_id)
+        if effective.source == "subscription":
+            await self.require_feature(effective, feature)
+
     # ----- seats ----------------------------------------------------------
     async def seats_in_use(self, org_id: int) -> int:
         """Members plus unexpired pending invitations (a reserved seat)."""
