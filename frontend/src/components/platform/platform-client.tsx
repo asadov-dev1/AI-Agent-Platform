@@ -117,8 +117,14 @@ export function PlatformClient(): ReactElement | null {
         if (cancelled) return;
         window.localStorage.setItem(SYNC_KEY, changes.server_time);
         const total = changes.conversations.length + changes.memories.length + changes.files.length
-          + changes.workflows.length + changes.goals.length + changes.notifications.length;
-        if (since && total > 0) window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: changes }));
+          + changes.workflows.length + changes.goals.length + changes.notifications.length
+          + Object.values(changes.deleted).reduce((n, list) => n + list.length, 0);
+        // Panels re-read their list endpoints on this event, so a deletion removes the
+        // row, and a truncated delta (has_more) or a purged-tombstone cursor
+        // (resync_required) still ends in a correct full reload.
+        if (since && (total > 0 || changes.has_more || changes.resync_required)) {
+          window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: changes }));
+        }
         const bridge = getNativeBridge();
         if (since && bridge?.notify) {
           for (const n of changes.notifications.slice(0, 3)) bridge.notify(n.title, '', `/notifications#${n.id}`);
@@ -135,7 +141,7 @@ export function PlatformClient(): ReactElement | null {
   if (online && !installEvent) return null;
   return (
     <div className="platform-banner" role="status" aria-live="polite">
-      {!online ? <span>You are offline. Changes will sync when you reconnect.</span> : null}
+      {!online ? <span>You are offline. Reconnect to send messages or upload files; nothing you do offline is queued.</span> : null}
       {online && installEvent ? (
         <>
           <span>Install AI Agent Platform for quick access.</span>

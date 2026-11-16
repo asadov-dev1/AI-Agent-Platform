@@ -50,3 +50,36 @@ class Device(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+SYNC_RESOURCES = ("conversations", "memories", "files", "workflows", "goals", "notifications")
+
+
+class SyncTombstone(Base):
+    """A resource the user owned that no longer exists (or is no longer
+    visible to sync clients).
+
+    Rows are written ONLY by database triggers (see migration b2d1e4f5a6c7)
+    so every deletion path -- ORM delete, bulk DELETE, FK cascade -- is
+    covered without each call site remembering to record it. Nothing in the
+    application inserts into this table. Rows older than the retention
+    window are purged; a client whose cursor predates the window is told
+    to resync from the list endpoints.
+    """
+
+    __tablename__ = "sync_tombstones"
+    __table_args__ = (
+        CheckConstraint(
+            "resource IN ('conversations','memories','files','workflows','goals','notifications')",
+            name="ck_sync_tombstones_resource",
+        ),
+        Index("ix_sync_tombstones_user_deleted", "user_id", "deleted_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    resource: Mapped[str] = mapped_column(String(16), nullable=False)
+    resource_id: Mapped[int] = mapped_column(nullable=False)
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

@@ -13,6 +13,8 @@ export interface Device {
 }
 
 export interface SyncItem { id: number; title: string; at: string }
+export type SyncKind = 'conversations' | 'memories' | 'files' | 'workflows' | 'goals' | 'notifications';
+export interface SyncTombstone { id: number; at: string }
 export interface SyncChanges {
   server_time: string;
   has_more: boolean;
@@ -22,6 +24,9 @@ export interface SyncChanges {
   workflows: SyncItem[];
   goals: SyncItem[];
   notifications: SyncItem[];
+  deleted: Record<SyncKind, SyncTombstone[]>;
+  /** The cursor is older than the server keeps deletions: reload from the list endpoints. */
+  resync_required: boolean;
 }
 
 export const registerDevice = (r: AuthenticatedRequest, body: {

@@ -10,6 +10,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +41,10 @@ class ProjectFile(Base):
         ),
         CheckConstraint("size_bytes >= 0", name="ck_project_files_size_bytes"),
         Index("ix_project_files_project_id_id", "project_id", "id"),
+        Index(
+            "uq_project_files_user_upload_key", "user_id", "upload_key",
+            unique=True, postgresql_where=text("upload_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -54,6 +59,9 @@ class ProjectFile(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    # Client-generated idempotency key: a retried upload with the same key
+    # returns this row instead of creating a duplicate.
+    upload_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default=FileStatus.uploaded.value
     )

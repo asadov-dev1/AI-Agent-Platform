@@ -103,6 +103,13 @@ export function deviceName(platform: ClientPlatform): string {
   return `${label}${platform === 'web' ? ` (${navigator.platform || 'unknown'})` : ''}`.slice(0, 120);
 }
 
+/** Sent with login so the refresh session is bound to this installation. */
+export function currentDeviceIdentity(): { device_uid: string; name: string; platform: ClientPlatform; app_version?: string } {
+  const platform = detectPlatform();
+  const version = getNativeBridge()?.appVersion;
+  return { device_uid: getDeviceUid(), name: deviceName(platform), platform, ...(version ? { app_version: version } : {}) };
+}
+
 /** Deep links must stay inside the app: only same-origin relative paths pass. */
 export function safeDeepLinkPath(raw: string): string | null {
   try {

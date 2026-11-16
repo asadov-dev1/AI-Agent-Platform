@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError, TokenReuseDetectedError, UsernameTakenError
 from app.core.logging import get_logger
+from app.schemas.devices import DeviceIdentity
 from app.core.security import (
     create_access_token,
     generate_refresh_token,
@@ -11,6 +12,7 @@ from app.core.security import (
     hash_refresh_token,
     verify_password_async,
 )
+from app.repositories.device_repository import DeviceRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 
@@ -35,7 +37,9 @@ class AuthenticationService:
         user_repository: UserRepository,
         refresh_token_repository: RefreshTokenRepository,
         settings: Settings,
+        device_repository: DeviceRepository | None = None,
     ):
+        self._devices = device_repository
         self._users = user_repository
         self._refresh_tokens = refresh_token_repository
         self._settings = settings
@@ -58,8 +62,10 @@ class AuthenticationService:
         logger.info("user_registered", extra={"username": username, "user_id": user.id})
         return user.id
 
-    async def _issue_token_pair(self, user_id: int, token_family_id: str) -> tuple[str, str]:
-        access_token = create_access_token(user_id, self._settings)
+    async def _issue_token_pair(
+        self, user_id: int, token_family_id: str, device_id: int | None = None
+    ) -> tuple[str, str]:
+        access_token = create_access_token(user_id, self._settings, device_id)
 
         raw_refresh_token = generate_refresh_token()
         expires_at = datetime.now(timezone.utc) + timedelta(
@@ -70,10 +76,13 @@ class AuthenticationService:
             token_hash=hash_refresh_token(raw_refresh_token),
             token_family_id=token_family_id,
             expires_at=expires_at,
+            device_id=device_id,
         )
         return access_token, raw_refresh_token
 
-    async def login(self, username: str, password: str) -> tuple[str, str]:
+    async def login(
+        self, username: str, password: str, device: DeviceIdentity | None = None
+    ) -> tuple[str, str]:
         user = await self._users.get_by_username(username)
         if user is None or not await verify_password_async(password, user.password_hash):
             # Deliberately NOT logging the submitted username: on a failed login it is
@@ -87,7 +96,18 @@ class AuthenticationService:
         logger.info("login_succeeded", extra={"user_id": user.id})
         # A fresh login starts a NEW token family -- rotation chains
         # never merge across separate logins/devices.
-        return await self._issue_token_pair(user.id, token_family_id=str(uuid.uuid4()))
+        device_id = None
+        if device is not None and self._devices is not None:
+            # Fresh credentials prove ownership, so a previously revoked
+            # installation may sign in again (and is un-revoked).
+            registered = await self._devices.upsert(
+                user.id, device.device_uid, name=device.name,
+                platform=device.platform, app_version=device.app_version,
+            )
+            device_id = registered.id
+        return await self._issue_token_pair(
+            user.id, token_family_id=str(uuid.uuid4()), device_id=device_id
+        )
 
     async def _reject_token_reuse(self, user_id: int, token_family_id: str) -> None:
         logger.warning(
@@ -131,6 +151,15 @@ class AuthenticationService:
             logger.warning("refresh_token_user_inactive", extra={"user_id": stored.user_id})
             raise AuthenticationError("Account is inactive or does not exist")
 
+        if stored.device_id is not None and (
+            self._devices is None or await self._devices.get_active_by_id(stored.device_id) is None
+        ):
+            # Defence in depth: revoking a device already revokes its
+            # tokens, but never rotate a session whose device is gone.
+            logger.warning("refresh_token_device_revoked", extra={"user_id": stored.user_id})
+            await self._refresh_tokens.revoke_family(stored.token_family_id)
+            raise AuthenticationError("This device has been revoked")
+
         # The atomic claim is what enforces single use. The checks above are
         # only an early exit: two concurrent requests can both pass them, but
         # only one can win the conditional UPDATE. A loser is indistinguishable
@@ -139,4 +168,6 @@ class AuthenticationService:
             await self._reject_token_reuse(stored.user_id, stored.token_family_id)
 
         logger.info("refresh_token_rotated", extra={"user_id": user.id})
-        return await self._issue_token_pair(user.id, token_family_id=stored.token_family_id)
+        return await self._issue_token_pair(
+            user.id, token_family_id=stored.token_family_id, device_id=stored.device_id
+        )

@@ -1,5 +1,5 @@
 """Device registration/management and the cross-device sync feed."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
@@ -10,6 +10,7 @@ from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX
 from app.core.exceptions import NotFoundError
 from app.database.session import get_db_session
+from app.domain.devices.models import SYNC_RESOURCES, SyncTombstone
 from app.domain.conversations.models import Conversation, Message
 from app.domain.files.models import ProjectFile
 from app.domain.memory.models import Memory
@@ -18,7 +19,8 @@ from app.domain.proactive.models import ProactiveGoal
 from app.domain.users.models import User
 from app.domain.workflows.models import Workflow
 from app.repositories.device_repository import DeviceRepository
-from app.schemas.devices import DeviceRegisterRequest, DeviceResponse, SyncItem, SyncResponse
+from app.repositories.refresh_token_repository import RefreshTokenRepository
+from app.schemas.devices import DeviceRegisterRequest, DeviceResponse, SyncItem, SyncResponse, SyncTombstoneItem
 from app.services.audit_service import AuditService
 from app.services.push_service import push_enabled
 from app.core.config import get_settings
@@ -82,6 +84,8 @@ async def revoke_device(
     if device is None:
         raise NotFoundError("Device not found")
     await repo.revoke(device)
+    # The device's refresh session ends with it: it can no longer mint access tokens.
+    await RefreshTokenRepository(session).revoke_for_device(current_user.id, device.id)
     await AuditService(session).record(
         "device.revoke", actor_user_id=current_user.id,
         resource_type="device", resource_id=device.id, request=request,
@@ -105,7 +109,13 @@ async def sync_changes(
     (omit for the latest ``limit`` per kind). Clients store ``server_time``
     and pass it as the next ``since``. Entries are summaries; fetch the
     resource through its normal endpoint. Deletions are not reported, so
-    clients should reconcile with the list endpoints on full refresh."""
+    clients should reconcile with the list endpoints on full refresh.
+
+    ``deleted`` lists, per resource kind, ids removed after ``since``
+    (including memories that were superseded/archived). It is empty on a
+    first sync (no ``since``: the client loads full lists anyway). If
+    ``since`` is older than the retention window ``resync_required`` is
+    true and the client must reload rather than apply the delta."""
     uid = current_user.id
     server_time = datetime.now(timezone.utc)
     s = since.astimezone(timezone.utc) if since and since.tzinfo else (since.replace(tzinfo=timezone.utc) if since else None)
@@ -144,10 +154,26 @@ async def sync_changes(
         select(Notification.id, Notification.title, Notification.created_at).where(Notification.user_id == uid),
         Notification.created_at,
     )
+    deleted: dict[str, list[SyncTombstoneItem]] = {kind: [] for kind in SYNC_RESOURCES}
+    resync_required = False
+    tomb_overflow = False
+    if s is not None:
+        window = timedelta(days=get_settings().sync_tombstone_retention_days)
+        resync_required = s < server_time - window
+        tombs = (await session.execute(
+            select(SyncTombstone.resource, SyncTombstone.resource_id, SyncTombstone.deleted_at)
+            .where(SyncTombstone.user_id == uid, SyncTombstone.deleted_at > s)
+            .order_by(SyncTombstone.deleted_at.desc(), SyncTombstone.id.desc())
+            .limit(limit * len(SYNC_RESOURCES) + 1)
+        )).all()
+        tomb_overflow = len(tombs) > limit * len(SYNC_RESOURCES)
+        for kind, rid, at in tombs[: limit * len(SYNC_RESOURCES)]:
+            deleted[kind].append(SyncTombstoneItem(id=rid, at=at))
     groups = [convo_rows, mem_rows, file_rows, wf_rows, goal_rows, note_rows]
-    has_more = any(len(g) > limit for g in groups)
+    has_more = any(len(g) > limit for g in groups) or tomb_overflow
     c, m, f, w, g, n = (_items(r[:limit]) for r in groups)
     return SyncResponse(
         server_time=server_time, has_more=has_more,
         conversations=c, memories=m, files=f, workflows=w, goals=g, notifications=n,
+        deleted=deleted, resync_required=resync_required,
     )

@@ -6,22 +6,66 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder",
-    "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux"
+    "start:dev-nosandbox": "electron . --no-sandbox",
+    "build:config": "node scripts/write-config.js",
+    "dist": "npm run build:config && electron-builder",
+    "dist:win": "npm run build:config && electron-builder --win",
+    "dist:mac": "npm run build:config && electron-builder --mac",
+    "dist:linux": "npm run build:config && electron-builder --linux",
+    "test": "node --test test/*.test.js"
   },
   "build": {
     "appId": "com.aiagentplatform.desktop",
     "productName": "AI Agent Platform",
-    "files": ["main.js", "preload.js", "build/**"],
-    "protocols": [{ "name": "AI Agent Platform", "schemes": ["aiagent"] }],
-    "win": { "target": ["nsis"] },
-    "mac": { "target": ["dmg"], "category": "public.app-category.productivity" },
-    "linux": { "target": ["AppImage", "deb"], "category": "Utility" }
+    "files": [
+      "main.js",
+      "preload.js",
+      "app-url.js",
+    "offline.html",
+      "build/app-config.json"
+    ],
+    "protocols": [
+      {
+        "name": "AI Agent Platform",
+        "schemes": [
+          "aiagent"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.png"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "maintainer": "AI Agent Platform <noreply@aiagentplatform.local>",
+      "icon": "assets/icon.png"
+    },
+    "directories": {
+      "buildResources": "assets",
+      "output": "dist"
+    }
   },
   "devDependencies": {
     "electron": "^33.0.0",
     "electron-builder": "^25.0.0"
-  }
+  },
+  "author": {
+    "name": "AI Agent Platform",
+    "email": "noreply@aiagentplatform.local"
+  },
+  "homepage": "https://github.com/asadov-dev1/AI-Agent-Platform"
 }

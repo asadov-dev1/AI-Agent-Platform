@@ -289,6 +289,18 @@ class Settings(BaseSettings):
     vapid_public_key: str | None = None
     vapid_private_key: str | None = None
     vapid_subject: str | None = None
+    # Native push. Each provider is disabled unless ALL its settings are set.
+    # FCM: path to a Firebase service-account JSON (never the JSON itself).
+    fcm_service_account_file: str | None = None
+    # APNs token auth: .p8 key file, its key id, the Apple team id and the
+    # app bundle id (apns-topic). apns_use_sandbox selects the dev gateway.
+    apns_key_file: str | None = None
+    apns_key_id: str | None = None
+    apns_team_id: str | None = None
+    apns_topic: str | None = None
+    apns_use_sandbox: bool = False
+    # How long deletion tombstones stay available to syncing clients.
+    sync_tombstone_retention_days: int = Field(default=90, gt=0)
     max_files_per_project: int = Field(default=200, gt=0)
     # Upper bound on the text kept from one file (characters).
     max_extracted_text_chars: int = Field(default=200_000, gt=0)

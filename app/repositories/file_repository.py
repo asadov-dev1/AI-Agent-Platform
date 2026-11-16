@@ -18,6 +18,14 @@ class FileRepository:
         await self._session.flush()
         return file
 
+    async def get_by_upload_key(self, user_id: int, upload_key: str) -> ProjectFile | None:
+        result = await self._session.execute(
+            select(ProjectFile)
+            .where(ProjectFile.user_id == user_id, ProjectFile.upload_key == upload_key)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
     async def get_by_id(self, file_id: int) -> ProjectFile | None:
         result = await self._session.execute(
             select(ProjectFile)

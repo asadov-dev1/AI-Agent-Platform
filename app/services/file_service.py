@@ -12,6 +12,7 @@ of other projects cannot be probed.
 import hashlib
 
 from fastapi import Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -68,10 +69,18 @@ class FileService:
         raw_filename: str | None,
         data: bytes,
         request: Request | None = None,
+        upload_key: str | None = None,
     ) -> ProjectFile:
+        """``upload_key`` makes the upload idempotent per user: a retry with
+        the same key (e.g. after a lost response) returns the file the first
+        attempt created instead of storing a duplicate."""
         role = await self._project_role(project_id, user_id)
         if role not in _UPLOAD_ROLES:
             raise AuthorizationError("Your role in this project cannot upload files")
+        if upload_key is not None:
+            replay = await self._replayed_upload(user_id, upload_key, project_id, data)
+            if replay is not None:
+                return replay
         if len(data) > max(self._settings.max_upload_bytes, self._settings.media_max_upload_bytes):
             raise PayloadTooLargeError("File exceeds the upload limit")
         inspected = inspect_upload(raw_filename, data)
@@ -117,6 +126,7 @@ class FileService:
                 size_bytes=len(data),
                 sha256=hashlib.sha256(data).hexdigest(),
                 storage_key=key,
+                upload_key=upload_key,
                 status=(
                     FileStatus.uploaded.value if needs_processing else FileStatus.ready.value
                 ),
@@ -144,15 +154,30 @@ class FileService:
                 request=request,
             )
             await self._session.commit()
-        except BaseException:
+        except BaseException as exc:
             # The row did not commit, so the blob would be an orphan.
             await self._session.rollback()
             try:
                 await self._storage.delete(key)
             except FileStorageError:
                 logger.error("file_storage_orphan_blob", extra={"storage_key": key})
+            if upload_key is not None and isinstance(exc, IntegrityError):
+                # A concurrent retry with the same key committed first.
+                replay = await self._replayed_upload(user_id, upload_key, project_id, data)
+                if replay is not None:
+                    return replay
             raise
         return file
+
+    async def _replayed_upload(
+        self, user_id: int, upload_key: str, project_id: int, data: bytes
+    ) -> ProjectFile | None:
+        existing = await self._files.get_by_upload_key(user_id, upload_key)
+        if existing is None:
+            return None
+        if existing.project_id != project_id or existing.sha256 != hashlib.sha256(data).hexdigest():
+            raise ConflictError("Idempotency key was already used for a different upload")
+        return existing
 
     async def _check_media_allowed(self, kind: str, user_id: int) -> tuple[bool, bool]:
         """(analyse now?, track as a media asset?) for an upload of ``kind``.

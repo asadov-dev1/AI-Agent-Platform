@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+from app.schemas.devices import DeviceIdentity
+
 
 class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=64)
@@ -11,6 +13,9 @@ class LoginRequest(BaseModel):
     # anything longer is rejected before it reaches the database or Argon2.
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+    # Optional: binds the new refresh session to this installation so
+    # revoking the device also ends the session.
+    device: DeviceIdentity | None = None
 
 
 class RefreshRequest(BaseModel):

@@ -23,6 +23,7 @@ class RefreshToken(Base):
     __tablename__ = "refresh_tokens"
     __table_args__ = (
         Index("ix_refresh_tokens_family", "token_family_id"),
+        Index("ix_refresh_tokens_device_id", "device_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -31,6 +32,11 @@ class RefreshToken(Base):
     )
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     token_family_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    # The registered device this session belongs to (NULL = no device, e.g.
+    # a plain API login). Revoking the device revokes every token bound to it.
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

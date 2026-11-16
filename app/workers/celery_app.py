@@ -78,6 +78,12 @@ celery_app.conf.update(
                 "expires": settings.proactive_dispatch_interval_seconds * 2,
             },
         },
+        # Sync deletion tombstones older than the retention window.
+        "purge-sync-tombstones": {
+            "task": "app.workers.tasks.purge_sync_tombstones",
+            "schedule": 6 * 3600,
+            "options": {"queue": "chat", "expires": 12 * 3600},
+        },
         # Orphan sandbox reaper (app/workers/sandbox_reaper.py). Runs on the
         # ``sandbox`` queue because only the sandbox worker can reach Docker
         # and the workspace root. Stale ticks are dropped, as above.

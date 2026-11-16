@@ -8,6 +8,7 @@ from app.core.exceptions import AuthenticationError
 from app.core.security import decode_access_token
 from app.database.session import get_db_session
 from app.domain.users.models import User
+from app.repositories.device_repository import DeviceRepository
 from app.repositories.user_repository import UserRepository
 
 _bearer = HTTPBearer()
@@ -29,6 +30,13 @@ async def get_current_user(
 
     if await token_revocation.is_revoked(decoded.jti):
         raise AuthenticationError("Token has been revoked")
+
+    if decoded.device_id is not None and await DeviceRepository(session).get_active_by_id(
+        decoded.device_id
+    ) is None:
+        # The device was revoked: its access tokens stop working at once,
+        # not at their natural expiry.
+        raise AuthenticationError("This device has been revoked")
 
     user = await UserRepository(session).get_by_id(decoded.user_id)
     if user is None or not user.is_active:

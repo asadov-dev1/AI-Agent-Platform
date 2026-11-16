@@ -11,6 +11,7 @@ from app.core.permissions import permissions_for_role
 from app.core.security import decode_access_token
 from app.database.session import get_db_session
 from app.domain.users.models import User
+from app.repositories.device_repository import DeviceRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.admin import MeResponse
@@ -26,7 +27,8 @@ _bearer = HTTPBearer()
 
 def _service(session: AsyncSession, settings: Settings) -> AuthenticationService:
     return AuthenticationService(
-        UserRepository(session), RefreshTokenRepository(session), settings
+        UserRepository(session), RefreshTokenRepository(session), settings,
+        DeviceRepository(session),
     )
 
 
@@ -61,7 +63,9 @@ async def login(
 ) -> TokenResponse:
     service = _service(session, settings)
     try:
-        access_token, refresh_token = await service.login(payload.username, payload.password)
+        access_token, refresh_token = await service.login(
+            payload.username, payload.password, payload.device
+        )
     except AuthenticationError:
         # Audited and committed before the 401 propagates. The submitted
         # username is deliberately not stored: on a failed login it is

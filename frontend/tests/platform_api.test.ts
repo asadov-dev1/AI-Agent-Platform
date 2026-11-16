@@ -23,6 +23,34 @@ describe('platform API client', () => {
     expect((calls[0].init?.body as FormData).get('file')).toBeInstanceOf(File);
   });
 
+  it('reuses one idempotency key across every retry of the same upload, new key per upload', async () => {
+    vi.useFakeTimers();
+    const keys: string[] = [];
+    let attempts = 0;
+    const request = (async (_p: string, init?: RequestInit) => {
+      keys.push((init?.headers as Record<string, string>)['Idempotency-Key']);
+      attempts += 1;
+      if (attempts < 3) throw Object.assign(new Error('boom'), { status: 503 });
+      return { id: 1 };
+    }) as unknown as api.AuthenticatedRequest;
+    const done = api.uploadFile(request, 7, new File(['x'], 'a.txt'));
+    await vi.runAllTimersAsync();
+    await done;
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+    await api.uploadFile(request, 7, new File(['x'], 'a.txt'));
+    expect(keys[3]).not.toBe(keys[0]);
+    vi.useRealTimers();
+  });
+
+  it('does not retry validation errors', async () => {
+    let attempts = 0;
+    const request = (async () => { attempts += 1; throw Object.assign(new Error('bad'), { status: 422 }); }) as unknown as api.AuthenticatedRequest;
+    await expect(api.uploadFile(request, 7, new File(['x'], 'a.txt'))).rejects.toThrow('bad');
+    expect(attempts).toBe(1);
+  });
+
   it('encodes user-supplied search text', async () => {
     const { request, calls } = recorder();
     await api.listMarketplace(request, 'a&b=c d');

@@ -11,13 +11,19 @@ class RefreshTokenRepository:
         self._session = session
 
     async def create(
-        self, user_id: int, token_hash: str, token_family_id: str, expires_at: datetime
+        self,
+        user_id: int,
+        token_hash: str,
+        token_family_id: str,
+        expires_at: datetime,
+        device_id: int | None = None,
     ) -> RefreshToken:
         token = RefreshToken(
             user_id=user_id,
             token_hash=token_hash,
             token_family_id=token_family_id,
             expires_at=expires_at,
+            device_id=device_id,
         )
         self._session.add(token)
         await self._session.flush()
@@ -63,3 +69,16 @@ class RefreshTokenRepository:
             )
             .values(revoked_at=datetime.now(timezone.utc))
         )
+
+    async def revoke_for_device(self, user_id: int, device_id: int) -> int:
+        """Ends every refresh session bound to ``device_id`` (owner-scoped)."""
+        result = await self._session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user_id,
+                RefreshToken.device_id == device_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=datetime.now(timezone.utc))
+        )
+        return result.rowcount

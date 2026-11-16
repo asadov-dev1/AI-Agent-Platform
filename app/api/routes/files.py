@@ -3,7 +3,7 @@ delete. Authorization (project role) lives in FileService."""
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Path, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, Path, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
@@ -48,6 +48,9 @@ async def upload_file(
     project_id: ProjectIdPath,
     request: Request,
     file: UploadFile = File(...),
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    ] = None,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
     _rate_limit: None = Depends(
@@ -58,7 +61,8 @@ async def upload_file(
         file, max(_settings.max_upload_bytes, _settings.media_max_upload_bytes)
     )
     stored = await FileService(session).upload(
-        project_id, current_user.id, file.filename, data, request=request
+        project_id, current_user.id, file.filename, data, request=request,
+        upload_key=idempotency_key,
     )
     return FileResponse.from_model(stored)
 

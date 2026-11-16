@@ -53,12 +53,25 @@ class DeviceRepository:
         device.push_token = None
         await self._session.flush()
 
-    async def push_targets(self, user_id: int) -> list[Device]:
+    async def get_active_by_id(self, device_id: int) -> Device | None:
+        result = await self._session.execute(
+            select(Device).where(Device.id == device_id, Device.revoked_at.is_(None))
+        )
+        return result.scalar_one_or_none()
+
+    async def clear_push(self, device: Device) -> None:
+        """Drops only the push credentials (e.g. an expired subscription);
+        the device and its session stay."""
+        device.push_provider = "none"
+        device.push_token = None
+        await self._session.flush()
+
+    async def push_targets(self, user_id: int, providers: tuple[str, ...]) -> list[Device]:
         result = await self._session.execute(
             select(Device).where(
                 Device.user_id == user_id,
                 Device.revoked_at.is_(None),
-                Device.push_provider == "webpush",
+                Device.push_provider.in_(providers),
                 Device.push_token.is_not(None),
             )
         )

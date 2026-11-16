@@ -1,5 +1,6 @@
 import { apiRequest } from '@/lib/api/client';
 import type { TokenResponse } from '@/types/api';
+import { currentDeviceIdentity } from '@/lib/platform/runtime';
 
 export async function registerUser(payload: { username: string; password: string }): Promise<{ user_id: number; username: string }> {
   return apiRequest('/api/v1/auth/register', {
@@ -11,7 +12,7 @@ export async function registerUser(payload: { username: string; password: string
 export async function loginUser(payload: { username: string; password: string }): Promise<TokenResponse> {
   return apiRequest('/api/v1/auth/login', {
     method: 'POST',
-    json: payload,
+    json: { ...payload, device: currentDeviceIdentity() },
   });
 }
 

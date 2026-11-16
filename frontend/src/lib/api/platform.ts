@@ -64,6 +64,9 @@ function isRetryableUpload(error: unknown): boolean {
  *  attempts so flaky mobile networks do not fail the upload outright. */
 export async function uploadFile(r: Req, projectId: number, file: File): Promise<FileItem> {
   let lastError: unknown;
+  // One key for every attempt of THIS upload: if a response is lost after the
+  // server stored the file, the retry returns that file instead of a duplicate.
+  const idempotencyKey = crypto.randomUUID().replace(/-/g, '');
   for (let attempt = 0; attempt < UPLOAD_ATTEMPTS; attempt += 1) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       await new Promise<void>((resolve) => window.addEventListener('online', () => resolve(), { once: true }));
@@ -71,7 +74,7 @@ export async function uploadFile(r: Req, projectId: number, file: File): Promise
     const body = new FormData();
     body.append('file', file);
     try {
-      return await r<FileItem>(`/api/v1/projects/${projectId}/files`, { method: 'POST', body });
+      return await r<FileItem>(`/api/v1/projects/${projectId}/files`, { method: 'POST', body, headers: { 'Idempotency-Key': idempotencyKey } });
     } catch (error) {
       lastError = error;
       if (!isRetryableUpload(error) || attempt === UPLOAD_ATTEMPTS - 1) break;

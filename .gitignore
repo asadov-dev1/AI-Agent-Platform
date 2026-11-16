@@ -45,3 +45,9 @@ htmlcov/
 .mypy_cache/
 node_modules/
 secrets/
+
+# Native client build output
+clients/desktop/dist/
+clients/desktop/build/
+clients/mobile/android/app/src/main/assets/
+clients/mobile/android/capacitor-cordova-android-plugins/

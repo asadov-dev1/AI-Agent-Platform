@@ -1722,6 +1722,15 @@ def recover_stale_jobs(self: Task) -> int:
     return run_async(_recover_stale_jobs_impl)
 
 
+@celery_app.task(name="app.workers.tasks.purge_sync_tombstones", bind=True)
+def purge_sync_tombstones(self: Task) -> int:
+    """Periodic: drop deletion tombstones past the retention window.
+    Clients with an older sync cursor are told to resync."""
+    from app.services.sync_service import purge_expired_tombstones
+
+    return run_async(purge_expired_tombstones)
+
+
 @celery_app.task(name="app.workers.tasks.dispatch_scheduled_workflows", bind=True)
 def dispatch_scheduled_workflows(self: Task) -> int:
     """Periodic: start a run for every enabled workflow whose schedule is due."""
