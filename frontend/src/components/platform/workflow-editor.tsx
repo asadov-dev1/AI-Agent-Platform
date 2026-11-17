@@ -10,7 +10,7 @@ const NODE_W = 200;
 const NODE_H = 72;
 const OPS: ConditionOp[] = ['contains', 'not_contains', 'equals', 'not_equals', 'is_empty', 'not_empty'];
 const STATUS_COLOR: Record<string, string> = {
-  pending: '#9aa0a6', running: '#1a73e8', completed: '#188038', failed: '#d93025', skipped: '#b06000',
+  pending: 'var(--foreground-muted)', running: 'var(--info)', completed: 'var(--success)', failed: 'var(--danger)', skipped: 'var(--warning)',
 };
 
 /** Steps without a stored position are laid out in dependency columns. */
@@ -142,7 +142,7 @@ export function WorkflowEditor({ steps, onChange, agents, results, readOnly = fa
           {connectFrom ? <button type="button" className="button-quiet panel-button-sm" onClick={() => setConnectFrom(null)}>Cancel connect</button> : null}
         </div>
       ) : null}
-      <div style={{ overflow: 'auto', maxHeight: '28rem', border: '1px solid var(--border, #ddd)', borderRadius: 8 }}>
+      <div style={{ overflow: 'auto', maxHeight: '28rem', border: '1px solid var(--border)', borderRadius: 8 }}>
         <div
           role="application"
           aria-label="Workflow canvas"
@@ -152,14 +152,14 @@ export function WorkflowEditor({ steps, onChange, agents, results, readOnly = fa
           onPointerCancel={() => { drag.current = null; }}
         >
           <svg width={width} height={height} style={{ position: 'absolute', inset: 0 }}>
-            <defs><marker id="wf-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#888" /></marker></defs>
+            <defs><marker id="wf-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--border-hover)" /></marker></defs>
             {edges.map(({ from, to }) => {
               const a = pos(from); const b = pos(to);
               const x1 = a.x + NODE_W; const y1 = a.y + NODE_H / 2; const x2 = b.x; const y2 = b.y + NODE_H / 2;
               const mid = Math.max(40, (x2 - x1) / 2);
               return (
                 <g key={`${from}->${to}`}>
-                  <path d={`M${x1},${y1} C${x1 + mid},${y1} ${x2 - mid},${y2} ${x2},${y2}`} fill="none" stroke="#888" strokeWidth={2} markerEnd="url(#wf-arrow)" />
+                  <path d={`M${x1},${y1} C${x1 + mid},${y1} ${x2 - mid},${y2} ${x2},${y2}`} fill="none" stroke="var(--border-hover)" strokeWidth={2} markerEnd="url(#wf-arrow)" />
                   {!readOnly ? (
                     <path d={`M${x1},${y1} C${x1 + mid},${y1} ${x2 - mid},${y2} ${x2},${y2}`} fill="none" stroke="transparent" strokeWidth={14} style={{ cursor: 'pointer' }} onClick={() => disconnect(from, to)}>
                       <title>Remove connection {from} → {to}</title>
@@ -171,14 +171,14 @@ export function WorkflowEditor({ steps, onChange, agents, results, readOnly = fa
           </svg>
           {laid.map((s) => {
             const res = status[s.id];
-            const color = res ? STATUS_COLOR[res.status] : (selectedId === s.id ? '#1a73e8' : '#bbb');
+            const color = res ? STATUS_COLOR[res.status] : (selectedId === s.id ? 'var(--accent)' : 'var(--border-strong)');
             return (
               <div
                 key={s.id}
                 onPointerDown={(e) => onDown(e, s)}
                 style={{
                   position: 'absolute', left: s.position?.x, top: s.position?.y, width: NODE_W, height: NODE_H,
-                  border: `2px solid ${color}`, borderRadius: 8, background: 'var(--surface, #fff)', padding: '6px 10px',
+                  border: `2px solid ${color}`, borderRadius: 8, background: 'var(--surface)', padding: '6px 10px',
                   cursor: readOnly ? 'pointer' : 'grab', userSelect: 'none', boxSizing: 'border-box', overflow: 'hidden',
                 }}
               >
@@ -191,10 +191,10 @@ export function WorkflowEditor({ steps, onChange, agents, results, readOnly = fa
                   <>
                     <button type="button" aria-label={`Connect into ${s.id}`} onPointerDown={(e) => e.stopPropagation()}
                       onClick={() => { if (connectFrom) { connect(connectFrom, s.id); setConnectFrom(null); } }}
-                      style={{ position: 'absolute', left: -7, top: NODE_H / 2 - 7, width: 14, height: 14, borderRadius: 7, border: '2px solid #888', background: connectFrom && connectFrom !== s.id ? '#1a73e8' : '#fff', padding: 0, cursor: 'pointer' }} />
+                      style={{ position: 'absolute', left: -7, top: NODE_H / 2 - 7, width: 14, height: 14, borderRadius: 7, border: '2px solid var(--border-hover)', background: connectFrom && connectFrom !== s.id ? 'var(--accent)' : 'var(--foreground-soft)', padding: 0, cursor: 'pointer' }} />
                     <button type="button" aria-label={`Connect from ${s.id}`} onPointerDown={(e) => e.stopPropagation()}
                       onClick={() => setConnectFrom(connectFrom === s.id ? null : s.id)}
-                      style={{ position: 'absolute', right: -7, top: NODE_H / 2 - 7, width: 14, height: 14, borderRadius: 7, border: '2px solid #888', background: connectFrom === s.id ? '#1a73e8' : '#fff', padding: 0, cursor: 'pointer' }} />
+                      style={{ position: 'absolute', right: -7, top: NODE_H / 2 - 7, width: 14, height: 14, borderRadius: 7, border: '2px solid var(--border-hover)', background: connectFrom === s.id ? 'var(--accent)' : 'var(--foreground-soft)', padding: 0, cursor: 'pointer' }} />
                   </>
                 ) : null}
               </div>
