@@ -154,7 +154,23 @@ class NotificationPreference(Base):
     quiet_end_minute: Mapped[int] = mapped_column(Integer, nullable=False, default=420, server_default=text("420"))
     critical_bypass_quiet: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     max_per_hour: Mapped[int] = mapped_column(Integer, nullable=False, default=20, server_default=text("20"))
+    # Email channel. Mail goes only to a verified address, only for
+    # notifications that already passed the gate above (quiet hours, mutes,
+    # cap), and only at or above email_min_severity.
+    email_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    email_min_severity: Mapped[str] = mapped_column(String(10), nullable=False, default="warning", server_default="warning")
+    email_address: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    email_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+    email_code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    email_code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    email_code_sent_at: Mapped[datetime | None] = _ts(nullable=True)
+    email_code_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     updated_at: Mapped[datetime] = _ts(server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+    @property
+    def email_verified(self) -> bool:
+        return self.email_address is not None and self.email_verified_at is not None
 
 
 class HeldNotification(Base):

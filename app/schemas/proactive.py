@@ -198,6 +198,8 @@ class PreferencesPayload(BaseModel):
     quiet_end_minute: int = Field(default=420, ge=0, le=1439)
     critical_bypass_quiet: bool = True
     max_per_hour: int = Field(default=20, ge=1, le=500)
+    email_enabled: bool = False
+    email_min_severity: Severity = "warning"
 
     @field_validator("timezone")
     @classmethod
@@ -205,3 +207,27 @@ class PreferencesPayload(BaseModel):
         if v not in available_timezones():
             raise ValueError("unknown IANA timezone")
         return v
+
+
+class PreferencesResponse(PreferencesPayload):
+    # Read-only: the address is set and verified through its own endpoints.
+    email_address: str | None = None
+    email_verified: bool = False
+    email_available: bool = False  # SMTP configured on this deployment
+
+
+class EmailAddressRequest(BaseModel):
+    address: str = Field(min_length=3, max_length=254)
+
+    @field_validator("address")
+    @classmethod
+    def _addr(cls, v):
+        v = v.strip()
+        local, at, domain = v.rpartition("@")
+        if not at or not local or "." not in domain or any(c.isspace() or c in "<>,;\"\\" for c in v):
+            raise ValueError("invalid email address")
+        return v
+
+
+class EmailVerifyRequest(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")

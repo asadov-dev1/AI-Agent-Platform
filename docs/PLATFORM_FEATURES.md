@@ -380,3 +380,17 @@ user-authored (each milestone's own run is planned by the planner).
 ## Browser extension and agent integrations (Phase 17)
 
 Chrome/Firefox extension (`extension/`), pairing/connection API (`app/api/routes/extension.py`, migration `b17e3a5c7d9f`) and agent tools for installed marketplace integrations (`app/tools/integration_tools.py`). See [BROWSER_EXTENSION.md](BROWSER_EXTENSION.md).
+
+## Product completion (Phase 18)
+
+**Async Python SDK.** `aiagent_platform.AsyncClient` mirrors `Client` (same resources, retry rules and SSE parsing) on `httpx.AsyncClient`; see `sdks/python/README.md`.
+
+**Email notifications.** An opt-in channel on the existing notification preferences (migration `c18a2e4f6b8d`). Mail is sent only to an address the user has verified with a 6-digit code (`POST /api/v1/proactive/notification-preferences/email`, then `.../email/verify`; `DELETE .../email` removes it). Codes are HMAC-hashed, expire after 15 minutes, can be re-requested once a minute and allow 5 attempts. Email is sent only for notifications that already passed the preference gate (mutes, minimum severity, quiet hours, hourly cap) and are at or above `email_min_severity`, after the transaction commits, via `app/services/email_service.py`. It stays disabled unless SMTP is configured:
+
+| Variable | Meaning |
+|---|---|
+| `SMTP_HOST`, `SMTP_FROM_ADDRESS` | Both required to enable email |
+| `SMTP_PORT` (587), `SMTP_SECURITY` (`starttls`/`ssl`/`none`) | Transport |
+| `SMTP_USERNAME`, `SMTP_PASSWORD_FILE` | Optional auth; password read from a file |
+| `SMTP_TIMEOUT_SECONDS` (15) | Per-send timeout |
+| `PUBLIC_APP_URL` | Absolute web-app URL for links in emails (empty = no link) |

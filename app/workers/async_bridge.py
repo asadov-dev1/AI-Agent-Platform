@@ -24,4 +24,16 @@ def run_async(coro_factory: Callable[[], Awaitable[T]]) -> T:
     torn down after every single task, so a task that fails mid-await
     can never leave state that leaks into the next task on this thread.
     """
-    return asyncio.run(coro_factory())
+    return asyncio.run(_with_delivery_drain(coro_factory))
+
+
+async def _with_delivery_drain(coro_factory: Callable[[], Awaitable[T]]) -> T:
+    """After-commit email sends are fire-and-forget tasks; give them a
+    bounded chance to finish before the loop is torn down."""
+    from app.core.config import get_settings
+    from app.services import email_service
+
+    try:
+        return await coro_factory()
+    finally:
+        await email_service.drain(get_settings().smtp_timeout_seconds + 5)

@@ -11,8 +11,11 @@ from app.domain.users.models import User
 from app.repositories.proactive_repository import ProactiveRepository
 from app.schemas.proactive import (
     GoalCreate, GoalEventResponse, GoalResponse, GoalUpdate, MonitorCheckResponse, MonitorCreate,
-    MonitorResponse, MonitorUpdate, PreferencesPayload, PriorityItem,
+    EmailAddressRequest, EmailVerifyRequest, MonitorResponse, MonitorUpdate, PreferencesPayload,
+    PreferencesResponse, PriorityItem,
 )
+from app.core.exceptions import ValidationAppError
+from app.services import email_service
 from app.services.proactive_service import ProactiveService
 
 router = APIRouter(prefix="/api/v1/proactive", tags=["proactive"])
@@ -127,15 +130,52 @@ async def goal_history(goal_id: IdPath, before_id: BeforeIdQuery = None,
 
 
 # ---- notification preferences
-@router.get("/notification-preferences", response_model=PreferencesPayload)
+def _prefs_out(row) -> PreferencesResponse:
+    out = PreferencesResponse.model_validate(row, from_attributes=True)
+    out.email_available = email_service.email_enabled()
+    return out
+
+
+@router.get("/notification-preferences", response_model=PreferencesResponse)
 async def get_preferences(user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session)):
-    return PreferencesPayload.model_validate(await ProactiveService(session).get_prefs(user.id))
+    return _prefs_out(await ProactiveService(session).get_prefs(user.id))
 
 
-@router.put("/notification-preferences", response_model=PreferencesPayload)
+@router.put("/notification-preferences", response_model=PreferencesResponse)
 async def put_preferences(payload: PreferencesPayload, user: User = Depends(get_current_user),
                           session: AsyncSession = Depends(get_db_session)):
     row = await ProactiveService(session).put_prefs(user.id, payload)
-    response = PreferencesPayload.model_validate(row)
+    response = _prefs_out(row)
+    await session.commit()
+    return response
+
+
+@router.post("/notification-preferences/email", response_model=PreferencesResponse)
+async def start_email_verification(payload: EmailAddressRequest, user: User = Depends(get_current_user),
+                                   session: AsyncSession = Depends(get_db_session)):
+    """Sets the notification address and mails a verification code."""
+    row = await ProactiveService(session).start_email_verification(user.id, payload.address)
+    response = _prefs_out(row)
+    await session.commit()
+    return response
+
+
+@router.post("/notification-preferences/email/verify", response_model=PreferencesResponse)
+async def verify_email(payload: EmailVerifyRequest, user: User = Depends(get_current_user),
+                       session: AsyncSession = Depends(get_db_session)):
+    try:
+        row = await ProactiveService(session).verify_email(user.id, payload.code)
+    except ValidationAppError:
+        await session.commit()  # persist the attempt count / expiry so the cap holds
+        raise
+    response = _prefs_out(row)
+    await session.commit()
+    return response
+
+
+@router.delete("/notification-preferences/email", response_model=PreferencesResponse)
+async def remove_email(user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session)):
+    row = await ProactiveService(session).remove_email(user.id)
+    response = _prefs_out(row)
     await session.commit()
     return response

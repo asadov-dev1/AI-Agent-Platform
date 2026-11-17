@@ -408,6 +408,19 @@ class Settings(BaseSettings):
     apns_team_id: str | None = None
     apns_topic: str | None = None
     apns_use_sandbox: bool = False
+    # Outbound email (notification delivery). Disabled unless smtp_host and
+    # smtp_from_address are both set. smtp_security: "starttls" (port 587),
+    # "ssl" (implicit TLS, port 465) or "none" (only for a private relay).
+    # The password is read from smtp_password_file (never inlined).
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, gt=0, le=65535)
+    smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
+    smtp_username: str | None = None
+    smtp_password_file: str | None = None
+    smtp_from_address: str | None = None
+    smtp_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    # Absolute web-app URL used for links inside emails (empty = no link).
+    public_app_url: str = ""
     # How long deletion tombstones stay available to syncing clients.
     sync_tombstone_retention_days: int = Field(default=90, gt=0)
     max_files_per_project: int = Field(default=200, gt=0)

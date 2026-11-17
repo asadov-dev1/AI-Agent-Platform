@@ -10,7 +10,10 @@ apply); recurring goals start autonomous goal runs with plan approval
 forced on; notifications go through ``NotificationService`` after the
 user's preferences have been applied.
 """
+import hashlib
+import hmac
 import json
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +30,7 @@ from app.repositories.proactive_repository import ProactiveRepository
 from app.schemas.proactive import GoalCreate, GoalUpdate, MonitorCreate, MonitorUpdate, PreferencesPayload
 from app.schemas.workflows import GoalRunRequest
 from app.services.audit_service import AuditService
+from app.services import email_service
 from app.services.notification_service import NotificationService
 from app.tools.base import ToolExecutionError
 
@@ -36,6 +40,9 @@ MAX_MONITORS_PER_USER = 50
 MAX_GOALS_PER_USER = 50
 KEEP_CHECKS = 200
 _BATCH = 20
+EMAIL_CODE_TTL = timedelta(minutes=15)
+EMAIL_CODE_RESEND_AFTER = timedelta(seconds=60)
+EMAIL_CODE_MAX_ATTEMPTS = 5
 
 
 def _now() -> datetime:
@@ -55,7 +62,7 @@ class SmartNotifier:
         sent = await self._repo.sent_since(user_id, now - timedelta(hours=1)) if prefs else 0
         decision = logic.gate_notification(prefs, severity, kind, now, sent)
         if decision.action == "deliver":
-            await self._deliver(user_id, kind, severity, title, body, resource_type, resource_id)
+            await self._deliver(user_id, kind, severity, title, body, resource_type, resource_id, prefs)
         elif decision.action == "hold":
             await self._repo.add(HeldNotification(
                 user_id=user_id, kind=kind[:48], severity=severity, title=title[:200], body=body[:1000],
@@ -64,12 +71,19 @@ class SmartNotifier:
             ))
         return decision.action
 
-    async def _deliver(self, user_id, kind, severity, title, body, resource_type, resource_id) -> None:
+    async def _deliver(self, user_id, kind, severity, title, body, resource_type, resource_id, prefs=None) -> None:
         label = {"critical": "[Critical] ", "warning": "[Warning] "}.get(severity, "")
-        await NotificationService(self._s).notify(
+        note = await NotificationService(self._s).notify(
             user_id, kind=kind, title=f"{label}{title}", body=body,
             resource_type=resource_type, resource_id=resource_id,
         )
+        if (
+            prefs is not None and prefs.email_enabled and prefs.email_verified
+            and logic.severity_rank(severity) >= logic.severity_rank(prefs.email_min_severity)
+        ):
+            # The stored (sanitized, truncated) notification text, not the raw input.
+            email_service.schedule_after_commit(
+                self._s, prefs.email_address, note.title, _email_body(note.body, note.id))
 
     async def release_due(self) -> int:
         released = 0
@@ -83,10 +97,22 @@ class SmartNotifier:
                 continue
             if d.action == "deliver":
                 await self._deliver(held.user_id, held.kind, held.severity, held.title, held.body,
-                                    held.resource_type, held.resource_id)
+                                    held.resource_type, held.resource_id, prefs)
                 released += 1
             await self._s.delete(held)
         return released
+
+
+def _email_body(body: str, notification_id: int) -> str:
+    base = get_settings().public_app_url.rstrip("/")
+    link = f"\n\nOpen: {base}/notifications#{notification_id}" if base else ""
+    return (f"{body}{link}\n\n--\nYou receive this because email notifications are enabled "
+            "in your notification preferences.")
+
+
+def _code_hash(user_id: int, code: str) -> str:
+    key = get_settings().app_secret_key.encode()
+    return hmac.new(key, f"email-verify:{user_id}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
 class ProactiveService:
@@ -358,6 +384,72 @@ class ProactiveService:
         else:
             for k, v in p.model_dump().items():
                 setattr(row, k, v)
+        await self._s.flush()
+        return row
+
+    async def _prefs_row(self, user_id: int) -> NotificationPreference:
+        row = await self._repo.prefs(user_id)
+        if row is None:
+            row = await self._repo.add(NotificationPreference(user_id=user_id, **PreferencesPayload().model_dump()))
+            await self._s.flush()
+        return row
+
+    async def start_email_verification(self, user_id: int, address: str) -> NotificationPreference:
+        """Stores the (unverified) address and mails a 6-digit code. Nothing
+        else is ever sent to an address until it is verified."""
+        if not email_service.email_enabled(self._settings):
+            raise ConflictError("Email delivery is not configured on this deployment")
+        row = await self._prefs_row(user_id)
+        now = _now()
+        if row.email_code_sent_at and now - row.email_code_sent_at < EMAIL_CODE_RESEND_AFTER:
+            raise ConflictError("A code was sent recently; wait a minute before requesting another")
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        row.email_address = address
+        row.email_verified_at = None
+        row.email_code_hash = _code_hash(user_id, code)
+        row.email_code_expires_at = now + EMAIL_CODE_TTL
+        row.email_code_sent_at = now
+        row.email_code_attempts = 0
+        await self._s.flush()
+        email_service.schedule_after_commit(
+            self._s, address, "Your verification code",
+            f"Your notification email verification code is {code}.\n"
+            f"It expires in {int(EMAIL_CODE_TTL.total_seconds() // 60)} minutes. "
+            "If you did not request this, ignore this message.")
+        await AuditService(self._s).record(
+            "notification_email.verification_start", actor_user_id=user_id,
+            resource_type="user", resource_id=user_id)
+        return row
+
+    async def verify_email(self, user_id: int, code: str) -> NotificationPreference:
+        """On failure the attempt counter is flushed before raising; the caller
+        must COMMIT on ValidationAppError so the attempt cap holds."""
+        row = await self._repo.prefs(user_id)
+        now = _now()
+        if row is None or not row.email_code_hash or not row.email_code_expires_at:
+            raise ValidationAppError("No verification is pending")
+        if row.email_code_expires_at <= now or row.email_code_attempts >= EMAIL_CODE_MAX_ATTEMPTS:
+            row.email_code_hash = None
+            await self._s.flush()
+            raise ValidationAppError("The code has expired; request a new one")
+        row.email_code_attempts += 1
+        if not hmac.compare_digest(row.email_code_hash, _code_hash(user_id, code)):
+            await self._s.flush()
+            raise ValidationAppError("Incorrect code")
+        row.email_verified_at = now
+        row.email_code_hash = None
+        row.email_code_expires_at = None
+        await self._s.flush()
+        await AuditService(self._s).record(
+            "notification_email.verified", actor_user_id=user_id,
+            resource_type="user", resource_id=user_id)
+        return row
+
+    async def remove_email(self, user_id: int) -> NotificationPreference:
+        row = await self._prefs_row(user_id)
+        row.email_address = row.email_verified_at = row.email_code_hash = None
+        row.email_code_expires_at = None
+        row.email_enabled = False
         await self._s.flush()
         return row
 
