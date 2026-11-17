@@ -8,12 +8,13 @@ rules; a dead token clears only that device's push credentials.
 """
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 from sqlalchemy import event
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.database.session import get_session_factory
+from app.database.session import get_session_factory, new_worker_session_context
 from app.repositories.device_repository import DeviceRepository
 from app.services import native_push
 
@@ -71,6 +72,21 @@ async def _deliver(device, title: str, body: str, url: str, payload: str) -> str
     return native_push.INVALID_TOKEN if status in (404, 410) else native_push.FAILED
 
 
+@asynccontextmanager
+async def _session():
+    """API process: the pooled engine (one long-lived loop). Celery worker:
+    a NullPool engine created and disposed inside this loop -- a pooled
+    asyncpg connection must never cross into a run_async() loop."""
+    from app.workers.async_bridge import in_worker_loop
+
+    if in_worker_loop.get():
+        async with new_worker_session_context() as session:
+            yield session
+    else:
+        async with get_session_factory()() as session:
+            yield session
+
+
 async def dispatch(user_id: int, title: str, body: str, url: str) -> None:
     providers = _providers()
     if not providers:
@@ -83,7 +99,7 @@ async def dispatch(user_id: int, title: str, body: str, url: str) -> None:
             providers = tuple(p for p in providers if p != "webpush")
     title, body = title[:120], body[:200]
     payload = json.dumps({"title": title, "body": body, "url": url})
-    async with get_session_factory()() as session:
+    async with _session() as session:
         repo = DeviceRepository(session)
         for device in await repo.push_targets(user_id, providers):
             result = await _deliver(device, title, body, url, payload)
@@ -105,3 +121,20 @@ def schedule_after_commit(session, user_id: int, title: str, body: str, url: str
         task.add_done_callback(_tasks.discard)
 
     event.listen(session.sync_session, "after_commit", _fire, once=True)
+
+
+async def drain(timeout: float) -> None:
+    """Wait (bounded) for this loop's scheduled pushes. A Celery task's loop
+    is torn down by asyncio.run() on return, which would cancel them
+    mid-query; an abandoned push is cancelled here, inside the live loop,
+    so its session and engine still close cleanly."""
+    loop = asyncio.get_running_loop()  # threads pool: other threads own other loops
+    pending = [t for t in list(_tasks) if not t.done() and t.get_loop() is loop]
+    if not pending:
+        return
+    _done, still = await asyncio.wait(pending, timeout=timeout)
+    if still:
+        logger.warning("push_send_abandoned", extra={"count": len(still)})
+        for t in still:
+            t.cancel()
+        await asyncio.gather(*still, return_exceptions=True)

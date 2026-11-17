@@ -408,6 +408,9 @@ class Settings(BaseSettings):
     apns_team_id: str | None = None
     apns_topic: str | None = None
     apns_use_sandbox: bool = False
+    # Celery: how long a task waits for its after-commit pushes before its
+    # event loop closes; unfinished pushes are then cancelled (and logged).
+    push_drain_timeout_seconds: float = Field(default=30.0, gt=0)
     # Outbound email (notification delivery). Disabled unless smtp_host and
     # smtp_from_address are both set. smtp_security: "starttls" (port 587),
     # "ssl" (implicit TLS, port 465) or "none" (only for a private relay).

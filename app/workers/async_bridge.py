@@ -11,9 +11,16 @@ closed within that same call via `async with` -- see tasks.py for the
 pattern every task follows.
 """
 import asyncio
-from typing import Awaitable, Callable, TypeVar
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from typing import TypeVar
 
 T = TypeVar("T")
+
+# True while code runs inside run_async(). Tasks spawned from that code
+# inherit it (asyncio copies the context), so after-commit delivery can
+# tell it must not touch the process-wide pooled engine.
+in_worker_loop: ContextVar[bool] = ContextVar("in_worker_loop", default=False)
 
 
 def run_async(coro_factory: Callable[[], Awaitable[T]]) -> T:
@@ -28,12 +35,16 @@ def run_async(coro_factory: Callable[[], Awaitable[T]]) -> T:
 
 
 async def _with_delivery_drain(coro_factory: Callable[[], Awaitable[T]]) -> T:
-    """After-commit email sends are fire-and-forget tasks; give them a
-    bounded chance to finish before the loop is torn down."""
+    """After-commit email and push sends are fire-and-forget tasks; give
+    them a bounded chance to finish before the loop is torn down."""
     from app.core.config import get_settings
-    from app.services import email_service
+    from app.services import email_service, push_service
 
+    in_worker_loop.set(True)
     try:
         return await coro_factory()
     finally:
-        await email_service.drain(get_settings().smtp_timeout_seconds + 5)
+        try:
+            await email_service.drain(get_settings().smtp_timeout_seconds + 5)
+        finally:
+            await push_service.drain(get_settings().push_drain_timeout_seconds)
