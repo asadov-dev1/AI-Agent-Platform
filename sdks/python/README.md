@@ -17,6 +17,18 @@ with Client() as client:
         print(event.event, event.data)
 ```
 
+Async (same resources and retry rules, `httpx.AsyncClient` underneath):
+
+```python
+from aiagent_platform import AsyncClient
+
+async with AsyncClient() as client:
+    conv = await client.conversations.create("Hello")
+    reply = await client.conversations.chat(conv.id, "Summarise the open goals")
+    async for event in client.conversations.stream(conv.id):
+        print(event.event, event.data)
+```
+
 Errors are typed (`AuthenticationError`, `PermissionDeniedError`, `RateLimitError`, ...);
 429s are retried after `Retry-After`, idempotent requests are retried on 502/503/504.
 Key and webhook management needs an interactive login: use `ManagementClient`.
