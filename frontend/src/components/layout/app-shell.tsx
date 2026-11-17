@@ -19,9 +19,12 @@ export function AppShell({ children }: AppShellProps): ReactElement {
   const { status, isAuthenticated, requestAuthenticated, logout } = useAuth();
   const { selectedWorkspaceId, selectedProjectId, setSelectedWorkspaceId, setSelectedProjectId } = useWorkspaceProject();
   const [workspaces, setWorkspaces] = useState<Array<{ id: number; name: string; description: string | null; member_role?: string }>>([]);
-  const [projects, setProjects] = useState<Array<{ id: number; name: string; description: string | null; member_role?: string }>>([]);
+  const [projectsState, setProjectsState] = useState<{ workspaceId: number | null; items: Array<{ id: number; name: string; description: string | null; member_role?: string }> }>({ workspaceId: null, items: [] });
+  const projects = projectsState.workspaceId === selectedWorkspaceId ? projectsState.items : [];
+  const isLoadingProjects = selectedWorkspaceId !== null && projectsState.workspaceId !== selectedWorkspaceId;
+  const setProjects = (update: (prev: typeof projectsState.items) => typeof projectsState.items) =>
+    setProjectsState((prev) => ({ workspaceId: prev.workspaceId, items: update(prev.items) }));
   const [isLoadingWorkspaces, setIsLoadingWorkspaces] = useState(true);
-  const [isLoadingProjects, setIsLoadingProjects] = useState(false);
   const [showCreateWorkspace, setShowCreateWorkspace] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
@@ -60,6 +63,8 @@ export function AppShell({ children }: AppShellProps): ReactElement {
     { href: '/chat', label: 'Chat', active: pathname.startsWith('/chat'), badge: 0 },
     { href: '/files', label: 'Files', active: pathname.startsWith('/files'), badge: 0 },
     { href: '/memory', label: 'Memory', active: pathname.startsWith('/memory'), badge: 0 },
+    { href: '/workspaces', label: 'Workspaces', active: pathname.startsWith('/workspaces'), badge: 0 },
+    { href: '/marketplace', label: 'Marketplace', active: pathname.startsWith('/marketplace'), badge: 0 },
     { href: '/agents', label: 'Agents', active: pathname.startsWith('/agents'), badge: 0 },
     { href: '/goals', label: 'Goals', active: pathname.startsWith('/goals'), badge: 0 },
     { href: '/proactive', label: 'Proactive', active: pathname.startsWith('/proactive'), badge: 0 },
@@ -116,29 +121,11 @@ export function AppShell({ children }: AppShellProps): ReactElement {
     };
   }, [requestAuthenticated, isAuthenticated]);
 
-  // Initialize selected workspace after workspaces load
-  useEffect(() => {
-    if (workspaces.length > 0 && selectedWorkspaceId === null) {
-      setSelectedWorkspaceId(workspaces[0].id);
-    }
-  }, [workspaces, selectedWorkspaceId, setSelectedWorkspaceId]);
 
-  const handleWorkspaceSelect = async (workspaceId: number) => {
+  const handleWorkspaceSelect = (workspaceId: number) => {
+    if (workspaceId === selectedWorkspaceId) return;
     setSelectedWorkspaceId(workspaceId);
     setSelectedProjectId(null);
-    setProjects([]);
-    setIsLoadingProjects(true);
-    try {
-      const data = await listProjects(requestAuthenticated, { workspaceId });
-      setProjects(data);
-      if (data.length > 0) {
-        setSelectedProjectId(data[0].id);
-      }
-    } catch (error) {
-      console.error('Failed to load projects:', error);
-    } finally {
-      setIsLoadingProjects(false);
-    }
   };
 
   const handleCreateWorkspace = async () => {
@@ -234,12 +221,32 @@ export function AppShell({ children }: AppShellProps): ReactElement {
     }
   }, [sidebarOpen]);
 
-  // Initialize selected workspace after workspaces load
+  // Select the first workspace when none (or a stale/foreign one) is selected.
   useEffect(() => {
-    if (workspaces.length > 0 && selectedWorkspaceId === null) {
+    if (isLoadingWorkspaces || workspaces.length === 0) return;
+    if (selectedWorkspaceId === null || !workspaces.some((w) => w.id === selectedWorkspaceId)) {
       setSelectedWorkspaceId(workspaces[0].id);
+      setSelectedProjectId(null);
     }
-  }, [workspaces, selectedWorkspaceId, setSelectedWorkspaceId]);
+  }, [workspaces, isLoadingWorkspaces, selectedWorkspaceId, setSelectedWorkspaceId, setSelectedProjectId]);
+
+  // Load the projects of the selected workspace (also on first load and
+  // after navigation, not only on click).
+  useEffect(() => {
+    if (!isAuthenticated || selectedWorkspaceId === null) return;
+    let cancelled = false;
+    const workspaceId = selectedWorkspaceId;
+    listProjects(requestAuthenticated, { workspaceId: selectedWorkspaceId })
+      .then((data) => {
+        if (cancelled) return;
+        setProjectsState({ workspaceId, items: data });
+        if (selectedProjectId !== null && !data.some((p) => p.id === selectedProjectId)) setSelectedProjectId(null);
+      })
+      .catch(() => { if (!cancelled) setProjectsState({ workspaceId, items: [] }); });
+    return () => { cancelled = true; };
+    // selectedProjectId intentionally omitted: only re-fetch when the workspace changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, requestAuthenticated, selectedWorkspaceId]);
 
   if (status === 'loading') {
     return (

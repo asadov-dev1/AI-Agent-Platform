@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import { apiRequest, ApiClientError } from '@/lib/api/client';
+import { clearStoredSelection } from '@/components/providers/workspace-project-provider';
 import { cachedResponse, clearOfflineCache, isNetworkFailure, rememberResponse } from '@/lib/offline-cache';
 import { completeSso, loginUser, logoutUser, refreshToken, registerUser } from '@/lib/api/auth';
 import { clearStoredTokens, readNativeRefreshToken, readStoredTokens, storeTokens } from '@/lib/auth/session';
@@ -82,6 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
   const clearAuth = useCallback(() => {
     clearStoredTokens();
     clearOfflineCache();
+    clearStoredSelection();
     setTokens(null);
     setStatus('unauthenticated');
   }, []);

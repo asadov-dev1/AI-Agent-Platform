@@ -1,10 +1,10 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type ReactElement } from 'react';
 
 import { DeveloperDocs } from '@/components/platform/developer-docs';
 import { DeveloperKeys } from '@/components/platform/developer-keys';
-import { DeveloperMarketplace } from '@/components/platform/developer-marketplace';
 import { DeveloperPublisher } from '@/components/platform/developer-publisher';
 import { DeveloperUsage } from '@/components/platform/developer-usage';
 import { DeveloperTeam } from '@/components/platform/developer-team';
@@ -18,7 +18,6 @@ const TABS = [
   { id: 'keys', label: 'API keys' },
   { id: 'webhooks', label: 'Webhooks' },
   { id: 'usage', label: 'Usage' },
-  { id: 'marketplace', label: 'Marketplace' },
   { id: 'publish', label: 'Publish' },
   { id: 'team', label: 'Team' },
 ] as const;
@@ -31,6 +30,7 @@ export function DeveloperPanel(): ReactElement {
     <PanelPage
       title="Developer"
       description="Build on the platform: API keys with scoped access, SDKs, a CLI, an MCP server and signed webhooks."
+      actions={<Link href="/marketplace" className="button-secondary panel-button-sm">Open marketplace</Link>}
     >
       <div role="tablist" aria-label="Developer sections" className="panel-row">
         {TABS.map((t) => (
@@ -45,7 +45,6 @@ export function DeveloperPanel(): ReactElement {
         {tab === 'keys' ? <DeveloperKeys /> : null}
         {tab === 'webhooks' ? <DeveloperWebhooks /> : null}
         {tab === 'usage' ? <DeveloperUsage /> : null}
-        {tab === 'marketplace' ? <DeveloperMarketplace /> : null}
         {tab === 'team' ? <DeveloperTeam /> : null}
         {tab === 'publish' ? <DeveloperPublisher isAdmin={me.data?.role === 'admin'} /> : null}
       </div>
