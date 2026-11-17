@@ -15,6 +15,7 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.model_router import ModelRouter
+from app.core.concurrency import ensure_unmodified
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ConflictError, NotFoundError, QuotaExceededError, ValidationAppError
 from app.core.logging import get_logger
@@ -151,6 +152,7 @@ class WorkflowService:
 
     async def update(self, workflow_id: int, owner_id: int, payload) -> Workflow:
         workflow = await self.get(workflow_id, owner_id)
+        await ensure_unmodified(self._session, workflow, payload.expected_updated_at, "workflow")
         changes = payload.model_dump(exclude_unset=True)
         if payload.definition is not None:
             workflow.definition = await self._validate_definition(payload.definition, owner_id)

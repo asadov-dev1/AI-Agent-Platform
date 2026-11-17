@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.concurrency import ensure_unmodified
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
     ConflictError,
@@ -330,7 +331,9 @@ class ProactiveService:
 
     async def update_goal(self, goal_id: int, owner_id: int, p: GoalUpdate) -> ProactiveGoal:
         g = await self.get_goal(goal_id, owner_id)
+        await ensure_unmodified(self._s, g, p.expected_updated_at, "goal")
         data = p.model_dump(exclude_unset=True)
+        data.pop("expected_updated_at", None)
         note = data.pop("note", None) or ""
         for key in ("title", "description", "run_prompt", "importance", "deadline_at"):
             if key in data:

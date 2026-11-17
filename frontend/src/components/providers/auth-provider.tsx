@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import { apiRequest, ApiClientError } from '@/lib/api/client';
+import { cachedResponse, clearOfflineCache, isNetworkFailure, rememberResponse } from '@/lib/offline-cache';
 import { completeSso, loginUser, logoutUser, refreshToken, registerUser } from '@/lib/api/auth';
 import { clearStoredTokens, readNativeRefreshToken, readStoredTokens, storeTokens } from '@/lib/auth/session';
 import type { AuthTokens, TokenResponse } from '@/types/api';
@@ -80,6 +81,7 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
 
   const clearAuth = useCallback(() => {
     clearStoredTokens();
+    clearOfflineCache();
     setTokens(null);
     setStatus('unauthenticated');
   }, []);
@@ -152,12 +154,21 @@ export function AuthProvider({ children }: { children: ReactNode }): ReactElemen
         throw new Error('Authentication required.');
       }
 
+      const isRead = (init.method ?? 'GET').toUpperCase() === 'GET';
       try {
-        return await apiRequest<T>(path, {
+        const data = await apiRequest<T>(path, {
           ...init,
           authToken: activeToken,
         });
+        if (isRead) rememberResponse(activeToken, path, data);
+        return data;
       } catch (error) {
+        // Offline read access only: an unreachable network falls back to
+        // this user's cached copy; any server answer (incl. 401) does not.
+        if (isRead && isNetworkFailure(error)) {
+          const cached = cachedResponse<T>(activeToken, path);
+          if (cached !== undefined) return cached;
+        }
         if (error instanceof ApiClientError && error.status === 401) {
           await refreshSession();
           const refreshedToken = readStoredTokens()?.accessToken ?? null;

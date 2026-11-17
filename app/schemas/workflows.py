@@ -179,6 +179,8 @@ class WorkflowUpdateRequest(BaseModel):
     trigger_event: str | None = Field(default=None, pattern=_EVENT_RE_STR)
     chain_source_id: int | None = Field(default=None, ge=1, le=POSTGRES_INTEGER_MAX)
     chain_on: Literal["completed", "failed", "any"] | None = None
+    # Optimistic concurrency (app/core/concurrency.py): the updated_at the client last saw.
+    expected_updated_at: datetime | None = None
 
 
 class WorkflowResponse(BaseModel):

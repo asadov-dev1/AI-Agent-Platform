@@ -149,6 +149,8 @@ class GoalUpdate(BaseModel):
     milestones: list[Milestone] | None = Field(default=None, max_length=30)
     progress: int | None = Field(default=None, ge=0, le=100)
     note: str | None = Field(default=None, max_length=1000)
+    # Optimistic concurrency (app/core/concurrency.py): the updated_at the client last saw.
+    expected_updated_at: datetime | None = None
 
 
 class GoalResponse(BaseModel):
@@ -168,6 +170,7 @@ class GoalResponse(BaseModel):
     last_run_id: int | None
     run_count: int
     created_at: datetime
+    updated_at: datetime
 
 
 class GoalEventResponse(BaseModel):

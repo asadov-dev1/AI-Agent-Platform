@@ -96,3 +96,29 @@ async def test_user_deletion_cascade_does_not_break_on_tombstone_trigger(client,
     await db_session.execute(text("DELETE FROM users WHERE id = :i"), {"i": uid})
     left = await db_session.execute(text("SELECT count(*) FROM sync_tombstones WHERE user_id = :i"), {"i": uid})
     assert left.scalar() == 0
+
+
+async def test_stale_device_edit_is_refused_not_silently_overwritten(client):
+    h = await register_and_login(client, "conflict_a")
+    wf = (await client.post("/api/v1/workflows", json={"name": "w", "definition": {"steps": [
+        {"id": "a", "agent_id": "research_agent", "prompt": "hi"}]}}, headers=h)).json()
+    stale = "2000-01-01T00:00:00+00:00"
+    refused = await client.patch(f"/api/v1/workflows/{wf['id']}", json={"name": "x", "expected_updated_at": stale}, headers=h)
+    assert refused.status_code == 409, refused.text
+    assert (await client.get(f"/api/v1/workflows/{wf['id']}", headers=h)).json()["name"] == "w"
+    ok = await client.patch(
+        f"/api/v1/workflows/{wf['id']}", json={"name": "y", "expected_updated_at": wf["updated_at"]}, headers=h
+    )
+    assert ok.status_code == 200, ok.text and ok.json()["name"] == "y"
+    # Without the field, behaviour is unchanged (last write wins).
+    assert (await client.patch(f"/api/v1/workflows/{wf['id']}", json={"name": "z"}, headers=h)).status_code == 200
+
+    goal = (await client.post("/api/v1/proactive/goals", json={"title": "goal one"}, headers=h)).json()
+    assert "updated_at" in goal
+    refused = await client.patch(f"/api/v1/proactive/goals/{goal['id']}", json={"title": "goal two", "expected_updated_at": stale}, headers=h)
+    assert refused.status_code == 409, refused.text
+    ok = await client.patch(
+        f"/api/v1/proactive/goals/{goal['id']}", json={"title": "goal two", "expected_updated_at": goal["updated_at"]}, headers=h
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["title"] == "goal two" and ok.json()["updated_at"]

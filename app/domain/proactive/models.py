@@ -91,6 +91,9 @@ class ProactiveGoal(Base):
     goal run, which keeps the existing plan-approval gate) and tracks progress."""
 
     __tablename__ = "proactive_goals"
+    # Fetch server-set created_at/updated_at on flush (RETURNING) so responses
+    # and optimistic-concurrency checks never lazy-load them.
+    __mapper_args__ = {"eager_defaults": True}
     __table_args__ = (
         CheckConstraint("status IN ('active','paused','cancelled','completed')", name="ck_pgoals_status"),
         CheckConstraint("importance BETWEEN 1 AND 5", name="ck_pgoals_importance"),
