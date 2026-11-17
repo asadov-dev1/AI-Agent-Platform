@@ -151,3 +151,37 @@ async def test_invoice_download_is_owner_scoped_and_escaped(client, billing_test
     # Another user cannot read it (404, not 403: existence is not disclosed).
     assert (await client.get(f"{BILL}/invoices/{invoice['id']}/download", headers=b)).status_code == 404
     assert (await client.get(f"{BILL}/invoices", headers=b)).json() == []
+
+
+async def test_payment_failure_and_past_due_notify_the_payer_once(client, billing_test_mode, db_session):
+    from datetime import datetime, timezone
+
+    from app.billing.base import SubscriptionSnapshot
+    from app.domain.billing.models import BillingAccount, Subscription
+    from app.domain.notifications.models import Notification
+    from app.services.billing_state_service import BillingStateService
+    from tests.platform_helpers import user_id_of
+
+    headers = await register_and_login(client, "bill_dunning")
+    uid = await user_id_of(client, headers)
+    await complete(client, headers, (await _pro(client, headers))["url"])
+    account = (await db_session.execute(select(BillingAccount).where(BillingAccount.user_id == uid))).scalar_one()
+    sub = (await db_session.execute(select(Subscription).where(Subscription.account_id == account.id))).scalar_one()
+    state = BillingStateService(db_session)
+
+    async def kinds():
+        rows = await db_session.execute(select(Notification.kind).where(Notification.user_id == uid))
+        return sorted(k for k in rows.scalars() if k.startswith("billing."))
+
+    data = {"payment_id": "pi_dunning", "amount_cents": 2000, "currency": "usd", "failure_code": "card_declined"}
+    await state.upsert_payment(account, account.provider, data, status="failed")
+    await state.upsert_payment(account, account.provider, data, status="failed")  # replay: no second notice
+    assert await kinds() == ["billing.payment_failed"]
+
+    snap = SubscriptionSnapshot(
+        subscription_id=sub.provider_subscription_id, customer_id=account.provider_customer_id, status="past_due",
+        price_id=None, quantity=1, interval="month", period_start=None, period_end=None,
+    )
+    await state.apply_subscription(account, snap, account.provider, event_at=datetime.now(timezone.utc))
+    await state.apply_subscription(account, snap, account.provider, event_at=datetime.now(timezone.utc))
+    assert await kinds() == ["billing.past_due", "billing.payment_failed"]

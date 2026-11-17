@@ -48,6 +48,19 @@ class BillingStateService:
         self._repo = BillingRepository(session)
         self._audit = AuditService(session)
 
+    async def _notify_billing_owner(self, account: BillingAccount, kind: str, title: str, body: str) -> None:
+        """Dunning notice to whoever pays: the org's billing owner, else the
+        personal account's user. Goes through NotificationService, so the
+        user's channel preferences (push/email, quiet hours) apply."""
+        user_id = account.billing_owner_user_id or account.user_id
+        if user_id is None:
+            return
+        from app.services.notification_service import NotificationService
+
+        await NotificationService(self._session).notify(
+            user_id, kind=kind, title=title, body=body, resource_type="billing_account", resource_id=account.id,
+        )
+
     # ----- subscriptions --------------------------------------------------
     async def _resolve_plan(self, snap: SubscriptionSnapshot) -> tuple[Plan | None, str | None]:
         if snap.price_id:
@@ -111,6 +124,12 @@ class BillingStateService:
             sub.status = status
 
         if status == "past_due":
+            if sub.past_due_since is None:  # the transition only, never on replays
+                await self._notify_billing_owner(
+                    account, "billing.past_due", "Your subscription payment is overdue",
+                    f"Update your payment method within {self._settings.billing_past_due_grace_days} days "
+                    "to keep your plan's features.",
+                )
             sub.past_due_since = sub.past_due_since or now
         elif status in ("active", "trialing"):
             sub.past_due_since = None
@@ -175,6 +194,7 @@ class BillingStateService:
         invoice = None
         if data.get("invoice_id"):
             invoice = await self._repo.invoice_by_provider_id(provider, data["invoice_id"])
+        previous_status = payment.status if payment is not None else None
         if payment is None:
             payment = Payment(
                 account_id=account.id, provider=provider, provider_payment_id=data["payment_id"],
@@ -192,6 +212,12 @@ class BillingStateService:
             if invoice and payment.invoice_id is None:
                 payment.invoice_id = invoice.id
         await self._session.flush()
+        if status == "failed" and payment.status == "failed" and previous_status != "failed":
+            await self._notify_billing_owner(
+                account, "billing.payment_failed", "A payment failed",
+                f"A payment of {payment.amount_cents / 100:.2f} {payment.currency.upper()} could not be "
+                "collected. Check your payment method in Billing.",
+            )
         return payment
 
     async def apply_refund(self, provider: str, payment_id: str, refunded_cents: int) -> Payment | None:
