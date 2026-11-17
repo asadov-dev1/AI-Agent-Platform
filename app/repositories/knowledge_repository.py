@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.knowledge.models import KgEntity, KgEvidence, KgRelation, MemoryEntityLink
 from app.repositories.memory_repository import text_query_terms
+from app.repositories.org_scope import shared_visible_ids
 
 
 def normalize_name(name: str) -> str:
@@ -47,6 +48,23 @@ class KnowledgeRepository:
                 else or_(KgEntity.project_id.is_(None), KgEntity.project_id == project_id),
             )
             .order_by(KgEntity.project_id.is_(None), KgEntity.id)
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def find_shared_entity_by_name(self, user_id: int, normalized: str) -> KgEntity | None:
+        """An active entity another member shared into an ACTIVE organization
+        ``user_id`` currently belongs to (org_scope.shared_visible_ids). The
+        caller's own entities are excluded: they are found by the owner path."""
+        result = await self._session.execute(
+            select(KgEntity)
+            .where(
+                KgEntity.id.in_(shared_visible_ids(user_id, "knowledge")),
+                KgEntity.user_id != user_id,
+                KgEntity.normalized_name == normalized,
+                KgEntity.status == "active",
+            )
+            .order_by(KgEntity.id)
             .limit(1)
         )
         return result.scalar_one_or_none()
