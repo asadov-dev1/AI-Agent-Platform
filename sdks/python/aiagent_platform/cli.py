@@ -168,7 +168,8 @@ def cmd_conversations(args: argparse.Namespace) -> None:
 
 
 def _chat(c: Client, conversation_id: int, content: str, args: argparse.Namespace) -> None:
-    kw = {"model": getattr(args, "model", None), "agent_id": getattr(args, "agent", None)}
+    kw = {"model": getattr(args, "model", None), "agent_id": getattr(args, "agent", None),
+          "idempotency_key": getattr(args, "idempotency_key", None)}
     if getattr(args, "stream", False):
         for event in c.conversations.chat_stream(conversation_id, content, **kw):
             if event.event == "message_update" and event.data.get("status") in ("completed", "failed"):
@@ -197,7 +198,14 @@ def cmd_workflows(args: argparse.Namespace) -> None:
         if args.action == "list":
             _out(args, c.workflows.list(), ["id", "name", "is_enabled", "next_run_at"])
         elif args.action == "run":
-            run = c.workflows.run(args.id, args.input or "")
+            run = c.workflows.run(args.id, args.input or "", idempotency_key=args.idempotency_key)
+            if args.wait:
+                run = c.workflows.wait_for_run(run.id, timeout=args.timeout)
+            _out(args, run)
+        elif args.action == "run-goal":
+            if not args.goal:
+                raise SystemExit("workflows run-goal needs --goal")
+            run = c.workflows.run_goal(args.goal, project_id=args.project_id, idempotency_key=args.idempotency_key)
             if args.wait:
                 run = c.workflows.wait_for_run(run.id, timeout=args.timeout)
             _out(args, run)
@@ -327,6 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--agent")
     sp.add_argument("--stream", action="store_true")
     sp.add_argument("--timeout", type=float, default=300.0)
+    sp.add_argument("--idempotency-key", help="retry-safe send: reusing the key returns the first reply")
 
     sp = add("ask", cmd_ask, "one-shot prompt in a new conversation")
     sp.add_argument("prompt")
@@ -337,9 +346,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=float, default=300.0)
 
     sp = add("workflows", cmd_workflows, "workflows and runs")
-    sp.add_argument("action", choices=["list", "run", "runs", "run-status", "cancel-run"])
+    sp.add_argument("action", choices=["list", "run", "run-goal", "runs", "run-status", "cancel-run"])
     sp.add_argument("id", nargs="?", type=int)
     sp.add_argument("--input")
+    sp.add_argument("--goal", help="goal text for run-goal")
+    sp.add_argument("--project-id", type=int)
+    sp.add_argument("--idempotency-key", help="retry-safe start: reusing the key returns the first run")
     sp.add_argument("--wait", action="store_true")
     sp.add_argument("--timeout", type=float, default=900.0)
 

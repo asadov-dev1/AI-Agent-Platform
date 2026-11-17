@@ -37,12 +37,12 @@ Verify webhooks against the RAW body: `construct_event(secret, headers["X-Webhoo
 de-duplicate on `X-Webhook-Id`.
 
 CLI: `aiagent login`, `aiagent whoami`, `aiagent keys ...`, `aiagent agents`, `aiagent ask "..."`,
-`aiagent conversations ...`, `aiagent workflows run ID --wait`, `aiagent goals ...`,
+`aiagent conversations ...`, `aiagent workflows run ID --wait`, `aiagent workflows run-goal --goal "..."`, `aiagent goals ...`,
 `aiagent files upload --project-id N --path FILE`, `aiagent tasks ...`, `aiagent webhooks ...`.
-Add `--json` for machine-readable output. Only the API key is stored (`~/.config/aiagent/config.json`, mode 0600).
+Add `--json` for machine-readable output; `--idempotency-key` makes `conversations send`, `workflows run` and `run-goal` retry-safe. Only the API key is stored (`~/.config/aiagent/config.json`, mode 0600).
 
 MCP: `aiagent mcp serve` (stdio). Example client config:
 `{"mcpServers": {"aiagent": {"command": "aiagent", "args": ["mcp", "serve"], "env": {"AIAGENT_API_KEY": "aap_..."}}}}`.
-Only tools the key's scopes allow are advertised, and the platform enforces them again on every call.
+MCP tools include `run_goal` (accepts `idempotency_key`) and `cancel_workflow_run`. Only tools the key's scopes allow are advertised, and the platform enforces them again on every call.
 
 Tests: `python -m pytest sdks/python/tests`.

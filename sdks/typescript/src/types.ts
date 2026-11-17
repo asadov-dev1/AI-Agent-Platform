@@ -125,4 +125,6 @@ export interface SendOptions {
   model?: string;
   agentId?: string;
   fileIds?: number[];
+  /** 16-64 chars of A-Za-z0-9_-; a retried send with the same key returns the original reply. */
+  idempotencyKey?: string;
 }

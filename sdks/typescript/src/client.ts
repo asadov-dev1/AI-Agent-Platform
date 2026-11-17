@@ -190,6 +190,11 @@ function parseData(text: string): Record<string, unknown> {
   }
 }
 
+/** Idempotency-Key header: a retried send/run returns the first result instead of acting twice. */
+function idem(key: string | undefined): Record<string, string> | undefined {
+  return key ? { "Idempotency-Key": key } : undefined;
+}
+
 class Resource {
   constructor(protected readonly c: Client) {}
 }
@@ -225,7 +230,7 @@ class Conversations extends Resource {
     if (opts.model) json.preferred_model = opts.model;
     if (opts.agentId) json.preferred_agent_id = opts.agentId;
     if (opts.fileIds?.length) json.file_ids = opts.fileIds;
-    return this.c.request<Message>("POST", `/api/v1/conversations/${conversationId}/messages`, { json });
+    return this.c.request<Message>("POST", `/api/v1/conversations/${conversationId}/messages`, { json, headers: idem(opts.idempotencyKey) });
   }
   /** Polls until the reply is completed or failed (a failed reply is returned; check `.status`). */
   async wait(conversationId: number, messageId: number, opts: { timeoutMs?: number; pollMs?: number } = {}): Promise<Message> {
@@ -287,12 +292,15 @@ const TERMINAL_RUN = new Set(["completed", "failed", "cancelled"]);
 class Workflows extends Resource {
   list() { return this.c.request<Workflow[]>("GET", "/api/v1/workflows"); }
   get(id: number) { return this.c.request<Workflow>("GET", `/api/v1/workflows/${id}`); }
-  run(id: number, input = "") { return this.c.request<WorkflowRun>("POST", `/api/v1/workflows/${id}/runs`, { json: { input } }); }
+  run(id: number, input = "", opts: { idempotencyKey?: string } = {}) {
+    return this.c.request<WorkflowRun>("POST", `/api/v1/workflows/${id}/runs`, { json: { input }, headers: idem(opts.idempotencyKey) });
+  }
   getRun(id: number) { return this.c.request<WorkflowRun>("GET", `/api/v1/workflow-runs/${id}`); }
   listRuns() { return this.c.request<WorkflowRun[]>("GET", "/api/v1/workflow-runs"); }
   cancelRun(id: number) { return this.c.request<WorkflowRun>("POST", `/api/v1/workflow-runs/${id}/cancel`); }
-  runGoal(goal: string, opts: { projectId?: number; budget?: Record<string, number> } = {}) {
+  runGoal(goal: string, opts: { projectId?: number; budget?: Record<string, number>; idempotencyKey?: string } = {}) {
     return this.c.request<WorkflowRun>("POST", "/api/v1/workflow-runs/goal", {
+      headers: idem(opts.idempotencyKey),
       json: { goal, ...(opts.projectId ? { project_id: opts.projectId } : {}), ...(opts.budget ? { budget: opts.budget } : {}) },
     });
   }

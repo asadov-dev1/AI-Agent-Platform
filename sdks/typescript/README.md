@@ -13,6 +13,9 @@ import { Client, PermissionDeniedError } from "aiagent-platform";
 const client = new Client({ apiKey: process.env.AIAGENT_API_KEY!, baseUrl: "https://your-host" });
 const conv = await client.conversations.create("Hello");
 const reply = await client.conversations.chat(conv.id, "Summarise the open goals"); // send + wait
+// Retry-safe: the same key returns the first result instead of acting twice.
+await client.conversations.send(conv.id, "hi", { idempotencyKey: crypto.randomUUID() });
+await client.workflows.runGoal("Ship the release notes", { idempotencyKey: crypto.randomUUID() });
 for await (const ev of client.conversations.chatStream(conv.id, "And the risks?")) console.log(ev.event, ev.data);
 ```
 

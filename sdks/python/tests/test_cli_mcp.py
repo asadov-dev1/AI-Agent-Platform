@@ -142,3 +142,48 @@ def test_cli_error_exit_code(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "Client", lambda key, base_url: Client(key, base_url=base_url, transport=transport))
     assert cli.main(["whoami"]) == 1
     assert "Invalid key" in capsys.readouterr().err
+
+
+RUN = {"id": 9, "workflow_id": None, "status": "queued", "goal": "ship it", "trigger": "goal", "created_at": "x"}
+
+
+def test_mcp_run_goal_forwards_idempotency_key_and_is_scope_gated():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, request.headers.get("Idempotency-Key")))
+        if request.url.path == "/api/v1/public/me":
+            return httpx.Response(200, json=ME(["workflows:read", "workflows:write"]))
+        return httpx.Response(202, json=RUN)
+
+    c = Client("aap_k", base_url="http://api.test", transport=httpx.MockTransport(handler))
+    listed, called = _rpc(c, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                          {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                              "name": "run_goal", "arguments": {"goal": "ship it", "idempotency_key": "k" * 16}}})
+    names = {t["name"] for t in listed["result"]["tools"]}
+    assert {"run_goal", "cancel_workflow_run"} <= names
+    assert called["result"]["isError"] is False
+    assert ("POST", "/api/v1/workflow-runs/goal", "k" * 16) in seen
+
+    read_only = _client({("GET", "/api/v1/public/me"): (200, ME(["workflows:read"]))})
+    (reply,) = _rpc(read_only, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert "run_goal" not in {t["name"] for t in reply["result"]["tools"]}
+
+
+def test_cli_run_goal_and_send_with_idempotency_key(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("AIAGENT_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("AIAGENT_API_KEY", "aap_k")
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, request.headers.get("Idempotency-Key")))
+        return httpx.Response(202, json=RUN)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(cli, "Client", lambda key, base_url: Client(key, base_url=base_url, transport=transport))
+    assert cli.main(["--json", "workflows", "run-goal", "--goal", "ship it", "--idempotency-key", "g" * 16]) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == 9
+    assert cli.main(["--json", "workflows", "run", "3", "--idempotency-key", "r" * 16]) == 0
+    assert seen == [("POST", "/api/v1/workflow-runs/goal", "g" * 16), ("POST", "/api/v1/workflows/3/runs", "r" * 16)]
+    with pytest.raises(SystemExit, match="needs --goal"):
+        cli.main(["workflows", "run-goal"])

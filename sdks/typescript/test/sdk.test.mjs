@@ -97,3 +97,22 @@ test("webhook verification, including a signature produced by the backend", asyn
   assert.equal((await constructEvent("s", header, body)).id, "evt_1");
   await assert.rejects(constructEvent("s", header, body + "x"), WebhookVerificationError);
 });
+
+test("forwards Idempotency-Key on send, workflow run and goal run (parity with the Python SDK)", async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push([init.method, new URL(url).pathname, init.headers["Idempotency-Key"] ?? null]);
+    return new Response(JSON.stringify({ id: 1, status: "pending" }), { status: 202, headers: { "Content-Type": "application/json" } });
+  };
+  const c = new Client({ apiKey: "k", baseUrl: "http://x", fetch: fetchImpl });
+  await c.conversations.send(5, "hi", { idempotencyKey: "abcdefghijklmnop" });
+  await c.workflows.run(2, "go", { idempotencyKey: "run-key-0000000001" });
+  await c.workflows.runGoal("ship", { idempotencyKey: "goal-key-000000001" });
+  await c.conversations.send(5, "no key");
+  assert.deepEqual(seen, [
+    ["POST", "/api/v1/conversations/5/messages", "abcdefghijklmnop"],
+    ["POST", "/api/v1/workflows/2/runs", "run-key-0000000001"],
+    ["POST", "/api/v1/workflow-runs/goal", "goal-key-000000001"],
+    ["POST", "/api/v1/conversations/5/messages", null],
+  ]);
+});
