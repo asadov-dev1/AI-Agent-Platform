@@ -22,6 +22,11 @@ _RETRY_STATUSES = frozenset({502, 503, 504})
 _IDEMPOTENT = frozenset({"GET", "HEAD", "DELETE", "PUT"})
 
 
+
+def _idem(key: str | None) -> dict[str, str] | None:
+    """Idempotency-Key header: a retried send/run returns the first result."""
+    return {"Idempotency-Key": key} if key else None
+
 class _Resource:
     def __init__(self, client: "Client"):
         self._c = client
@@ -202,7 +207,8 @@ class Conversations(_Resource):
         return [Message.from_dict(r) for r in rows]
 
     def send(self, conversation_id: int, content: str, *, model: str | None = None,
-             agent_id: str | None = None, file_ids: list[int] | None = None) -> Message:
+             agent_id: str | None = None, file_ids: list[int] | None = None,
+             idempotency_key: str | None = None) -> Message:
         """Queues a message. Returns the PENDING assistant reply (HTTP 202);
         use ``wait`` / ``chat`` / ``stream`` to get its content."""
         body: dict[str, Any] = {"content": content}
@@ -213,7 +219,8 @@ class Conversations(_Resource):
         if file_ids:
             body["file_ids"] = file_ids
         return Message.from_dict(self._c.request(
-            "POST", f"/api/v1/conversations/{conversation_id}/messages", json_body=body))
+            "POST", f"/api/v1/conversations/{conversation_id}/messages", json_body=body,
+            headers=_idem(idempotency_key)))
 
     def wait(self, conversation_id: int, message_id: int, *, timeout: float = 300.0,
              poll_interval: float = 1.0) -> Message:
@@ -279,9 +286,10 @@ class Workflows(_Resource):
     def get(self, workflow_id: int) -> Workflow:
         return Workflow.from_dict(self._c.request("GET", f"/api/v1/workflows/{workflow_id}"))
 
-    def run(self, workflow_id: int, input: str = "") -> WorkflowRun:
+    def run(self, workflow_id: int, input: str = "", *, idempotency_key: str | None = None) -> WorkflowRun:
         return WorkflowRun.from_dict(self._c.request(
-            "POST", f"/api/v1/workflows/{workflow_id}/runs", json_body={"input": input}))
+            "POST", f"/api/v1/workflows/{workflow_id}/runs", json_body={"input": input},
+            headers=_idem(idempotency_key)))
 
     def get_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(self._c.request("GET", f"/api/v1/workflow-runs/{run_id}"))
@@ -292,14 +300,15 @@ class Workflows(_Resource):
     def cancel_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(self._c.request("POST", f"/api/v1/workflow-runs/{run_id}/cancel"))
 
-    def run_goal(self, goal: str, *, project_id: int | None = None, budget: dict[str, Any] | None = None) -> WorkflowRun:
+    def run_goal(self, goal: str, *, project_id: int | None = None, budget: dict[str, Any] | None = None, idempotency_key: str | None = None) -> WorkflowRun:
         """Starts an autonomous, planned, budget-limited run for a goal."""
         body: dict[str, Any] = {"goal": goal}
         if project_id:
             body["project_id"] = project_id
         if budget:
             body["budget"] = budget
-        return WorkflowRun.from_dict(self._c.request("POST", "/api/v1/workflow-runs/goal", json_body=body))
+        return WorkflowRun.from_dict(self._c.request("POST", "/api/v1/workflow-runs/goal", json_body=body,
+                                                       headers=_idem(idempotency_key)))
 
     def wait_for_run(self, run_id: int, *, timeout: float = 900.0, poll_interval: float = 2.0) -> WorkflowRun:
         terminal = {"completed", "failed", "cancelled"}

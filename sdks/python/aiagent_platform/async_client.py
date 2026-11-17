@@ -29,6 +29,11 @@ from .types import (
 _TERMINAL_RUN = frozenset({"completed", "failed", "cancelled"})
 
 
+
+def _idem(key: str | None) -> dict[str, str] | None:
+    """Idempotency-Key header: a retried send/run returns the first result."""
+    return {"Idempotency-Key": key} if key else None
+
 class _AsyncResource:
     def __init__(self, client: "AsyncClient"):
         self._c = client
@@ -168,7 +173,8 @@ class AsyncConversations(_AsyncResource):
         return [Message.from_dict(r) for r in rows]
 
     async def send(self, conversation_id: int, content: str, *, model: str | None = None,
-                   agent_id: str | None = None, file_ids: list[int] | None = None) -> Message:
+                   agent_id: str | None = None, file_ids: list[int] | None = None,
+                   idempotency_key: str | None = None) -> Message:
         body: dict[str, Any] = {"content": content}
         if model:
             body["preferred_model"] = model
@@ -177,7 +183,8 @@ class AsyncConversations(_AsyncResource):
         if file_ids:
             body["file_ids"] = file_ids
         return Message.from_dict(await self._c.request(
-            "POST", f"/api/v1/conversations/{conversation_id}/messages", json_body=body))
+            "POST", f"/api/v1/conversations/{conversation_id}/messages", json_body=body,
+            headers=_idem(idempotency_key)))
 
     async def wait(self, conversation_id: int, message_id: int, *, timeout: float = 300.0,
                    poll_interval: float = 1.0) -> Message:
@@ -241,9 +248,10 @@ class AsyncWorkflows(_AsyncResource):
     async def get(self, workflow_id: int) -> Workflow:
         return Workflow.from_dict(await self._c.request("GET", f"/api/v1/workflows/{workflow_id}"))
 
-    async def run(self, workflow_id: int, input: str = "") -> WorkflowRun:
+    async def run(self, workflow_id: int, input: str = "", *, idempotency_key: str | None = None) -> WorkflowRun:
         return WorkflowRun.from_dict(await self._c.request(
-            "POST", f"/api/v1/workflows/{workflow_id}/runs", json_body={"input": input}))
+            "POST", f"/api/v1/workflows/{workflow_id}/runs", json_body={"input": input},
+            headers=_idem(idempotency_key)))
 
     async def get_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(await self._c.request("GET", f"/api/v1/workflow-runs/{run_id}"))
@@ -255,13 +263,14 @@ class AsyncWorkflows(_AsyncResource):
         return WorkflowRun.from_dict(await self._c.request("POST", f"/api/v1/workflow-runs/{run_id}/cancel"))
 
     async def run_goal(self, goal: str, *, project_id: int | None = None,
-                       budget: dict[str, Any] | None = None) -> WorkflowRun:
+                       budget: dict[str, Any] | None = None, idempotency_key: str | None = None) -> WorkflowRun:
         body: dict[str, Any] = {"goal": goal}
         if project_id:
             body["project_id"] = project_id
         if budget:
             body["budget"] = budget
-        return WorkflowRun.from_dict(await self._c.request("POST", "/api/v1/workflow-runs/goal", json_body=body))
+        return WorkflowRun.from_dict(await self._c.request("POST", "/api/v1/workflow-runs/goal", json_body=body,
+                                                             headers=_idem(idempotency_key)))
 
     async def wait_for_run(self, run_id: int, *, timeout: float = 900.0, poll_interval: float = 2.0) -> WorkflowRun:
         deadline = time.monotonic() + timeout

@@ -137,3 +137,30 @@ def test_chat_stream_sends_after_subscribing_and_stops_at_its_reply():
     events = run(go())
     assert order == ["subscribe", "send"]
     assert [e.data.get("id") for e in events][-1] == 42 and len(events) == 4
+
+
+def test_send_and_runs_forward_idempotency_key():
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, request.headers.get("Idempotency-Key")))
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(202, json={"id": 1, "conversation_id": 1, "role": "assistant", "content": "",
+                                              "status": "pending", "created_at": "2026-01-01T00:00:00Z"})
+        return httpx.Response(202, json={"id": 2, "workflow_id": 3, "status": "queued", "input": "",
+                                          "created_at": "2026-01-01T00:00:00Z"})
+
+    async def go():
+        c = make(handler)
+        await c.conversations.send(1, "hi", idempotency_key="k" * 20)
+        await c.conversations.send(1, "hi")
+        try:
+            await c.workflows.run(3, "x", idempotency_key="r" * 20)
+            await c.workflows.run_goal("do it", idempotency_key="g" * 20)
+        except Exception:
+            pass
+
+    run(go())
+    assert seen[0][1] == "k" * 20 and seen[1][1] is None
+    assert ("/api/v1/workflows/3/runs", "r" * 20) in seen
+    assert ("/api/v1/workflow-runs/goal", "g" * 20) in seen
