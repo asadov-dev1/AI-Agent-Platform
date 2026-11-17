@@ -6,15 +6,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX, BeforeIdQuery
+from app.core.exceptions import ValidationAppError
 from app.database.session import get_db_session
 from app.domain.users.models import User
 from app.repositories.proactive_repository import ProactiveRepository
 from app.schemas.proactive import (
-    GoalCreate, GoalEventResponse, GoalResponse, GoalUpdate, MonitorCheckResponse, MonitorCreate,
-    EmailAddressRequest, EmailVerifyRequest, MonitorResponse, MonitorUpdate, PreferencesPayload,
-    PreferencesResponse, PriorityItem,
+    EmailAddressRequest,
+    EmailVerifyRequest,
+    GoalCreate,
+    GoalEventResponse,
+    GoalResponse,
+    GoalUpdate,
+    MonitorCheckResponse,
+    MonitorCreate,
+    MonitorResponse,
+    MonitorUpdate,
+    PreferencesPayload,
+    PreferencesResponse,
+    PriorityItem,
 )
-from app.core.exceptions import ValidationAppError
 from app.services import email_service
 from app.services.proactive_service import ProactiveService
 

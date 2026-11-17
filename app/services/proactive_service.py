@@ -19,18 +19,34 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ConflictError, NotFoundError, QuotaExceededError, ValidationAppError
+from app.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    QuotaExceededError,
+    ValidationAppError,
+)
 from app.core.logging import get_logger
 from app.database.session import new_worker_session_context
 from app.domain.proactive.models import (
-    GoalEvent, HeldNotification, Monitor, MonitorCheck, NotificationPreference, ProactiveGoal,
+    GoalEvent,
+    HeldNotification,
+    Monitor,
+    MonitorCheck,
+    NotificationPreference,
+    ProactiveGoal,
 )
 from app.proactive import logic
 from app.repositories.proactive_repository import ProactiveRepository
-from app.schemas.proactive import GoalCreate, GoalUpdate, MonitorCreate, MonitorUpdate, PreferencesPayload
+from app.schemas.proactive import (
+    GoalCreate,
+    GoalUpdate,
+    MonitorCreate,
+    MonitorUpdate,
+    PreferencesPayload,
+)
 from app.schemas.workflows import GoalRunRequest
-from app.services.audit_service import AuditService
 from app.services import email_service
+from app.services.audit_service import AuditService
 from app.services.notification_service import NotificationService
 from app.tools.base import ToolExecutionError
 
