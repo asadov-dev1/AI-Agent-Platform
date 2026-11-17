@@ -198,6 +198,22 @@ class AsyncConversations(_AsyncResource):
         return self._c.stream_sse(f"/api/v1/conversations/{conversation_id}/messages/stream",
                                   params={"cursor": cursor})
 
+    async def chat_stream(self, conversation_id: int, content: str, **kw: Any) -> AsyncIterator[StreamEvent]:
+        """Sends a message and yields stream events until its reply finishes."""
+        stream = self.stream(conversation_id)
+        try:
+            first = await anext(stream, None)  # stream_ready: the subscription exists before we send
+            pending = await self.send(conversation_id, content, **kw)
+            if first is not None:
+                yield first
+            async for event in stream:
+                yield event
+                if event.event == "message_update" and event.data.get("id") == pending.id \
+                        and event.data.get("status") in ("completed", "failed"):
+                    return
+        finally:
+            await stream.aclose()
+
 
 class AsyncExecutions(_AsyncResource):
     async def list(self, *, conversation_id: int | None = None, before_id: int | None = None,

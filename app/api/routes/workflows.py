@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX, BeforeIdQuery
 from app.api.dependencies.rate_limit import rate_limiter
+from app.cache.idempotency import IdempotencyKeyHeader, IdempotentRequest
 from app.core.config import get_settings
 from app.database.session import get_db_session
 from app.domain.users.models import User
@@ -21,9 +22,9 @@ from app.schemas.workflows import (
     WorkflowCreateRequest,
     WorkflowEventRequest,
     WorkflowResponse,
-    WorkflowTemplateItem,
     WorkflowRunRequest,
     WorkflowRunResponse,
+    WorkflowTemplateItem,
     WorkflowUpdateRequest,
 )
 from app.services.workflow_service import WorkflowService
@@ -148,15 +149,26 @@ async def run_workflow(
     _rate_limit: None = Depends(
         rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
     ),
+    idempotency_key: IdempotencyKeyHeader = None,
 ) -> WorkflowRunResponse:
-    """Queues a run. 202: it executes in the background; poll the run."""
-    service = WorkflowService(session)
-    workflow = await service.get(workflow_id, current_user.id)
-    run = await service.start_run(
-        workflow, run_input=payload.input, trigger="manual", request=request
-    )
-    response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
-    await session.commit()
+    """Queues a run. 202: it executes in the background; poll the run.
+    With an ``Idempotency-Key`` a retry returns the first run, not a new one."""
+    guard = IdempotentRequest(idempotency_key, user_id=current_user.id,
+                              operation=f"workflow_run:{workflow_id}", payload=payload.model_dump())
+    if (replay := await guard.begin()) is not None:
+        return WorkflowRunResponse.model_validate(replay)
+    try:
+        service = WorkflowService(session)
+        workflow = await service.get(workflow_id, current_user.id)
+        run = await service.start_run(
+            workflow, run_input=payload.input, trigger="manual", request=request
+        )
+        response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
+        await session.commit()
+    except BaseException:
+        await guard.release()
+        raise
+    await guard.complete(response.model_dump(mode="json"))
     return response
 
 
@@ -225,13 +237,24 @@ async def start_goal_run(
     _rate_limit: None = Depends(
         rate_limiter("workflow_run", _settings.rate_limit_workflow_run_per_minute)
     ),
+    idempotency_key: IdempotencyKeyHeader = None,
 ) -> WorkflowRunResponse:
     """Queues an autonomous run for a goal: it is planned, delegated,
-    reviewed and executed in the background within the given budget."""
-    service = WorkflowService(session)
-    run = await service.start_goal_run(current_user.id, payload, request)
-    response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
-    await session.commit()
+    reviewed and executed in the background within the given budget.
+    With an ``Idempotency-Key`` a retry returns the first run, not a new one."""
+    guard = IdempotentRequest(idempotency_key, user_id=current_user.id,
+                              operation="goal_run", payload=payload.model_dump())
+    if (replay := await guard.begin()) is not None:
+        return WorkflowRunResponse.model_validate(replay)
+    try:
+        service = WorkflowService(session)
+        run = await service.start_goal_run(current_user.id, payload, request)
+        response = WorkflowRunResponse.model_validate(await service.get_run(run.id, current_user.id))
+        await session.commit()
+    except BaseException:
+        await guard.release()
+        raise
+    await guard.complete(response.model_dump(mode="json"))
     return response
 
 

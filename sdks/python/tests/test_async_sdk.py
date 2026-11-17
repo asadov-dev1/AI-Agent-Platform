@@ -112,3 +112,28 @@ def test_sse_stream_parses_events():
     events = run(go())
     assert [e.event for e in events] == ["stream_ready", "message_update"]
     assert events[1].data == {"id": 9} and events[1].id == "5"
+
+
+def test_chat_stream_sends_after_subscribing_and_stops_at_its_reply():
+    body = (b"event: stream_ready\ndata: {}\n\n"
+            b"event: message_update\ndata: {\"id\": 41, \"status\": \"completed\"}\n\n"
+            b"event: message_update\ndata: {\"id\": 42, \"status\": \"running\"}\n\n"
+            b"event: message_update\ndata: {\"id\": 42, \"status\": \"completed\"}\n\n"
+            b"event: message_update\ndata: {\"id\": 99, \"status\": \"completed\"}\n\n")
+    order = []
+
+    def handler(request):
+        if request.method == "GET":
+            order.append("subscribe")
+            return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+        order.append("send")
+        return httpx.Response(202, json={"id": 42, "conversation_id": 1, "role": "assistant", "content": "",
+                                          "status": "pending", "created_at": "2026-01-01T00:00:00Z"})
+
+    async def go():
+        c = make(handler)
+        return [e async for e in c.conversations.chat_stream(1, "hi")]
+
+    events = run(go())
+    assert order == ["subscribe", "send"]
+    assert [e.data.get("id") for e in events][-1] == 42 and len(events) == 4
