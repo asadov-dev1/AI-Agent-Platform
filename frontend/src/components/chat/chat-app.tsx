@@ -54,6 +54,8 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [messageError, setMessageError] = useState<string | null>(null);
   const [sseError, setSseError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [conversationFilter, setConversationFilter] = useState('');
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [preferredModel, setPreferredModel] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState('');
   const [messageMap, setMessageMap] = useState<Record<number, MessageItem>>({});
@@ -178,12 +180,12 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   }, [requestAuthenticated, activeExecutionId]);
 
   const modelSelect = isLoadingModels
-    ? <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="field-control" disabled><option value="">Loading models…</option></select>
-    : <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} aria-label="Preferred model"><option value="">Automatic</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
+    ? <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled><option value="">Loading models…</option></select>
+    : <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model"><option value="">Auto model</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
 
   const agentSelect = isLoadingAgents
-    ? <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="field-control" disabled><option value="">Loading agents…</option></select>
-    : <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} aria-label="Preferred agent"><option value="">Automatic</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
+    ? <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled><option value="">Loading agents…</option></select>
+    : <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent"><option value="">Any agent</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
 
   const getModelDisplayName = useCallback((id: string) => { const m = models.find(m => m.model_id === id); return m?.display_name ?? id; }, [models]);
   const getAgentDisplayName = useCallback((id: string) => { const a = agents.find(a => a.agent_id === id); return a?.display_name ?? id; }, [agents]);
@@ -371,7 +373,9 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
       await sendMessage(requestAuthenticated, { conversationId: activeConversationId, content: trimmed, preferredAgentId: preferredAgentId.trim() || null, preferredModel: preferredModel.trim() || null, fileIds: attachedFileIds });
       // Replace the optimistic user message with real persisted messages from the backend.
       await loadMessages(activeConversationId);
-      setDraft(''); setPreferredAgentId(''); setPreferredModel(''); setAttachedFileIds([]); requestAnimationFrame(scrollToBottom);
+      // Agent/model choices stay selected for the next message; draft and attachments reset.
+      setDraft(''); setAttachedFileIds([]); if (composerRef.current) composerRef.current.style.height = '';
+      requestAnimationFrame(scrollToBottom);
     } catch (error) {
       // Remove the optimistic user message since the API call failed -- it was never persisted.
       setMessageMap(c => { const next = { ...c }; delete next[optimisticId]; return next; });
@@ -424,9 +428,13 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     finally { setIsSending(false); }
   }, [isAuthenticated, requestAuthenticated, activeConversationId, preferredAgentId, preferredModel, scrollToBottom, loadMessages]);
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); } };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void handleSend(); } };
 
   const visibleConversation = conversations.find(c => c.id === activeConversationId) ?? null;
+  const filterText = conversationFilter.trim().toLowerCase();
+  const shownConversations = filterText
+    ? conversations.filter((c) => (c.title ?? 'Untitled conversation').toLowerCase().includes(filterText) || String(c.id) === filterText.replace(/^#/, ''))
+    : conversations;
 
   return (
     <AppShell>
@@ -436,15 +444,22 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
             <h2 className="conversation-panel-title">Conversations</h2>
             <button type="button" onClick={() => void createNewConversation()} className="button-primary new-chat-button">New chat</button>
           </div>
+          {conversations.length > 0 ? (
+            <input type="search" className="conversation-search" value={conversationFilter}
+              onChange={(e) => setConversationFilter(e.target.value)}
+              placeholder="Search loaded conversations" aria-label="Search conversations" />
+          ) : null}
           <div className="conversation-list">
-            {isLoadingConversations ? (
+            {isLoadingConversations && conversations.length === 0 ? (
               <div className="loading-state">Loading conversations…</div>
             ) : conversationError ? (
               <div className="state-error">{conversationError}</div>
             ) : conversations.length === 0 ? (
               <div className="empty-state conversation-empty">No conversations yet. Start a new chat to begin.</div>
+            ) : shownConversations.length === 0 ? (
+              <div className="empty-state conversation-empty">No loaded conversation matches “{conversationFilter}”.</div>
             ) : (
-              conversations.map((c) => (
+              shownConversations.map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -456,13 +471,13 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                     <span>{c.title ?? 'Untitled conversation'}</span>
                     <span className="conversation-row-id">#{c.id}</span>
                   </div>
-                  <p className="conversation-row-date">{new Date(c.created_at).toLocaleString()}</p>
+                  <p className="conversation-row-date" suppressHydrationWarning>{new Date(c.created_at).toLocaleString()}</p>
                 </button>
               ))
             )}
           </div>
           {conversations.length > 0 && (
-            <div className="mt-4">
+            <div className="conversation-more">
               <button
                 type="button"
                 onClick={() => void loadConversations(false)}
@@ -508,7 +523,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
 
           <div className="flex min-h-0 flex-1 flex-col">
             <div ref={scrollRef} className="message-scroll">
-              <div className="message-content space-y-4">
+              <div className="message-content space-y-4" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages">
                 {isLoadingMessages ? (
                   <div className="loading-state">Loading messages…</div>
                 ) : messageError ? (
@@ -517,7 +532,9 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                   <div className="message-empty">
                     <div>
                       <p className="message-empty-title">Start the conversation</p>
-                      <p className="message-empty-copy">Send a prompt to kick off the task.</p>
+                      <p className="message-empty-copy">
+                        {activeConversationId ? 'Describe a task below. Pick an agent or model if you want to steer the routing; otherwise it is chosen automatically.' : 'Choose a conversation on the left or start a new chat.'}
+                      </p>
                     </div>
                   </div>
                 ) : (
@@ -538,75 +555,94 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                     type="button"
                     onClick={scrollToBottom}
                     className="button-secondary scroll-bottom-button"
+                    aria-label="Scroll to the latest message"
                   >
-                    Scroll to bottom
+                    ↓ Latest
                   </button>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="composer-panel">
+          <form className="composer-panel" aria-label="Message composer" onSubmit={(e) => { e.preventDefault(); void handleSend(); }}>
             <div className="composer-inner">
-              <div className="composer-options">
-                <div className="field-label">Preferred model</div>
-                {modelSelect}
-                <div className="field-label">Preferred agent</div>
-                {agentSelect}
-                {selectedProjectId && projectFiles.length > 0 && (
-                  <fieldset className="panel-stack">
-                    <legend className="field-label">Attach project files</legend>
-                    {projectFiles.map((f) => (
-                      <label key={f.id} className="panel-row">
-                        <input
-                          type="checkbox"
-                          checked={attachedFileIds.includes(f.id)}
-                          onChange={() => setAttachedFileIds((ids) => ids.includes(f.id) ? ids.filter((i) => i !== f.id) : [...ids, f.id].slice(0, 5))}
-                        />
-                        <span>{f.filename}</span>
-                      </label>
-                    ))}
-                  </fieldset>
-                )}
-                <MediaTools
-                  capabilities={mediaCaps}
-                  recorderState={recorder.state}
-                  voiceMode={voiceMode}
-                  speaking={speech.playing}
-                  canUpload={Boolean(selectedProjectId)}
-                  uploading={uploadingMedia}
-                  pending={pendingMedia}
-                  error={mediaError ?? recorder.error ?? speech.error}
-                  onToggleMic={() => (recorder.state === 'recording' ? recorder.stop() : void recorder.start())}
-                  onToggleVoiceMode={toggleVoiceMode}
-                  onStopSpeaking={speech.stop}
-                  onUpload={(file) => void handleMediaUpload(file)}
-                />
-                <MediaPrivacy request={requestAuthenticated} />
-                <textarea
-                  value={draft}
-                  onKeyDown={onKeyDown}
-                  onChange={(e) => setDraft(e.target.value)}
-                  maxLength={8000}
-                  rows={4}
-                  className="field-control composer-textarea"
-                  placeholder="Describe the task for the agent…"
-                  aria-label="Message input"
-                />
-                <div className="composer-footer">
-                  <div>{draft.length}/8000</div>
-                  <button
-                    type="button"
-                    onClick={() => void handleSend()}
-                    disabled={isSending || !draft.trim()}
-                    className="button-primary send-button"
-                  >
-                    {isSending ? 'Sending…' : 'Send message'}
+              <textarea
+                ref={composerRef}
+                value={draft}
+                onKeyDown={onKeyDown}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  const el = e.target; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
+                }}
+                maxLength={8000}
+                rows={2}
+                className="field-control composer-textarea"
+                placeholder={activeConversationId ? 'Describe the task for the agent…' : 'Start a new chat to send a message'}
+                aria-label="Message input"
+                aria-describedby="composer-hint"
+                disabled={!activeConversationId}
+              />
+              <div className="composer-toolbar">
+                <div className="composer-controls">
+                  {agentSelect}
+                  {modelSelect}
+                  <MediaTools
+                    capabilities={mediaCaps}
+                    recorderState={recorder.state}
+                    voiceMode={voiceMode}
+                    speaking={speech.playing}
+                    canUpload={Boolean(selectedProjectId)}
+                    uploading={uploadingMedia}
+                    pending={pendingMedia}
+                    error={mediaError ?? recorder.error ?? speech.error}
+                    onToggleMic={() => (recorder.state === 'recording' ? recorder.stop() : void recorder.start())}
+                    onToggleVoiceMode={toggleVoiceMode}
+                    onStopSpeaking={speech.stop}
+                    onUpload={(file) => void handleMediaUpload(file)}
+                  />
+                </div>
+                <div className="composer-submit">
+                  <span id="composer-hint" className="composer-hint">
+                    <span className="composer-hint-keys">Enter to send · Shift+Enter for a new line · </span>
+                    <span aria-label={`${draft.length} of 8000 characters`}>{draft.length}/8000</span>
+                  </span>
+                  {activeExecutionId ? (
+                    <button type="button" onClick={() => void handleCancel()} className="button-secondary send-button">Stop</button>
+                  ) : null}
+                  <button type="submit" disabled={isSending || !draft.trim() || !activeConversationId} className="button-primary send-button">
+                    {isSending ? 'Sending…' : 'Send'}
                   </button>
                 </div>
               </div>
+              <details className="composer-more">
+                  <summary>
+                    Attachments &amp; media privacy
+                    {attachedFileIds.length > 0 ? <span className="nav-badge">{attachedFileIds.length}</span> : null}
+                  </summary>
+                  <div className="panel-stack">
+                    {selectedProjectId && projectFiles.length > 0 ? (
+                      <fieldset className="panel-stack composer-files">
+                        <legend className="field-label">Attach project files (up to 5)</legend>
+                        {projectFiles.map((f) => (
+                          <label key={f.id} className="panel-row">
+                            <input
+                              type="checkbox"
+                              checked={attachedFileIds.includes(f.id)}
+                              disabled={!attachedFileIds.includes(f.id) && attachedFileIds.length >= 5}
+                              onChange={() => setAttachedFileIds((ids) => ids.includes(f.id) ? ids.filter((i) => i !== f.id) : [...ids, f.id].slice(0, 5))}
+                            />
+                            <span>{f.filename}</span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    ) : (
+                      <p className="panel-muted">{selectedProjectId ? 'This project has no processed text files yet. Upload them on the Files page.' : 'Select a project in the sidebar to attach its files.'}</p>
+                    )}
+                    <MediaPrivacy request={requestAuthenticated} />
+                  </div>
+                </details>
             </div>
-          </div>
+          </form>
         </div>
       </div>
     </AppShell>
