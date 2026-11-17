@@ -45,12 +45,12 @@ def test_each_agent_receives_only_configured_tools():
             {"calculator", "current_datetime", "project_file_search", "project_file_read", "memory_search", "knowledge_query"}
         ),
         "research_agent": frozenset(
-            {"current_datetime", "project_file_search", "project_file_read", "memory_search", "knowledge_query", "memory_save", "http_fetch"}
+            {"current_datetime", "project_file_search", "project_file_read", "memory_search", "knowledge_query", "memory_save", "http_fetch", "web_search", "web_read", "media_ask"}
         ),
         "writer_agent": frozenset({"current_datetime", "project_file_search", "project_file_read", "memory_search", "knowledge_query"}),
         "database_agent": frozenset({"calculator", "current_datetime", "project_file_search", "project_file_read"}),
         "general_agent": frozenset(
-            {"calculator", "current_datetime", "project_file_search", "project_file_read", "memory_search", "knowledge_query", "memory_save"}
+            {"calculator", "current_datetime", "project_file_search", "project_file_read", "memory_search", "knowledge_query", "memory_save", "media_ask"}
         ),
     }
     for agent_id, expected_tools in expected.items():

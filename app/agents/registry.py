@@ -60,6 +60,7 @@ _RESEARCH_AGENT = AgentDefinition(
     allowed_tool_ids=frozenset({
         "current_datetime", "project_file_search", "project_file_read",
         "memory_search", "knowledge_query", "memory_save", "http_fetch",
+        "web_search", "web_read", "media_ask",
     }),
     public_description="Helps gather, synthesize, and summarize information.",
     public_capabilities=("research", "summarization", "fact_checking"),
@@ -104,7 +105,7 @@ _GENERAL_AGENT = AgentDefinition(
     ),
     allowed_tool_ids=frozenset({
         "calculator", "current_datetime", "project_file_search", "project_file_read",
-        "memory_search", "knowledge_query", "memory_save",
+        "memory_search", "knowledge_query", "memory_save", "media_ask",
     }),
     public_description="General-purpose assistant for conversation and Q&A.",
     public_capabilities=("general_qa", "conversation"),

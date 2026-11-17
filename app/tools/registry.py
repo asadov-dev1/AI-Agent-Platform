@@ -21,6 +21,7 @@ def _register_builtin_tools() -> None:
     from app.tools.browser_tool import BrowserTool
     from app.tools.http_fetch_tool import HttpFetchTool
     from app.tools.integration_tools import IntegrationCallTool, IntegrationListTool, IntegrationRunToolTool
+    from app.tools.media_tools import MediaAskTool
     from app.tools.memory_tools import KnowledgeQueryTool, MemorySaveTool, MemorySearchTool
     from app.tools.project_file_tools import ProjectFileReadTool, ProjectFileSearchTool
     from app.tools.code_tools import (
@@ -34,6 +35,7 @@ def _register_builtin_tools() -> None:
         CurrentDateTimeTool(),
         ProjectFileSearchTool(),
         ProjectFileReadTool(),
+        MediaAskTool(),
         MemorySearchTool(),
         MemorySaveTool(),
         KnowledgeQueryTool(),

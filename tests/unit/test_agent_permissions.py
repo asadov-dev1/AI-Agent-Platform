@@ -12,6 +12,7 @@ def test_research_agent_has_its_explicit_allow_list_without_calculator():
     assert research_agent.allowed_tool_ids == frozenset({
         "current_datetime", "project_file_search", "project_file_read",
         "memory_search", "knowledge_query", "memory_save", "http_fetch",
+        "web_search", "web_read", "media_ask",
     })
     assert "calculator" not in research_agent.allowed_tool_ids
 
@@ -58,7 +59,7 @@ async def test_unrestricted_agent_is_offered_all_tools():
 
     assert set(client.offered_tool_names) == {
         "calculator", "current_datetime", "project_file_search", "project_file_read",
-        "memory_search", "knowledge_query", "memory_save", "http_fetch", "web_search", "web_read", "browser", "integration_list", "integration_call", "integration_run_tool",
+        "memory_search", "knowledge_query", "memory_save", "media_ask", "http_fetch", "web_search", "web_read", "browser", "integration_list", "integration_call", "integration_run_tool",
         "code_search", "code_trace", "code_dependencies", "code_list_dir", "code_read_file", "code_grep",
         "code_write_file", "code_edit_file", "code_git_status", "code_run",
     }
