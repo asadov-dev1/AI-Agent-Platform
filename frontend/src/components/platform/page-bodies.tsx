@@ -6,6 +6,7 @@ import { getAgents, getModels } from '@/lib/api/catalog';
 import { getMe } from '@/lib/api/platform';
 import { useLoader } from '@/lib/use-loader';
 import { AdminBilling } from '@/components/platform/billing-admin';
+import { OpsPanel } from '@/components/platform/ops-panel';
 import { AdminPanel } from '@/components/platform/admin-panel';
 import { AgentsPanel } from '@/components/platform/agents-panel';
 import { EvaluationsPanel } from '@/components/platform/evaluations-panel';
@@ -38,6 +39,11 @@ export function AdminPageBody(): ReactElement {
     <>
       <AdminPanel />
       {me.data.permissions.includes('admin:billing:read') ? <AdminBilling /> : null}
+      {me.data.permissions.includes('admin:ops:read') ? (
+        <PanelPage title="Operations" description="Live service health, queues, workers, backups and alerting. Read from the operations API.">
+          <OpsPanel canWrite={me.data.permissions.includes('admin:ops:write')} />
+        </PanelPage>
+      ) : null}
     </>
   );
 }
