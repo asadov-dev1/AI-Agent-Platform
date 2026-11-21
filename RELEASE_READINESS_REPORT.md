@@ -1,6 +1,6 @@
 # Release Readiness Report
 
-Date: 2026-11-21 · Branch `main` · Evidence commits `5d181fc` … `bd76ff3`
+Date: 2026-11-21, updated 2026-11-22 · Branch `main` · Evidence commits `5d181fc` … `043c266`
 Feature freeze in effect: only reliability, security, recovery, integration and
 release-readiness work happened in this campaign.
 
@@ -97,9 +97,8 @@ manifest and `restore.sh` refusing a mismatched key (rc 2) before decrypting
 (`cb7c45f`, tests pass).
 **BLOCKED:** generating and storing a production key needs your approval and
 named custodians.
-**Finding:** several existing live backups in `../backups/` are **unencrypted and
-group-readable** (e.g. `aiagent_pre_platform_completion_20261115_224016.dump`,
-mode 664). Not changed.
+**Finding:** all existing live backups in `../backups/` are **unencrypted**, and one
+dump is mode 664. Full inventory and remediation plan in §13.5. Nothing was changed.
 
 ## 7. Sandbox C4 verification: PASS (development host, HEAD candidate image)
 
@@ -133,10 +132,10 @@ No AppArmor, kernel or host-service change was made.
 | Web (production build) — 14 Playwright specs against the isolated API | PASS | 14/14 |
 | PWA / offline cache unit tests | PASS (automated) | vitest 166/166 |
 | Desktop (Electron shell, Chromium sandbox on) against the isolated web | PASS (real launch) | 7/7 checks |
-| Desktop installers (AppImage/deb present in `clients/desktop/dist`, dated before this work) | NOT TESTED (not rebuilt or installed) |
+| Desktop installers | Linux deb: PASS after fix (§13.3); AppImage, Windows, macOS: see §13.3 |
 | Android | **BLOCKED**: Capacitor 7 needs JDK 21; host has 17. Unit tests 3/3 only. No device/emulator |
 | iOS | NOT TESTED (no macOS/Xcode) |
-| Browser extension | PASS (automated, 19/19); NOT TESTED in a real browser |
+| Browser extension | Chrome: PASS in a real browser (28/28); **Firefox: FAIL** (API blocked by CORS), see §13.2 |
 | Python SDK, CLI, MCP | PASS: 37 unit, real-HTTP E2E; auth, typed errors, outage + reconnect on the isolated stack 8/8 |
 | TypeScript SDK | PASS: 11 unit + real-HTTP E2E |
 
@@ -180,6 +179,221 @@ hid an import crash that made every 3.12 image fail to start (`4f20daa`). The
 repository has **no git remote**, so CI (pinned to 3.12) has never run on these
 commits.
 
+## 13. Final campaign (2026-11-21/22)
+
+Every run used disposable resources only: throwaway containers, the isolated
+`aiagent_e2e` API on 127.0.0.1:8110, throwaway users and temporary browser
+profiles. Nothing was pushed, published, deployed or restarted.
+**The host rebooted twice during the campaign.** Neither reboot was triggered by
+this work (journal boot `-1` ended without a clean shutdown at 00:10 on 2026-11-22;
+see §13.6).
+
+### 13.1 Python 3.12 CI readiness: PASS (local reproduction); coverage gap open
+
+`scripts/ci_local_backend.sh` (`043c266`) runs the `backend` job of `ci.yml`:
+`pgvector/pgvector:0.8.0-pg16` (the CI service image) and `redis:7-alpine` on an
+`--internal` Docker network, CI's placeholder env (never `.env`), and the repo
+mounted read-only into the Dockerfile `test` target (Python 3.12.15). Exit 0:
+
+| Step | Result |
+|---|---|
+| `ruff check --isolated --select E9,F63,F7 app tests scripts` (ruff 0.16.9) | All checks passed |
+| `bash -n` on `scripts/*.sh deploy/*.sh` | exit 0 |
+| `migration_gate.py --since bd76ff3` | 0 files screened, ok |
+| `alembic upgrade head && alembic check && alembic downgrade -4 && alembic upgrade head` | exit 0 |
+| `pytest tests migration_tests` | **1632 passed, 35 skipped**, 375 s |
+
+The 35 skips: all are **environment-dependent**; none is obsolete. They are re-run
+on the host (`. scripts/testenv.sh; pytest <the 5 files>`): **61 passed, 0 skipped**.
+
+| Tests | Count | Skip reason in the container | In GitHub CI as written |
+|---|---|---|---|
+| `test_restore_script.py` | 25 | no Docker CLI → image `ai-agent-platform-postgres:16-pgvector` not found | **would skip: the image is built only in the separate `images` job** |
+| `test_sandbox_node_runtime.py` | 7 | `node:20-slim` not present (tests never pull) | **would skip** |
+| `test_sandbox_orphan_reaper.py` (real-docker case) | 1 | no docker / `alpine` | **would skip** |
+| `test_ts_sdk_e2e.py` | 1 | needs node + built `sdks/typescript` | **would skip** (SDK not built in the job) |
+| `test_apparmor_deployment.py` (systemd-analyze) | 1 | no systemd-analyze | runs on ubuntu-latest |
+
+**Coverage gap:** about 34 tests would skip silently in hosted CI. `ci.yml` was
+**not** changed: the Node sandbox tests need the `docker-sandbox` AppArmor
+profile, which a hosted runner does not have, and a CI change cannot be checked
+here without a remote. Proposed (needs approval and a remote to verify): build
+the postgres image, pre-pull `node:20-slim`/`alpine`, build the TS SDK, and run
+with `-rs` so every skip is visible. Frontend, secrets-scan and images jobs were
+not reproduced (frontend gates already PASS in §12; gitleaks and trivy are not
+installed here). **NOT TESTED** on GitHub.
+
+### 13.2 Real browser extension verification
+
+Built with `cd extension && npm run build` (unit tests 20/20 after the fix).
+
+**Chrome: PASS.** `node extension/scripts/verify_chrome.mjs http://127.0.0.1:8110` →
+**28/28** on Chromium **156.0.8078.4** (Playwright `channel: chromium`; branded
+Google Chrome 156.0.8078.47 ignores `--load-extension`). Verified: MV3 worker
+loads; the shipped manifest has no static host permissions; device pairing →
+user approval → key redeemed into `chrome.storage.local`, never rendered; host
+access for exactly the typed origin, none for others; a non-granted origin's
+page can't be read without a gesture; the redaction preview removes the card
+number and API key; confirm → background → `POST /extension/actions` → the
+server stores only redacted text; side panel conversation thread + tasks; an
+unreachable platform shows an error banner and keeps the key; sign-out revokes
+on the server (old key → 401) and clears locally; a revoked key → 401 → key
+forgotten, banner persists.
+*Deviation:* headless automation cannot click Chromium's native permission bubble.
+The run therefore used a temporary copy that differs **only** by pre-granting the
+one loopback origin in `host_permissions`.
+**Defect found and fixed (`6d5b294`):** `load()` never returned `lastResult`, so the
+side panel showed **no** background errors or revocation notice. A regression test
+fails without the fix.
+The 28/28 run predates removing a debug line from the harness. It was not re-run
+after the reboot.
+
+**Firefox: FAIL.** `.venv/bin/python extension/scripts/verify_firefox.py
+http://127.0.0.1:8110` on Firefox **159.0** (snap, WebDriver BiDi, temporary add-on):
+7 checks pass, 1 fails. Passing: install, no static host permissions,
+`sidebar_action`, local redaction preview, side panel disconnected state.
+**Failing: the extension cannot reach the API.** Firefox applies CORS to the
+extension page. The API log shows the preflight
+`OPTIONS /api/v1/extension/pairing → 400`, and a plain `fetch` gets
+`NetworkError`. The backend's CORS allowlist contains no extension origin, and
+Firefox `moz-extension://` origins are random per install. Chrome works because
+it bypasses CORS when the extension holds host permission.
+**Fix needs a security decision (not made):** for example, a CORS rule scoped to
+the extension's Bearer-only routes that allows `^moz-extension://[0-9a-f-]{36}$`
+with `allow_credentials=False`.
+Blocked by this failure (**NOT TESTED** on Firefox): key redemption, submit, side
+panel data, sign-out, 401 handling.
+**NOT TESTED on both browsers:** a native context-menu click (automation cannot
+open browser menus), the permission prompt UI itself, and the real side-panel
+container (the panel document was loaded in a tab).
+
+### 13.3 Desktop release artifacts
+
+| Item | Status | Evidence |
+|---|---|---|
+| Linux build (electron 33.4.11, electron-builder 25.1.8) | PASS | deb + AppImage built for v0.1.0/v0.1.1 (verification builds, removed afterwards) |
+| Clean install on Ubuntu 22.04 (disposable container) | **FAIL → fixed** | deb `Depends` lacked `libgbm1`, `libasound2`, so the app could not start. Fixed in `0a8f71e`; rebuilt deb shows 0 unresolved libraries |
+| Launch (release config `https://chat.invalid.example`) | PASS | renderer target at that URL via the devtools endpoint (`--no-sandbox` in the container) |
+| Upgrade 0.1.0 → 0.1.1 in place | PASS | dpkg upgrade; `~/.config/AI Agent Platform` data preserved |
+| No auto-updater exists | finding | updates are package replacement only |
+| Uninstall (`apt purge`) | PASS | `/opt`, `/usr/bin` link, `.desktop` file and alternatives removed; per-user `~/.config` remains (expected) |
+| Sign-in inside the **packaged** app | NOT TESTED | packaged builds refuse `http` origins by design. A loopback test needs an https test origin with a trusted cert. Sign-in in the unpackaged shell: PASS (§9) |
+| AppImage launch | NOT TESTED | no signal within 60 s in the container |
+| v0.1.1 deb with default xz compression | FAIL (environment) | `fpm` killed with exit null while host swap was 3.8/4 GiB; it built with `-c.deb.compression=gz` |
+| Windows (nsis) | BLOCKED | no `wine`/`mono` on the host. Needs a Windows runner (or wine) and a code-signing certificate |
+| macOS (dmg) | BLOCKED | needs macOS with Xcode, an Apple Developer ID and notarization |
+
+### 13.4 Android: BLOCKED
+
+Required JDK: **21 exactly as a minimum** (`sourceCompatibility/targetCompatibility
+JavaVersion.VERSION_21` in `android/app/capacitor.build.gradle` and
+`@capacitor/android`; AGP 8.7.2, Gradle 8.11.1). Host: only OpenJDK 17
+(`/usr/lib/jvm/java-17-openjdk-amd64`); `~/.gradle/jdks` is empty; no `~/.jdks`.
+The SDK is present (`~/android-sdk`: platforms 32–37, build-tools 35.0.0, a
+system image).
+Attempted without touching the host: `docker pull eclipse-temurin:21-jdk` for a
+container build. **Failed twice** (`connection reset by peer` from the registry).
+Minimal environment, no system change: (a) retry that image and run
+`./gradlew assembleDebug` in it with the SDK mounted, or (b) unpack a Temurin 21
+tarball into a user directory and set `JAVA_HOME` for that one command. iOS: NOT
+TESTED (no macOS).
+
+### 13.5 Backup security audit (read-only; nothing changed)
+
+`../backups/` is `drwx------ ali:ali`. Group `ali` has no other members (the only
+uid ≥ 1000 is `ali`). **No file is reachable by another host user today**, so the
+exposure is latent. It becomes real if the directory mode changes, or if files
+are copied with their modes.
+
+| File | Bytes | Owner | Mode | Encrypted | SHA-256 (sidecar matches) |
+|---|---|---|---|---|---|
+| aiagent_pre_f3e4d5c6b7a8_20261114_125131.dump | 111793 | ali:ali | 600 | **no** (`PGDMP`) | b9d04e52…fa5ce0 ✓ |
+| aiagent_pre_a9c1e7d4b2f6_reconcile_20261114_200720.dump | 121938 | ali:ali | 600 | **no** | 3ad8f464…f21981 ✓ |
+| aiagent_pre_nodeverify_cleanup_20261114_212856.dump | 136992 | ali:ali | 600 | **no** | 38cf0cd3…8acfb ✓ |
+| aiagent_pre_c5d2a8f1e39b_20261115_171707.dump | 136505 | ali:ali | 600 | **no** | 58b01d9b…87818 ✓ |
+| aiagent_pre_platform_completion_20261115_224016.dump | 140172 | ali:ali | **664** | **no** | 73895833…e21b ✓ |
+| 5 × `*.dump.sha256` | 112–162 | ali:ali | 664 | n/a (checksums) | — |
+| `c4-scratch-tmpfs-20261114/` | 6 files, 152 KB | ali:ali | 644/664 | no; docs and source copies, no credentials found | — |
+| `frontend-dotgit-backup-20261115/` | 47 files, 103 KB | ali:ali | 644/664 | no; a `.git` directory | — |
+
+Remediation plan (needs approval; preserves recovery):
+1. Restore-test each dump into a scratch DB (`aiagent_backup_verify`) and record the result.
+2. `chmod 600` the 664 dump. `chmod -R go-rwx` the two directories (permissions only; contents unchanged).
+3. After the production key exists (§6), write **encrypted copies** with
+   `backup_crypt` beside the originals. Verify each copy decrypts and its checksum
+   matches, then restore-test the copy.
+4. Only then move the plaintext originals to protected offline storage, or destroy
+   them, under a written retention decision.
+
+### 13.6 Host resource pressure: OPEN (host decision); application contribution small
+
+Evidence: during this campaign, swap reached **3.8 of 4 GiB** (desktop packaging
+was killed) and **3.5 GiB** earlier. In boot `-1` there were **15** dockerd
+health-check timeouts, 0 OOM kills and 0 hung-task reports. Journal timestamps
+were written out of order (00:05 entries logged at 00:10), meaning the system
+stalled. The journal ends at 00:10 without a shutdown sequence, then the host
+rebooted at 00:12. Also logged: an NVMe **critical temperature warning** (smartd,
+00:02:55) and KVM guests (image-garden qemu) running.
+After the reboot, the 7 platform containers used about **430 MiB** in total.
+Largest processes: Chrome (several at 0.4–0.6 GB), Telegram (0.57 GB), Claude
+sessions (0.3–0.4 GB each).
+Application contributors (small; changing the live stack needs approval):
+- Base `docker-compose.yml` sets **no memory limits**; only the prod overlay does.
+- Each worker healthcheck starts a full `celery inspect ping` Python process
+  every **15 s** (two workers).
+- `CELERY_WORKER_CONCURRENCY` defaults to **8** prefork children per worker.
+
+Recommendations: on the dev host, run with the prod overlay limits, raise the
+healthcheck interval to 60 s, and lower concurrency to 2. Reduce or stop the KVM
+guests and large desktop apps during builds. Check the NVMe cooling. No swap,
+kernel, Docker or service change was made.
+
+### 13.7 Production deployment preparation (nothing built, pushed or restarted)
+
+- Deployed app images were all built **2026-11-16 13:34–13:42 +05** (base commit
+  `387aa19`). Since then: **102 commits**, 58 touching runtime inputs, **22
+  migrations** (live `a0b4c3d5e6f7` → head `c18a2e4f6b8d`).
+- **All five app images must be rebuilt** from the same Dockerfile `runtime`
+  target: `api`, `worker`, `beat`, `sandbox-worker`, `migrate`
+  (compose `ai-agent-platform-<service>:latest`; no explicit tag).
+  `0548c58` (reaper scope) needs `sandbox-worker`. `f1f920b` (alerts) needs `api`,
+  `worker` and `beat`. `4f20daa` (3.12 import crash) is needed by every image.
+  `ai-agent-platform-postgres:16-pgvector`: `deploy/postgres` unchanged → no
+  rebuild. `redis:7-alpine` and `tecnativa/docker-socket-proxy:v0.5.0` are pinned
+  upstream images.
+- **`a847352` is frontend-only.** The frontend is not in any compose file, so its
+  deployment path must be confirmed separately (Next build with `NEXT_PUBLIC_API_URL`).
+- **Traceability gap:** images carry no `org.opencontainers.image.revision`
+  label. Tag release images with the commit (for example `:043c266`) and not only `:latest`.
+- Env: 21 keys added to `.env.example` since the deployed build are absent from
+  the live `.env`. The rollback drill (§5) showed the candidate starts with the
+  unchanged env file (defaults apply). Set explicitly: `SANDBOX_INSTANCE_ID`
+  (unique per deployment sharing a Docker host), and `BACKUP_STATUS_FILE` plus a
+  scheduled `backup.sh` (otherwise `f1f920b` raises the backup-unconfigured alert
+  by design).
+- Health dependencies: `migrate` waits for postgres and redis healthy; `api`,
+  `worker`, `beat` and `sandbox-worker` wait for `migrate` to complete;
+  `sandbox-worker` also waits for `docker-socket-proxy` healthy.
+
+**Deployment sequence** (each step needs approval, in a maintenance window if
+`memories` > ~200k rows, §4):
+1. Read-only row counts (`pg_class`) on production.
+2. Verified pre-deploy backup, encrypted with the production key (§6).
+3. Load and verify the AppArmor profile on the target host
+   (`scripts/c4_worker_verify.sh`).
+4. `scripts/deploy.sh --env-file <prod env> --compose "-f docker-compose.yml -f docker-compose.prod.yml" --dry-run`, then the real run. It handles snapshot tags, build,
+   migrate, API (`/ready`), workers, beat and sandbox-worker in turn, with
+   automatic rollback.
+5. Deploy the frontend build containing `a847352`.
+6. Post-deploy checks: `/ready`, alembic at head, a reaper pass with the
+   `sandbox_reaper_stale` alert clear, and a backup status file written.
+
+**Rollback checklist:** `deploy.sh` snapshot tags exist before the build. Image
+rollback without a DB downgrade was drilled (§5, API only). Workers, beat and
+sandbox-worker rollback is NOT TESTED. Restore rollback from the pre-deploy backup
+was drilled (§5). Writes made after the backup are lost by design. Keep the
+previous frontend build for a revert.
+
 ---
 
 ## Prioritised release blockers
@@ -193,8 +407,8 @@ commits.
 3. **No production backup key / no encrypted, scheduled, monitored live backups.**
    Provision the key per `docs/BACKUP_KEY_LIFECYCLE.md`, schedule `backup.sh`, and set
    `BACKUP_STATUS_FILE`. Needs approval.
-4. **Existing live backups are unencrypted and group-readable** (`../backups/`).
-   Restrict permissions or move them to protected storage. Needs approval.
+4. **Existing live backups are unencrypted** (`../backups/`; one dump is mode 664,
+   latent because the directory is 0700). Remediation plan in §13.5. Needs approval.
 5. **Deployed images predate the fixes:** the reaper is not deployment-scoped, and
    there is no reaper or backup-unconfigured alerting. The 3.12 import fix matters
    for any new build. Build, then deploy via `scripts/deploy.sh` in a window. Needs
@@ -205,6 +419,12 @@ commits.
    toolchain. No device testing.
 8. C4 scope is the development host and the candidate image only. Any production
    host must repeat `scripts/c4_worker_verify.sh` after loading the profile there.
+
+9. **Firefox extension cannot reach the API** (CORS, §13.2). Needs a CORS policy decision.
+10. **Hosted CI would silently skip about 34 Docker-dependent tests** (§13.1).
+11. Windows/macOS installers: no toolchains or signing identities (§13.3). Packaged
+    desktop sign-in is untested.
+12. Host instability: an unclean stall and reboot, plus an NVMe temperature warning (§13.6).
 
 ## Commands to reproduce (all disposable / isolated)
 
@@ -218,4 +438,7 @@ scripts/e2e_stack.sh up && scripts/e2e_stack.sh seed
   (cd frontend && E2E_API_URL=http://127.0.0.1:8110 PLAYWRIGHT_PROD=1 npx playwright test)
   .venv/bin/python scripts/sdk_reconnect_check.py http://127.0.0.1:8110
 scripts/e2e_stack.sh down
+scripts/ci_local_backend.sh                          # ci.yml backend job on 3.12
+node extension/scripts/verify_chrome.mjs http://127.0.0.1:8110          # stack up
+.venv/bin/python extension/scripts/verify_firefox.py http://127.0.0.1:8110
 ```
