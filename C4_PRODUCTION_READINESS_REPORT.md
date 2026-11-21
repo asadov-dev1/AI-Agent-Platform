@@ -225,3 +225,25 @@ Still open:
 - No adversarial escape testing beyond the probes above.
 - The loaded policy text was not compared against the repository profile.
 - The browser runtime was not exercised.
+
+### Worker death mid-job (T4, added 2026-11-21; full run exit 0, 26 PASS)
+
+`docker kill -s KILL` of the sandbox-worker while a Node busy-loop job (timeout
+5 s) was running:
+
+- After the kill the row stays `running` and the container keeps running past
+  its timeout. The dead worker can no longer enforce it, which is the orphan
+  case the reaper exists for.
+- On a replacement worker, the task is redelivered (`task_acks_late`,
+  `task_reject_on_worker_lost`), and **no second container is started**: the
+  redelivery sees a non-`queued` row and does nothing.
+- After timeout + grace (60 s), a reaper pass fails the row (with a
+  `sandbox_failed` event) and removes the orphaned container. Worker log:
+  `{'rows_failed': 1, 'containers_removed': 1, 'workspaces_removed': 0, 'errors': 0}`.
+- The workspace (the user's submitted files) is removed by age, once it is
+  older than `SANDBOX_MAX_TIMEOUT_SECONDS` (300) + grace. This was observed.
+  Until then, up to about 6 minutes after a worker death, it stays on the host
+  under the private workspace root (0700).
+
+A first version of the drill had a race (Celery `.get()` returns at once
+without a result backend). The drill now polls the observable outcome.

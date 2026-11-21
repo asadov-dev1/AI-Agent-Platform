@@ -80,10 +80,14 @@ q "insert into users (username, password_hash, is_active, role) values ('c4_user
    insert into workspaces (owner_id, name) select id, 'c4' from users;
    insert into projects (workspace_id, owner_id, name) select w.id, w.owner_id, 'c4' from workspaces w;
    alter sequence sandboxes_id_seq restart with 2000000000;" >/dev/null || die "seed"
-docker run -d --name "$ID-worker" --network "$NET" --label purpose=c4-verify --env-file "$WORK/env" \
-  -v "$WSROOT:$WSROOT" --user 1000:1000 "$IMG" \
-  python -m celery -A app.workers.celery_app.celery_app worker -Q sandbox --loglevel=info --concurrency 3 >/dev/null
-for _ in $(seq 60); do docker logs "$ID-worker" 2>&1 | grep -q "ready\." && break; sleep 1; done
+start_worker() {
+  docker rm -f "$ID-worker" >/dev/null 2>&1
+  docker run -d --name "$ID-worker" --network "$NET" --label purpose=c4-verify --env-file "$WORK/env" \
+    -v "$WSROOT:$WSROOT" --user 1000:1000 "$IMG" \
+    python -m celery -A app.workers.celery_app.celery_app worker -Q sandbox --loglevel=info --concurrency 3 >/dev/null
+  for _ in $(seq 60); do docker logs "$ID-worker" 2>&1 | grep -q "ready\." && break; sleep 1; done
+}
+start_worker
 docker logs "$ID-worker" 2>&1 | grep -q "ready\." && note PASS "sandbox-worker ready (Celery, queue sandbox, via socket proxy)" || { docker logs "$ID-worker" 2>&1 | tail -15; die "worker start"; }
 
 new_sandbox() {  # <runtime> <timeout_s> <code-file> [status] -> id
@@ -177,14 +181,49 @@ S5=$(new_sandbox node 5 "$WORK/dummy.js" running)                   # row abando
 q "update sandboxes set started_at = now() - interval '10 minutes', updated_at = now() - interval '10 minutes' where id=$S5" >/dev/null
 echo "      waiting 70 s: the abandoned container must be older than timeout (5 s) + grace (60 s)"
 sleep 70
-docker exec "$ID-worker" python -c "from app.workers.tasks import reap_orphan_sandboxes as r; print(r.apply_async(queue='sandbox').get(timeout=60))" > "$WORK/reap.out" 2>&1
-echo "      reaper report: $(tail -1 "$WORK/reap.out")"
+# No result backend in this stack: enqueue, then poll the observable outcome.
+docker exec "$ID-worker" python -c "from app.workers.tasks import reap_orphan_sandboxes as r; r.apply_async(queue='sandbox')" >/dev/null 2>&1
+for _ in $(seq 45); do [ -z "$(docker ps -aq --filter "name=^/$ORPHAN$")" ] && [ "$(status_of "$S5")" = failed ] && break; sleep 1; done
+echo "      worker log: $(docker logs "$ID-worker" 2>&1 | grep -o 'reap_orphan_sandboxes\[[^]]*\] succeeded[^}]*}' | tail -1)"
 [ -z "$(docker ps -aq --filter "name=^/$ORPHAN$")" ] && note PASS "T3 abandoned container removed by the reaper" || note FAIL "T3 abandoned container still present"
 [ "$(docker inspect -f '{{.State.Running}}' "$C3" 2>/dev/null)" = true ] && [ "$(status_of "$S3")" = running ] && note PASS "T3 active worker job untouched (container running, row running)" || note FAIL "T3 active job disturbed ($(status_of "$S3"))"
 [ "$(docker inspect -f '{{.State.Running}}' "$OTHER" 2>/dev/null)" = true ] && note PASS "T3 other deployment's same-id container untouched (instance scoping)" || note FAIL "T3 other deployment's container removed"
 [ "$(docker inspect -f '{{.State.Running}}' "$UNREL" 2>/dev/null)" = true ] && note PASS "T3 unrelated container untouched" || note FAIL "T3 unrelated container removed"
 [ "$(status_of "$S5")" = failed ] && note PASS "T3 abandoned 'running' row failed by the reaper" || note FAIL "T3 abandoned row status $(status_of "$S5")"
 docker rm -f "$OTHER" >/dev/null 2>&1
+
+echo "== T4 worker killed (SIGKILL) mid-job: redelivery is a no-op, reaper recovers row/container/workspace"
+echo 'while (true) {}' > "$WORK/busy.js"
+S6=$(new_sandbox node 5 "$WORK/busy.js"); enqueue "$S6"
+for _ in $(seq 60); do C6=$(containers_of "$S6"); [ -n "$C6" ] && [ "$(docker inspect -f '{{.State.Running}}' "$C6" 2>/dev/null)" = true ] && break; sleep 0.5; done
+[ -n "${C6:-}" ] || die "T4 job container never started"
+sleep 1; docker kill -s KILL "$ID-worker" >/dev/null
+sleep 8   # well past the 5 s timeout the dead worker can no longer enforce
+[ "$(status_of "$S6")" = running ] && [ "$(docker inspect -f '{{.State.Running}}' "$C6" 2>/dev/null)" = true ] \
+  && note PASS "T4 after SIGKILL: row stuck 'running', container still running past its timeout (orphan created)" \
+  || note FAIL "T4 unexpected state after kill: row $(status_of "$S6")"
+start_worker; sleep 5
+docker logs "$ID-worker" 2>&1 | grep -q "ready\." && note PASS "T4 replacement worker ready" || die "T4 worker restart"
+[ "$(containers_of "$S6" | wc -l)" = 1 ] && note PASS "T4 redelivered task did not start a second container (no duplicate execution)" \
+  || note FAIL "T4 containers for $S6: $(containers_of "$S6" | paste -sd' ')"
+echo "      waiting 62 s for timeout (5 s) + grace (60 s)"
+sleep 62
+docker exec "$ID-worker" python -c "from app.workers.tasks import reap_orphan_sandboxes as r; r.apply_async(queue='sandbox')" >/dev/null 2>&1
+for _ in $(seq 30); do [ "$(status_of "$S6")" = failed ] && [ -z "$(docker ps -aq --filter "name=^/$C6$")" ] && break; sleep 1; done
+[ "$(status_of "$S6")" = failed ] && note PASS "T4 stuck row failed by the reaper" || note FAIL "T4 row status $(status_of "$S6")"
+[ -z "$(docker ps -aq --filter "name=^/$C6$")" ] && note PASS "T4 orphaned container removed" || note FAIL "T4 container $C6 still present"
+# Workspaces are reaped by age (SANDBOX_MAX_TIMEOUT_SECONDS 300 + grace 60): a directory
+# cannot be mapped to a live timeout safely, so the reaper uses the maximum.
+W6=$(ls -d "$WSROOT"/sandbox_${S6}_* 2>/dev/null | head -1)
+if [ -n "$W6" ]; then
+  AGE=$(( $(date +%s) - $(stat -c %Y "$W6") ))
+  note INFO "T4 workspace kept by design after the row/container recovery (age ${AGE}s < 360s)"
+  [ "$AGE" -lt 365 ] && { echo "      waiting $((365 - AGE)) s for the workspace age threshold"; sleep $((365 - AGE)); }
+  docker exec "$ID-worker" python -c "from app.workers.tasks import reap_orphan_sandboxes as r; r.apply_async(queue='sandbox')" >/dev/null 2>&1
+  for _ in $(seq 30); do [ -d "$W6" ] || break; sleep 1; done
+fi
+[ -z "$(ls -A "$WSROOT" | grep "^sandbox_${S6}_")" ] && note PASS "T4 orphaned workspace removed once older than 300 s + grace" || note FAIL "T4 workspace left: $(ls "$WSROOT")"
+[ "$(q "select count(*) from sandbox_events where sandbox_id=$S6 and event_type='sandbox_failed'")" -ge 1 ] && note PASS "T4 sandbox_failed event recorded" || note FAIL "T4 no failure event"
 
 summary
 ! printf '%s\n' "${RESULTS[@]}" | grep -q '^FAIL'
