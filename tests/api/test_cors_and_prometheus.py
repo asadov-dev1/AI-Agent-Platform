@@ -24,6 +24,23 @@ async def test_preflight_allows_every_method_the_api_serves(client, method):
     assert method in response.headers["access-control-allow-methods"]
 
 
+async def test_preflight_allows_idempotency_key_on_upload(client):
+    # The web client sends Idempotency-Key on file uploads and refunds; a
+    # preflight that omits it makes the browser fail with "Failed to fetch".
+    if ORIGIN not in get_settings().cors_allowed_origins:
+        pytest.skip("CORS_ALLOWED_ORIGINS does not include the dev origin in this environment")
+    response = await client.options(
+        "/api/v1/projects/1/files",
+        headers={
+            "Origin": ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,idempotency-key",
+        },
+    )
+    assert response.status_code == 200
+    assert "idempotency-key" in response.headers["access-control-allow-headers"].lower()
+
+
 async def test_preflight_rejects_unknown_origin(client):
     response = await client.options(
         "/api/v1/workspaces/1",

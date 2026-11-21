@@ -28,7 +28,9 @@ def test_round_trip_across_chunk_boundaries(size):
     data = os.urandom(size)
     blob = _enc(data)
     assert _dec(blob) == data
-    assert data not in blob or size == 0
+    # A short plaintext occurs in random ciphertext by chance (one byte in
+    # a ~50-byte blob: ~18%), so the leak check is only meaningful from 16 bytes.
+    assert size < 16 or data not in blob
 
 
 def test_ciphertext_is_randomised_and_plaintext_hidden():

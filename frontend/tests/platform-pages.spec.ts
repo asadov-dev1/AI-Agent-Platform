@@ -43,8 +43,14 @@ test('platform pages render without hydration errors; upload round-trip works', 
   await page.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('New project name').fill('PW project');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  await expect(page.getByText('PW project').first()).toBeVisible({ timeout: 15000 });
+  // Scope to the page region: the header workspace switcher also lists the
+  // project as a (hidden) <option>, which precedes it in DOM order.
+  await expect(
+    page.getByRole('region', { name: 'Workspaces & projects' }).getByText('PW project').first(),
+  ).toBeVisible({ timeout: 15000 });
   await page.goto('/files');
+  // Wait until the project's file list has loaded (input enabled, panel settled).
+  await expect(page.getByText('No files in this project yet.')).toBeVisible({ timeout: 15000 });
   await page.setInputFiles('#file-input', { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('browser upload kestrel') });
   await expect(page.getByRole('cell', { name: 'note.txt' })).toBeVisible({ timeout: 15000 });
   await expect(page.getByText('ready')).toBeVisible({ timeout: 20000 });
