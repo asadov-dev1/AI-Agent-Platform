@@ -177,3 +177,84 @@ container, internal network, tmpfs). The stack's `postgres` service and the
 
 Procedure, per-migration downgrade risks and full evidence:
 `docs/DATABASE_RECOVERY_RUNBOOK.md`.
+
+## 7. Scale rehearsal and lock measurement, live revision → head (2026-11-21, disposable)
+
+Tool: `scripts/migration_rehearsal/rehearse.sh <rows> --per-step --interrupt`
+(own pgvector server, `--internal` network, no published port, data on a labelled
+Docker volume, `--memory 1g`; removes everything on exit). The DB is migrated to
+the **live revision `a0b4c3d5e6f7`** (read from the live `alembic_version`,
+read-only), seeded by `seed_a0b4c3d5e6f7.sql` (every table the chain touches,
+including rows the backfills match), then upgraded to `c18a2e4f6b8d` in **one
+transaction, exactly as production** (`env.py`), while `write_probe.py` writes
+to 11 hot tables every 50 ms.
+
+Production size is unknown. The live development database is 12 MB
+(`pg_class` estimates: `refresh_tokens` 130 rows, `sandboxes` 6).
+
+### Results (all three scales: exit 0)
+
+| rows in `memories` / `refresh_tokens` / `audit_logs` (others ÷10) | 10 k | 100 k | 1 M |
+|---|---|---|---|
+| DB size after seed | 22 MB | 129 MB | 1170 MB |
+| Full chain, one transaction | 1.1 s | 3.0 s | **31.6 s** |
+| `a7c1d9e2b4f6` alone (memories) | 0.2 s | 1.9 s | **23.3 s** |
+| Next slowest step | `f7c9` 0.08 s | — | `f7c9` 0.43 s, `b2d1` 0.21 s |
+| Worst write latency: `memories`, `workspaces`, `sandboxes`, `workflow_runs`, `tool_approvals` | 0.6 s | 2.4 s | **31.0 s** |
+| Worst write latency: `refresh_tokens` insert / select, `project_files`, `workflows` | 0.2 s | 0.4 s | 0.8 s |
+| `audit_logs` insert / `messages` insert | 0.06 / 0.03 s | 0.14 / 0.01 s | 0.41 / 0.05 s |
+
+Validation passed at every scale: head revision; no table lost rows (31 → 100
+tables); no invalid index; every constraint validated; `pg_dump -s` **identical**
+to a from-empty head database; `alembic check` clean; all 99 ORM models
+selectable; `memories` backfills (`scope`, `certainty`) correct on every row.
+
+Interruption, at every scale: SIGKILL of the alembic process, and
+`pg_terminate_backend` of its connection, mid-chain (while it was working on
+`memories`). In every case locks were released within 0.2 s, the revision stayed
+`a0b4c3d5e6f7`, `pg_dump -s` was byte-identical to before, and a rerun reached
+head. This closes the runbook's previously UNTESTED "process killed mid-run".
+
+### Locking analysis
+
+Because the whole chain is one transaction, **every lock is held until the final
+commit**. The time a table is blocked is from its first lock to the end of the
+chain, not just its own step:
+
+| Table | Lock taken by | Effect during the chain |
+|---|---|---|
+| `tool_approvals`, `workflow_runs` | `b1c5`, `c2d6` (ALTER COLUMN, ADD COLUMN: ACCESS EXCLUSIVE) | **reads and writes blocked for the whole chain** |
+| `sandboxes` | `f5a9` new FK `code_* → sandboxes` (SHARE ROW EXCLUSIVE) | writes blocked for the whole chain |
+| `memories` | `a7c1`: 11 columns, two UPDATE backfills (≈83 % of rows rewritten), CHECKs, 3 non-concurrent indexes, FK | reads and writes blocked for the whole chain; it is also most of the chain's run time |
+| `workspaces` | `a7c1` FK `memories.workspace_id → workspaces` | writes blocked from `a7c1` on |
+| `refresh_tokens`, `project_files` | `b2d1` (late in the chain) | blocked ≈ the last second only |
+| `audit_logs`, `workspaces` columns | `f7c9` (late) | short |
+
+Run time scales linearly with `memories` size (about 23 µs per row for `a7c1`).
+
+### Which migrations need a maintenance window
+
+- **`a7c1d9e2b4f6` sets the window.** With `memories` up to about 100 k rows, the
+  whole chain blocks the tables above for about 3 s; a normal deploy is
+  acceptable. At about 1 M rows it is about 30 s (≈ 3 s per 100 k rows), during
+  which agent memory, sandbox, workflow-run and tool-approval requests hang.
+  `deploy.sh` migrates while the old code is still serving, so those requests
+  would time out. **Above about 200 k `memories` rows, deploy in a maintenance
+  window with writers stopped** (runbook §4.1 step 1).
+- The `env.py` lock timeout (10 s) protects the migration from waiting behind
+  long queries; it does **not** limit how long the migration blocks others.
+- No step needs a safer implementation at ≤ 100 k rows. A safer implementation
+  of `a7c1` (batched backfill, `CREATE INDEX CONCURRENTLY`, `NOT VALID` + `VALIDATE`
+  constraints, per-revision transactions) would mean changing an
+  already-written migration, or giving up the chain's all-or-nothing behaviour.
+  That is a decision to make once the production row count is known; nothing
+  was changed.
+- Migration history and constraint names were not changed.
+
+### Remaining unknowns
+
+- Production row counts (first step of the production rehearsal: `select
+  relname, reltuples from pg_class` on the production DB, read-only).
+- Real production row distributions (`memories.project_id`/`source`), which
+  drive the backfills; the seed uses 50 % / 33 %.
+- I/O on production storage (the rehearsal used local NVMe).
