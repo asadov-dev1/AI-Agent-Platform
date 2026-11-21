@@ -37,8 +37,9 @@ if [ -n "${BACKUP_KEY_FILE:-}" ]; then
   ENCRYPT=("$PY" -m app.maintenance.backup_crypt encrypt --key-file "$BACKUP_KEY_FILE")
   DECRYPT=("$PY" -m app.maintenance.backup_crypt decrypt --key-file "$BACKUP_KEY_FILE")
   EXT=".enc"; ENCRYPTED=true
+  KEY_ID="$("$PY" -m app.maintenance.backup_crypt keyid --key-file "$BACKUP_KEY_FILE")"
 elif [ "${BACKUP_ALLOW_UNENCRYPTED:-0}" = "1" ] && [ "${ENVIRONMENT:-development}" != "production" ]; then
-  echo "backup: WARNING writing UNENCRYPTED backup (development only)" >&2; ENCRYPTED=false
+  echo "backup: WARNING writing UNENCRYPTED backup (development only)" >&2; ENCRYPTED=false; KEY_ID=""
 else
   echo "backup: BACKUP_KEY_FILE is required (set BACKUP_ALLOW_UNENCRYPTED=1 for development only)" >&2; exit 2
 fi
@@ -69,7 +70,7 @@ fi
 # 4. manifest + status (only reached when every verification passed)
 NOW=$(date +%s)
 cat > "$SET.manifest.json" <<JSON
-{"created_at_epoch": $NOW, "created_at": "$TS", "encrypted": $ENCRYPTED, "alembic_version": "$ALEMBIC",
+{"created_at_epoch": $NOW, "created_at": "$TS", "encrypted": $ENCRYPTED, "key_id": "$KEY_ID", "alembic_version": "$ALEMBIC",
  "dump": "$(basename "$DUMP")", "dump_bytes": $(stat -c %s "$DUMP"), "dump_sha256": "$(cut -d' ' -f1 "$DUMP.sha256")",
  "files": $FILES_JSON, "format": "AIBK1-aes256gcm-scrypt"}
 JSON

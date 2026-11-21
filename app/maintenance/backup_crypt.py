@@ -12,8 +12,16 @@ logs). Streams, so multi-GB dumps never sit in memory or as plaintext on disk.
     python -m app.maintenance.backup_crypt decrypt --key-file K  < in.enc > plain
     python -m app.maintenance.backup_crypt check   --key-file K  < in.enc      # exit 0 if authentic
     python -m app.maintenance.backup_crypt genkey  PATH                         # new random key file (0600)
+    python -m app.maintenance.backup_crypt keyid   --key-file K                # non-secret key fingerprint
+
+The key id (HMAC-SHA256 of a fixed label under the passphrase, 16 hex chars) is
+recorded in each backup manifest so that, after rotation, the right key for a
+set can be identified without trial decryption. It reveals nothing usable about
+the passphrase.
 """
 import argparse
+import hashlib
+import hmac
 import os
 import struct
 import sys
@@ -44,6 +52,10 @@ def load_passphrase(path: str) -> bytes:
     if len(data) < MIN_PASSPHRASE_BYTES:
         raise BackupCryptError(f"key file must contain at least {MIN_PASSPHRASE_BYTES} bytes")
     return data
+
+
+def key_id(passphrase: bytes) -> str:
+    return hmac.new(passphrase, b"aiagent-backup-key-id-v1", hashlib.sha256).hexdigest()[:16]
 
 
 def _derive(passphrase: bytes, salt: bytes) -> bytes:
@@ -109,7 +121,7 @@ def decrypt_stream(src: BinaryIO, dst: BinaryIO | None, passphrase: bytes) -> in
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("command", choices=["encrypt", "decrypt", "check", "genkey"])
+    parser.add_argument("command", choices=["encrypt", "decrypt", "check", "genkey", "keyid"])
     parser.add_argument("path", nargs="?", help="genkey: where to write the new key file")
     parser.add_argument("--key-file")
     args = parser.parse_args(argv)
@@ -125,6 +137,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.key_file:
             raise BackupCryptError("--key-file is required")
         pw = load_passphrase(args.key_file)
+        if args.command == "keyid":
+            print(key_id(pw))
+            return 0
         src, dst = sys.stdin.buffer, sys.stdout.buffer
         if args.command == "encrypt":
             encrypt_stream(src, dst, pw)

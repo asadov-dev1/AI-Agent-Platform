@@ -83,6 +83,15 @@ resolve_set() {
     DUMP="$DUMP.enc"; FILES="$FILES.enc"
     [ -n "${BACKUP_KEY_FILE:-}" ] || RC=2 die "BACKUP_KEY_FILE is required for an encrypted backup"
     DECRYPT=("$PY" -m app.maintenance.backup_crypt decrypt --key-file "$BACKUP_KEY_FILE")
+    # Sets written since key ids were introduced record which key encrypted them.
+    if [ -f "$base.manifest.json" ]; then
+      local want have
+      want=$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1])).get("key_id") or "")' "$base.manifest.json")
+      if [ -n "$want" ]; then
+        have=$("$PY" -m app.maintenance.backup_crypt keyid --key-file "$BACKUP_KEY_FILE") || RC=2 die "cannot read BACKUP_KEY_FILE"
+        [ "$want" = "$have" ] || RC=2 die "wrong key: set was encrypted with key id $want, BACKUP_KEY_FILE has key id $have"
+      fi
+    fi
   fi
   [ -f "$DUMP" ] || RC=2 die "no dump found for $1"
 }

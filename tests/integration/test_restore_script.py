@@ -446,3 +446,28 @@ def test_encrypted_set_interrupted_during_extraction(backup_set, tmp_path):
     assert p.returncode == 143, err
     assert not dest.exists()
     assert not list((tmp_path / "int").glob(".restore_stage.*"))
+
+
+def test_manifest_key_id_selects_the_right_key(backup_set, tmp_path):
+    """After rotation the manifest's key_id names the key; a different key is refused up front."""
+    import json
+    keys = []
+    for name in ("old.key", "new.key"):
+        k = tmp_path / name
+        subprocess.run([sys.executable, "-m", "app.maintenance.backup_crypt", "genkey", str(k)], cwd=REPO, check=True,
+                       capture_output=True)
+        keys.append(k)
+    kid = subprocess.run([sys.executable, "-m", "app.maintenance.backup_crypt", "keyid", "--key-file", str(keys[0])],
+                         cwd=REPO, check=True, capture_output=True, text=True).stdout.strip()
+    d = tmp_path / "enc"; d.mkdir(); base = d / backup_set.name
+    for suffix in (".dump", ".files.tar.gz"):
+        with open(f"{backup_set}{suffix}", "rb") as src, open(f"{base}{suffix}.enc", "wb") as dst:
+            subprocess.run([sys.executable, "-m", "app.maintenance.backup_crypt", "encrypt", "--key-file", str(keys[0])],
+                           cwd=REPO, stdin=src, stdout=dst, check=True)
+        _write_sha(Path(f"{base}{suffix}.enc"))
+    Path(f"{base}.manifest.json").write_text(json.dumps({"key_id": kid, "encrypted": True}))
+    wrong = run("files", str(base), str(tmp_path / "w"), env={"BACKUP_KEY_FILE": str(keys[1])})
+    assert wrong.returncode == 2 and f"encrypted with key id {kid}" in wrong.stderr, wrong.stderr
+    assert not (tmp_path / "w").exists()
+    right = run("files", str(base), str(tmp_path / "r"), env={"BACKUP_KEY_FILE": str(keys[0])})
+    assert right.returncode == 0, right.stderr

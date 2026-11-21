@@ -77,3 +77,13 @@ def test_cli_genkey_encrypt_decrypt_check(tmp_path):
     assert enc.returncode == 0 and run("check", "--key-file", str(key), inp=enc.stdout).returncode == 0
     assert run("decrypt", "--key-file", str(key), inp=enc.stdout).stdout == b"pg_dump bytes"
     assert run("check", "--key-file", str(key), inp=enc.stdout[:-3]).returncode == 1
+
+
+def test_key_id_is_stable_distinct_and_not_the_key(tmp_path):
+    from app.maintenance.backup_crypt import key_id, main
+    a, b = b"a" * 48, b"b" * 48
+    assert key_id(a) == key_id(a) and key_id(a) != key_id(b)
+    assert len(key_id(a)) == 16 and a.hex()[:16] != key_id(a)
+    k = tmp_path / "k"
+    assert main(["genkey", str(k)]) == 0
+    assert main(["keyid", "--key-file", str(k)]) == 0
