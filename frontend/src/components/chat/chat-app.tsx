@@ -8,7 +8,7 @@ import { useAuth } from '@/components/providers/auth-provider';
 import { createConversation, listConversations } from '@/lib/api/conversations';
 import { listMessages, sendMessage } from '@/lib/api/messages';
 import { subscribeToMessageStream } from '@/lib/sse/message-stream';
-import { getModels, getAgents } from '@/lib/api/catalog';
+import { useChatCatalogs } from '@/lib/use-chat-catalogs';
 import { createSandbox, listSandboxes, getSandboxEvents, terminateSandbox } from '@/lib/api/sandbox';
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
 import { MessageItemComponent } from '@/components/chat/message-item';
@@ -19,7 +19,7 @@ import { useSpeechPlayback, useVoiceRecorder } from '@/components/chat/use-voice
 import { MediaPrivacy, MediaTools } from '@/components/chat/media-tools';
 import type { FileItem } from '@/types/platform';
 import { listExecutionEvents } from '@/lib/api/executions';
-import type { ConversationItem, MessageItem, ModelCatalogEntry, AgentCatalogEntry, ExecutionEventItem, SandboxItem, SandboxEventItem } from '@/types/api';
+import type { ConversationItem, MessageItem, ExecutionEventItem, SandboxItem, SandboxEventItem } from '@/types/api';
 
 function mergeConversationList(existing: ConversationItem[], incoming: ConversationItem[]): ConversationItem[] {
   const next = new Map<number, ConversationItem>();
@@ -79,10 +79,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   useEffect(() => { messageMapRef.current = messageMap; }, [messageMap]);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [hasMoreConversations, setHasMoreConversations] = useState(true);
-  const [models, setModels] = useState<ModelCatalogEntry[]>([]);
-  const [agents, setAgents] = useState<AgentCatalogEntry[]>([]);
-  const [isLoadingModels, setIsLoadingModels] = useState(false);
-  const [isLoadingAgents, setIsLoadingAgents] = useState(false);
+  const { models, agents, isLoading: isLoadingCatalogs } = useChatCatalogs();
 
   // Sandbox execution state
   const [sandboxes, setSandboxes] = useState<SandboxItem[]>([]);
@@ -96,19 +93,6 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [sandboxFiles, setSandboxFiles] = useState<Record<string, string>>({});
   const [sandboxEnvironment, setSandboxEnvironment] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let mounted = true;
-    async function loadCatalogs() {
-      if (mounted) { setIsLoadingModels(true); setIsLoadingAgents(true); }
-      try {
-        const [m, a] = await Promise.all([getModels(requestAuthenticated), getAgents(requestAuthenticated)]);
-        if (mounted) { setModels(m); setAgents(a); setIsLoadingModels(false); setIsLoadingAgents(false); }
-      } catch { if (mounted) { setIsLoadingModels(false); setIsLoadingAgents(false); } }
-    }
-    loadCatalogs();
-    return () => { mounted = false; };
-  }, [isAuthenticated, requestAuthenticated]);
 
   // Files of the selected project that can be attached to a message.
   useEffect(() => {
@@ -180,13 +164,10 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     catch (error) { setMessageError(error instanceof Error ? error.message : 'Could not cancel the execution.'); }
   }, [requestAuthenticated, activeExecutionId]);
 
-  const modelSelect = isLoadingModels
-    ? <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled><option value="">Loading models…</option></select>
-    : <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model"><option value="">Auto model</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
+  // One stable element each: swapping in a separate "Loading…" select remounted it (flicker, lost focus).
+  const modelSelect = <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading models…' : 'Auto model'}</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
 
-  const agentSelect = isLoadingAgents
-    ? <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled><option value="">Loading agents…</option></select>
-    : <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent"><option value="">Any agent</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
+  const agentSelect = <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading agents…' : 'Any agent'}</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
 
   const getModelDisplayName = useCallback((id: string) => { const m = models.find(m => m.model_id === id); return m?.display_name ?? id; }, [models]);
   const getAgentDisplayName = useCallback((id: string) => { const a = agents.find(a => a.agent_id === id); return a?.display_name ?? id; }, [agents]);
