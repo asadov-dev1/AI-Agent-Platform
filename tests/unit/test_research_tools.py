@@ -21,11 +21,13 @@ def test_tools_registered_with_expected_risk_and_no_approval():
     search, read = registry.get("web_search"), registry.get("web_read")
     assert search.risk_level.value == "low" and read.risk_level.value == "medium"
     assert not search.requires_approval and not read.requires_approval
-    # only the research agents may use them
+    # only the research agents may use them (research_agent since af919a3:
+    # web research for goal runs/workflows without approval-only http_fetch).
+    # Exact equality: any other agent gaining web_read must fail this test.
     from app.agents.registry import list_builtin_agents
 
     holders = {a.id for a in list_builtin_agents() if a.allowed_tool_ids and "web_read" in a.allowed_tool_ids}
-    assert holders == {"source_scout_agent", "fact_checker_agent"}
+    assert holders == {"research_agent", "source_scout_agent", "fact_checker_agent"}
 
 
 async def test_web_search_not_configured_never_fabricates(monkeypatch):
