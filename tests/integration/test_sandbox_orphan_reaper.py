@@ -194,6 +194,58 @@ async def test_docker_outage_does_not_block_row_recovery(reaper_env):
         await _delete_users(user_id)
 
 
+_REAL_LIST_SANDBOX_CONTAINERS = sandbox_reaper.list_sandbox_containers
+
+
+async def test_hung_docker_cli_times_out_without_removing_anything(
+    reaper_env, monkeypatch, tmp_path
+):
+    """Regression for the production ``errors: 1`` passes (2026-11-18..21).
+
+    Each was ``docker ps`` exceeding SANDBOX_CLEANUP_PROBE_TIMEOUT_SECONDS
+    while the host Docker daemon was stalled. This runs the real
+    ``list_sandbox_containers`` against a ``docker`` that never answers and
+    asserts the pass fails closed: the error is counted, no container is
+    removed, the hung CLI process is killed, and the row and workspace
+    steps still run.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pid_file = tmp_path / "docker.pid"
+    fake_docker = bin_dir / "docker"
+    fake_docker.write_text(f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 30\n')
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(sandbox_reaper, "SANDBOX_CLEANUP_PROBE_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(
+        sandbox_reaper, "list_sandbox_containers", _REAL_LIST_SANDBOX_CONTAINERS
+    )
+
+    with pytest.raises(TimeoutError):
+        await sandbox_reaper.list_sandbox_containers()
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)  # killed and reaped, not left running
+
+    user_id, sandbox_id = await _seed("running", idle_seconds=30 + GRACE + 5)
+    stale = reaper_env.workspace_root / "sandbox_11_hung000"
+    stale.mkdir()
+    old = time.time() - (300 + GRACE + 60)
+    os.utime(stale, (old, old))
+    try:
+        started = time.monotonic()
+        report = await reap_orphan_sandboxes(reaper_env.remove)
+
+        assert time.monotonic() - started < 10
+        assert report.errors == 1 and report.containers_removed == 0
+        assert reaper_env.removed == []
+        sandbox, _ = await _load(sandbox_id)
+        assert sandbox.status == "failed"
+        assert report.workspaces_removed == 1 and not stale.exists()
+    finally:
+        await _delete_users(user_id)
+
+
 async def test_only_stale_sandbox_workspaces_are_removed(reaper_env):
     root = reaper_env.workspace_root
     old = time.time() - (300 + GRACE + 60)

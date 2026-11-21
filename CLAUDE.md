@@ -487,8 +487,23 @@ Limitations — do not claim beyond these:
   (`tests/integration/test_sandbox_orphan_reaper.py`, passed 2026-11-21).
   Deployed: the running `sandbox-worker` (image built 2026-11-16) executes
   it on schedule (1224 runs in the 24 h before 2026-11-21; 0 containers
-  removed; 6 runs reported `errors: 1`, cause not yet investigated). Not yet
-  observed reaping a real orphaned container.
+  removed; 6 runs reported `errors: 1`). Those 6 (2026-11-21 06:29–06:57
+  UTC), plus 2 earlier ones (2026-11-18 12:17, 2026-11-19 17:06 UTC), were
+  investigated on 2026-11-21. All 8 were the same failure: `docker ps` in
+  `list_sandbox_containers` ran past the 5 s
+  `SANDBOX_CLEANUP_PROBE_TIMEOUT_SECONDS` and raised `TimeoutError`. Each
+  matches a host-wide Docker daemon stall in the host journal: dockerd
+  "timed out starting health check" for many containers, including other
+  projects' containers, plus Celery "missed heartbeat" entries. During the
+  06:29 window, swap was 3.5 of 4 GiB used. The reaper failed closed each
+  time: no containers removed, rows and workspace steps still ran, and the
+  next pass succeeded. No code defect was found and no production code
+  changed. Regression test
+  `test_hung_docker_cli_times_out_without_removing_anything` runs the real
+  listing against a `docker` that hangs. It checks that the timeout is
+  raised, the CLI is killed, no container is removed and the other steps
+  still run (passed 2026-11-21). Host memory pressure itself is not
+  addressed. Not yet observed reaping a real orphaned container.
 - Timeout status: now persisted as `timed_out` with a `sandbox_timed_out`
   event (`tests/integration/test_sandbox_timeout_status.py`, real
   PostgreSQL, Docker faked, passed 2026-11-21; the code is in the running
