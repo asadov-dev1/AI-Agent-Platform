@@ -315,3 +315,26 @@ were removed afterwards.
 Not covered: production data volume and timings, the `file_data` restore,
 production Compose `migrate` service, cut-over, and image rollback of any
 image other than the `a0b4c3d5e6f7` build.
+
+## 9. Full data recovery drill: database + uploaded files (2026-11-21, development host)
+
+`scripts/full_recovery_drill.sh` (disposable infrastructure only; exit 0):
+
+| Step | Result |
+|---|---|
+| Throwaway source PostgreSQL at head `c18a2e4f6b8d`, seeded by `scripts/drill_seed.py` (ORM + `LocalFileStorage`): 20 users, 20 projects, 60 files (0 B to 70 KB, random binary) in a throwaway `<id>_file_data` volume | PASS |
+| Real `scripts/backup.sh`, encrypted with a throwaway key | PASS: `.dump.enc` + `.files.tar.gz.enc` + sidecars + manifest |
+| `scripts/restore_drill.sh`: restore DB, TOC match (202 FK, 168 indexes), no invalid indexes/constraints | PASS |
+| `restore.sh files` + `check-files` | PASS: rows=60 problems=0 orphan_blobs=0 |
+| Restored modes | PASS: files 0600, directories 0700 |
+| Loaded into a fresh volume (chown 1000:1000), every blob read by `LocalFileStorage` in `ai-agent-platform-api:latest` as uid 1000, `--network none --read-only --cap-drop ALL` | PASS: rows=60 bad=0 |
+| a. files archive sidecar mismatch | drill fails: `checksum FAILED` (required) |
+| b. blob deleted from the volume before backup | drill fails: `MISSING <key>` (required) |
+| c. blob corrupted, same size | drill fails: `CHECKSUM <key>` (required) |
+| Interrupted file restore (SIGTERM while decrypting) | `test_encrypted_set_interrupted_during_extraction`: rc 143, no target, no staging dir |
+| Cleanup | 0 drill containers, 0 drill volumes left |
+
+Not covered: the live `file_data` volume and live database were **not** backed
+up or restored (that needs explicit approval). S3 storage is not covered. The
+app-level read uses the storage layer, not the authenticated HTTP download
+endpoint.

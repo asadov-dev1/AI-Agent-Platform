@@ -8,6 +8,11 @@
 # talks to the stack's postgres service. Then:
 #   1. restores the backup with scripts/restore.sh (sha256 + AES-GCM checked first)
 #   2. compares FK / index counts with the dump's table of contents
+#   2b. if the set has a files archive: restores it (restore.sh files), checks every
+#      project_files row against its blob (restore.sh check-files: presence, size,
+#      sha256), checks 0600/0700 modes, loads the files into a fresh volume owned by
+#      uid 1000 and reads every blob back as that uid through the application's
+#      LocalFileStorage inside the API image (no network, read-only, no capabilities)
 #   3. --live-revision: upgrades the copy to REV first, to match the deployed DB
 #   4. records exact per-table row counts, runs `alembic upgrade head` (timed),
 #      checks the revision is the single head and no pre-existing table lost rows
@@ -29,7 +34,9 @@ ID="aiagent-restore-drill-$$"; DB=drill
 WORK="$(mktemp -d)"; chmod 700 "$WORK"
 pass() { echo "  PASS  $*"; }
 fail() { echo "  FAIL  $*" >&2; exit 1; }
-cleanup() { docker rm -f "$ID-pg" >/dev/null 2>&1 || true; docker network rm "$ID-net" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+APP_IMAGE="${DRILL_APP_IMAGE:-ai-agent-platform-api:latest}"
+cleanup() { docker rm -f "$ID-pg" >/dev/null 2>&1 || true; docker volume rm "$ID-files" >/dev/null 2>&1 || true
+            docker network rm "$ID-net" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 echo "== disposable server $ID-pg ($IMAGE)"
@@ -64,6 +71,41 @@ DB_IDX=$(q "select count(*) from pg_indexes i where schemaname='public' and not 
 [ "$(q 'select count(*) from pg_index where not indisvalid')" = 0 ] && pass "no invalid indexes" || fail "invalid indexes"
 [ "$(q 'select count(*) from pg_constraint where not convalidated')" = 0 ] && pass "all constraints validated" || fail "unvalidated constraints"
 START=$(q "select version_num from alembic_version"); pass "restored revision $START"
+
+if [ -f "$BASE.files.tar.gz" ] || [ -f "$BASE.files.tar.gz.enc" ]; then
+  echo "== files"
+  scripts/restore.sh files "$SET" "$WORK/files" >/dev/null || fail "restore.sh files"
+  pass "restore.sh files completed ($(find "$WORK/files" -type f | wc -l) blobs)"
+  DB_EXEC="docker exec -i $ID-pg" scripts/restore.sh check-files "$DB" "$WORK/files" > "$WORK/cf" 2>&1 \
+    || { cat "$WORK/cf" >&2; fail "project_files rows do not match restored blobs"; }
+  pass "$(tail -1 "$WORK/cf")"
+  [ -z "$(find "$WORK/files" -mindepth 1 \( -type f ! -perm 600 \) -o \( -type d ! -perm 700 \))" ] \
+    && pass "restored modes: files 0600, directories 0700" || fail "unexpected modes in restored files"
+  docker volume create --label purpose=restore-drill "$ID-files" >/dev/null
+  docker run --rm --network none -v "$WORK/files:/src:ro" -v "$ID-files:/dst" alpine \
+    sh -c 'cp -a /src/. /dst/ && chown -R 1000:1000 /dst && chmod 700 /dst' || fail "load files into volume"
+  q "select storage_key||' '||sha256 from project_files order by id" > "$WORK/keys"
+  docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user 1000:1000 --entrypoint python -v "$ID-files:/var/lib/ai-agent/files:ro" "$APP_IMAGE" -c '
+import asyncio, hashlib, sys
+from app.services.file_storage import LocalFileStorage
+s = LocalFileStorage("/var/lib/ai-agent/files")
+async def main():
+    n = bad = 0
+    for line in sys.stdin:
+        key, digest = line.split(); n += 1
+        try:
+            data = await s.read(key)
+        except Exception as exc:
+            print("READFAIL", key, type(exc).__name__); bad += 1; continue
+        if hashlib.sha256(data).hexdigest() != digest:
+            print("MISMATCH", key); bad += 1
+    print(f"app-level read as uid 1000: rows={n} bad={bad}")
+    return bad
+sys.exit(1 if asyncio.run(main()) else 0)' < "$WORK/keys" > "$WORK/appread" 2>&1 \
+    || { cat "$WORK/appread" >&2; fail "application could not read restored files"; }
+  pass "$(tail -1 "$WORK/appread")"
+fi
 
 export DATABASE_URL="postgresql+asyncpg://aiagent:$PW@$IP:5432/$DB"
 export REDIS_URL="redis://127.0.0.1:1/0" CELERY_BROKER_URL="redis://127.0.0.1:1/1"   # never used by alembic
