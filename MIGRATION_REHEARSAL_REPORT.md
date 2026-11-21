@@ -1,6 +1,6 @@
 # Production Database Migration Rehearsal — Report
 
-## Status: BLOCKED — rehearsal not performed (2026-11-15)
+## Status: BLOCKED — production rehearsal not performed (2026-11-15; development-host drill 2026-11-21, §6)
 
 No production database and no production backup is available, so the
 rehearsal was stopped before any restore or migration was run. The
@@ -152,3 +152,28 @@ Rule for future migrations: any migration that drops or alters one of the
 constraints listed above must use the `c9e3f5a7b1d2` pattern
 (`DROP CONSTRAINT IF EXISTS <canonical>` and `IF EXISTS <default name>`),
 and should be rehearsed on a restored copy of the deployed database.
+
+## 6. Development-host backup / restore / rollback drill (2026-11-21)
+
+Not a production rehearsal: the blocker in §1 still stands. Every backup in
+`../backups` was restored into a disposable PostgreSQL server (separate
+container, internal network, tmpfs). The stack's `postgres` service and the
+`aiagent` database were not connected to.
+
+- All 5 dumps match their sha256 values and restore cleanly. The newest,
+  `aiagent_pre_platform_completion_20261115_224016.dump`, is at `c5d2a8f1e39b`,
+  which is **older than the deployed `a0b4c3d5e6f7`**. No backup of the current
+  deployed state exists. Its `.sha256` sidecar names the path
+  `backups/<file>`, so `scripts/restore.sh` correctly refuses it (the hash
+  itself matches). It is also mode 664, not 600. The backups were left
+  unchanged.
+- The pending chain `a0b4c3d5e6f7 → c18a2e4f6b8d` (22 revisions) upgrades in
+  about 1 s and downgrades back. Core data was identical after the
+  upgrade/downgrade/re-upgrade cycle. Seeded rows proved that downgrades
+  destroy feature data permanently.
+- A failed or lock-timed-out upgrade rolls the whole chain back (single
+  transaction). The deployed `a0b4c3d5e6f7` API image works against the head
+  schema.
+
+Procedure, per-migration downgrade risks and full evidence:
+`docs/DATABASE_RECOVERY_RUNBOOK.md`.

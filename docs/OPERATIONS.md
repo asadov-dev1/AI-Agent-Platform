@@ -130,6 +130,8 @@ BACKUP_KEY_FILE=... scripts/restore.sh files    /backups/aiagent_<ts> /new/empty
   (`BACKUP_RETENTION_DAYS`=14, never fewer than `BACKUP_MIN_KEEP`=3 sets). A failure removes the partial set
   and exits non-zero; the old status stays, so staleness alerts fire.
 * Restore never overwrites: `database` refuses an existing name, `files` refuses a non-empty directory.
+* Step-by-step backup / restore / migration-rollback procedure, with tested vs untested steps and the
+  per-migration downgrade risks: `docs/DATABASE_RECOVERY_RUNBOOK.md`.
 * **Disaster recovery runbook** (manual cut-over by design): (1) stop API/workers/beat; (2) `restore.sh database`
   into a new name; (3) check `alembic_version` matches the release you will run; (4) point `DATABASE_URL`
   at the new database; (5) `restore.sh files` into a fresh volume and mount it; (6) start Postgres-dependent

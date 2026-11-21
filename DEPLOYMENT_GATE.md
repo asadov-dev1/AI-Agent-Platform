@@ -389,7 +389,7 @@ Load with: apparmor_parser -r /etc/apparmor.d/docker-sandbox
 | Real API sandbox job | VERIFIED 2026-11-14 | See §3.1 (python runtime) |
 | Real `docker compose up` verified | VERIFIED 2026-11-14 | Stack running and healthy with read-only, capability-dropped containers; see §3 |
 | `node` sandbox runtime | VERIFIED 2026-11-14 (development host, launched from the host; not yet through the redeployed `sandbox-worker`/socket proxy or the API) | `tests/integration/test_sandbox_node_runtime.py`, 7 passed: real `node:20-slim` containers via `_run_sandbox_in_container` with the repository seccomp profile and the loaded `docker-sandbox` profile; uid/gid 1000, `/tmp` scratch read/write, workspace read-only, rootfs `EROFS`, `/sys` + `/proc/sys` + `/bin/sh` exec denied, no sockets, `CapEff=0`, timeout removes the container. Requires `--entrypoint /usr/local/bin/node`: the image's `docker-entrypoint.sh` is refused by the profile. Known limit: listing `/tmp` itself is `EACCES` (both runtimes) |
-| Production DB migration rehearsed | **OPEN** | Not performed; use backup + `alembic check` first |
+| Production DB migration rehearsed | **OPEN** | No production backup exists. Development-host backup drill done 2026-11-21 (restore, `a0b4c3d5e6f7`→head, downgrade cycle, failure modes): `docs/DATABASE_RECOVERY_RUNBOOK.md` §8 |
 
 ---
 

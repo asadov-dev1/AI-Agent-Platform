@@ -532,10 +532,10 @@ scripts/backup.sh [dir]                 # pg_dump -Fc (verified by TOC) + file_d
 scripts/restore_verify.sh <dump>        # restores into a scratch DB, prints table/user counts, drops it
 ```
 Durable state = PostgreSQL + `file_data`. Redis is ephemeral. Schedule `backup.sh` (cron/systemd timer) and copy
-the output off-host. **Restore**: stop `api worker beat sandbox-worker`; create an empty database;
-`docker compose exec -T postgres pg_restore -U $POSTGRES_USER -d $POSTGRES_DB --clean --if-exists --no-owner < dump`;
-extract the tarball into the `file_data` volume (`docker run --rm -v <project>_file_data:/data -v $PWD:/b alpine tar -xzf /b/<tar> -C /data`);
-`alembic upgrade head`; start the services. Rehearse with `restore_verify.sh` after every change to the schema.
+the output off-host. **Restore** and **migration rollback**: follow `docs/DATABASE_RECOVERY_RUNBOOK.md`.
+`scripts/restore.sh database` restores into a NEW database (never over the live one) and handles encrypted
+sets. Rehearse with `scripts/restore_drill.sh <set> --live-revision <rev>` (disposable server) after every
+schema change.
 Audit logs are never deleted by the application; retention is the operator's decision.
 
 ### Production overlay and scaling
