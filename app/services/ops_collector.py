@@ -113,6 +113,22 @@ async def queues(broker, settings: Settings) -> dict:
     return {"depths": depths, "total": sum(depths.values())}
 
 
+async def sandbox_reaper(redis) -> dict:
+    """Last orphan-reaper pass, as recorded by the sandbox worker (ephemeral)."""
+    from app.workers.sandbox_reaper import REAPER_STATUS_KEY
+
+    raw = await redis.get(REAPER_STATUS_KEY)
+    if not raw:
+        return {"reported": False}
+    data = json.loads(raw)
+    now = time.time()
+    ok = data.get("last_ok_at")
+    return {"reported": True, "last_run_age_seconds": round(now - float(data["last_run_at"]), 1),
+            "last_ok_age_seconds": None if ok is None else round(now - float(ok), 1),
+            "consecutive_error_passes": int(data.get("consecutive_error_passes", 0)),
+            "last_report": data.get("last_report", {})}
+
+
 async def workers(redis) -> dict:
     """Live worker processes, from their self-reported Redis heartbeat."""
     found = []
@@ -243,6 +259,7 @@ async def snapshot(session: AsyncSession, redis, broker, settings: Settings) -> 
         "outbox": await _section("outbox", outbox(session), session),
         "jobs": await _section("jobs", jobs(session), session),
         "sandbox": await _section("sandbox", sandbox(session), session),
+        "sandbox_reaper": await _section("sandbox_reaper", sandbox_reaper(redis) if redis else missing()),
         "browser": await _section("browser", browser(session), session),
         "billing": await _section("billing", billing(session), session),
         "resources": resources(settings),

@@ -162,9 +162,32 @@ def circuit_open(snap, _threshold, _s):
             for c in snap.get("circuits", []) if c["state"] != "closed"]
 
 
-def backup_stale(snap, threshold, _s):
+def sandbox_reaper_stale(snap, threshold, _s):
+    if "sandbox_reaper" not in snap:  # section not collected (older snapshot shape)
+        return []
+    r = snap["sandbox_reaper"]
+    if not _ok(r) or not _ok(snap.get("workers", {})):
+        return []
+    if not r.get("reported"):
+        # Only meaningful where a sandbox worker runs (it executes the reaper).
+        if snap["workers"].get("by_queue", {}).get("sandbox", 0) > 0:
+            return [Finding("unreported", Decimal(0), "Sandbox orphan reaper has not reported a pass")]
+        return []
+    age = r.get("last_ok_age_seconds")
+    if age is None or age > threshold:
+        shown = "never" if age is None else f"{int(age)}s ago"
+        return [Finding("failing", Decimal(str(age or 0)),
+                        f"Sandbox orphan reaper: last error-free pass {shown}, "
+                        f"{r.get('consecutive_error_passes', 0)} consecutive failing passes")]
+    return []
+
+
+def backup_stale(snap, threshold, settings):
     b = snap.get("backup", {})
     if not b.get("configured"):
+        if getattr(settings, "environment", "") == "production":
+            return [Finding("unconfigured", Decimal(0),
+                            "Backup monitoring is not configured (BACKUP_STATUS_FILE unset): backups are not checked")]
         return []
     if "error" in b:
         return [Finding("", Decimal(0), "Backup status file is unreadable")]
@@ -248,6 +271,7 @@ CATALOG: dict[str, RuleDef] = {r.key: r for r in (
     _r("payment_failures", "Payment failures", "Failed payments in the last hour", "payments", 3, "page", "billing", payment_failures),
     _r("webhook_failures", "Billing webhook failures", "Failed/dead billing webhook events", "events", 0, "page", "billing", webhook_failures),
     _r("circuit_open", "Provider circuit open", "A dependency circuit breaker is not closed", "flag", 0, "warn", "providers", circuit_open),
+    _r("sandbox_reaper_stale", "Sandbox reaper failing", "Seconds since the last error-free orphan-reaper pass", "seconds", 900, "warn", "sandbox", sandbox_reaper_stale),
     _r("backup_stale", "Backup stale/unverified", "Age of last verified backup", "seconds", 93600, "page", "backup", backup_stale),
     _r("budget_users", "User cost budget", "User monthly cost / limit", "ratio", 0.8, "warn", "cost", db_eval=budget_users),
     _r("budget_orgs", "Organization cost budget", "Org monthly cost / limit", "ratio", 0.8, "warn", "cost", db_eval=budget_orgs),

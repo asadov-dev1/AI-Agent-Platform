@@ -61,6 +61,39 @@ _WORKSPACE_NAME_RE = re.compile(r"sandbox_\d{1,10}_[A-Za-z0-9_]+")
 _MAX_SANDBOX_ID = 2**31 - 1
 
 
+REAPER_STATUS_KEY = "ops:sandbox_reaper"
+REAPER_STATUS_TTL_SECONDS = 24 * 3600
+
+
+def record_reaper_pass(report: "ReaperReport", redis_url: str, now: float | None = None) -> None:
+    """Best-effort status record for monitoring (ephemeral Redis key, not a source
+    of truth). ``last_ok_at`` only advances on a pass without errors, so a reaper
+    that fails every pass (e.g. Docker unreachable) becomes visible."""
+    import json
+
+    import redis
+
+    now = time.time() if now is None else now
+    client = redis.Redis.from_url(redis_url, socket_timeout=3, socket_connect_timeout=3)
+    try:
+        previous = {}
+        raw = client.get(REAPER_STATUS_KEY)
+        if raw:
+            try:
+                previous = json.loads(raw)
+            except ValueError:
+                previous = {}
+        status = {
+            "last_run_at": now,
+            "last_ok_at": now if report.errors == 0 else previous.get("last_ok_at"),
+            "consecutive_error_passes": 0 if report.errors == 0 else int(previous.get("consecutive_error_passes", 0)) + 1,
+            "last_report": report.as_dict(),
+        }
+        client.set(REAPER_STATUS_KEY, json.dumps(status), ex=REAPER_STATUS_TTL_SECONDS)
+    finally:
+        client.close()
+
+
 @dataclass
 class ReaperReport:
     rows_failed: int = 0

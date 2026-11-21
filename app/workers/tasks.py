@@ -1699,9 +1699,15 @@ def reap_orphan_sandboxes(self: Task, limit: int | None = None) -> dict[str, int
     All logic lives in app/workers/sandbox_reaper.py."""
     token = request_id_var.set("sandbox-reaper")
     try:
-        return run_async(
+        report = run_async(
             lambda: _reap_orphan_sandboxes(_remove_sandbox_container, limit)
-        ).as_dict()
+        )
+        try:
+            from app.workers.sandbox_reaper import record_reaper_pass
+            record_reaper_pass(report, get_settings().redis_url)
+        except Exception:  # monitoring must never fail the reaper
+            logger.warning("sandbox_reaper_status_not_recorded", exc_info=True)
+        return report.as_dict()
     finally:
         request_id_var.reset(token)
 
