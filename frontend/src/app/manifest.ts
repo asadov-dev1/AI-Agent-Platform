@@ -20,6 +20,7 @@ export default function manifest(): MetadataRoute.Manifest {
       { name: 'New chat', url: '/chat' },
       { name: 'Notifications', url: '/notifications' },
       { name: 'Goals', url: '/goals' },
+      { name: 'Workspaces', url: '/workspaces' },
     ],
   };
 }

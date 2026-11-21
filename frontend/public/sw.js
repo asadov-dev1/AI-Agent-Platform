@@ -1,6 +1,6 @@
 /* Service worker: offline shell + Web Push. Never caches API responses
    or authenticated data -- only static assets and the offline page. */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const STATIC_CACHE = `static-${VERSION}`;
 const PRECACHE = ['/offline.html', '/icons/icon-192.png', '/icons/icon-512.png'];
 
@@ -36,10 +36,17 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
+// Same rule as safeDeepLinkPath in src/lib/platform/runtime.ts: only an
+// in-app path; '//host' and backslashes would leave the origin.
+function safePath(value) {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\')
+    ? value : '/notifications';
+}
+
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch { /* ignore malformed */ }
-  const url = typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/notifications';
+  const url = safePath(data.url);
   event.waitUntil(self.registration.showNotification(String(data.title || 'AI Agent Platform'), {
     body: String(data.body || ''),
     icon: '/icons/icon-192.png',
@@ -50,7 +57,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = (event.notification.data && event.notification.data.url) || '/notifications';
+  const target = safePath(event.notification.data && event.notification.data.url);
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {
     for (const w of wins) {
       if ('focus' in w) { w.navigate(target); return w.focus(); }
