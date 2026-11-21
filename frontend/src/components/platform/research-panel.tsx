@@ -14,7 +14,7 @@ import { STATUS_LABEL, describeStatus, isResearchLive, safeHref } from '@/lib/re
 import { useGoalRunActions } from '@/lib/use-goal-run-actions';
 import { useAction, useLoader } from '@/lib/use-loader';
 import type { ClaimStatus, ResearchClaimItem, ResearchDepth, ResearchSource, ResearchSummary, RunBudget } from '@/types/platform';
-import { Badge, Card, Empty, ErrorNote, Loading, PanelPage, formatDate } from '@/components/ui/panel';
+import { Badge, Card, Empty, ErrorNote, Loading, PanelPage, formatDate, tabListKeys } from '@/components/ui/panel';
 import { GoalRunView } from '@/components/platform/goal-run-view';
 import { EvidenceViewer, SourceViewer } from '@/components/platform/research-evidence';
 import { ExportControls, ReportView } from '@/components/platform/research-report';
@@ -168,7 +168,7 @@ function ResearchDetailView({ id, onChanged, onOpen }: { id: number; onChanged: 
       ) : null}
       {data.report_error ? <div className="state-error" role="alert">{data.report_error}</div> : null}
 
-      <div role="tablist" aria-label="Research views" className="panel-row">
+      <div role="tablist" onKeyDown={tabListKeys} aria-label="Research views" className="panel-row">
         {tabButton('progress', live ? 'Progress (live)' : 'Progress')}
         {tabButton('report', 'Report', !ready)}
         {tabButton('evidence', 'Evidence', !ready)}

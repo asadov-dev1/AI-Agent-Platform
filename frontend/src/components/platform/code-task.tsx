@@ -8,7 +8,7 @@ import { FileBrowser } from '@/components/platform/code-browser';
 import { DiffViewer } from '@/components/platform/code-diff';
 import { ChangesActions, PublishPanel, ReviewPanel } from '@/components/platform/code-review';
 import { TerminalPanel } from '@/components/platform/code-terminal';
-import { Badge, Card, Empty, ErrorNote, Loading, formatDate } from '@/components/ui/panel';
+import { Badge, Card, Empty, ErrorNote, Loading, formatDate, tabListKeys } from '@/components/ui/panel';
 import { getAgents } from '@/lib/api/catalog';
 import {
   createCodeTask, deleteTaskFile, discardTask, getCodeTask, listCodeTasks, taskDiff, taskFile, taskTree, writeTaskFile,
@@ -149,7 +149,7 @@ export function TaskView({ taskId, project, onClose, onChanged }: { taskId: numb
       <div>{task.description}</div>
       {task.error ? <div className="state-error" role="alert">{task.error}</div> : null}
 
-      <div role="tablist" aria-label="Task views" className="panel-row">
+      <div role="tablist" onKeyDown={tabListKeys} aria-label="Task views" className="panel-row">
         {tabs.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={active === t.id} className={active === t.id ? 'button-primary panel-button-sm' : 'button-secondary panel-button-sm'} onClick={() => setTab(t.id)}>{t.label}</button>
         ))}

@@ -12,7 +12,8 @@ export function BucketTable({ title, rows }: { title: string; rows: Record<strin
   const entries = Object.entries(rows);
   if (entries.length === 0) return <Empty>No {title.toLowerCase()} data in this window.</Empty>;
   return (
-    <table className="panel-table" aria-label={title}>
+    <div className="table-scroll">
+    <table className="data-table" aria-label={title}>
       <thead>
         <tr><th scope="col">{title}</th><th scope="col">Steps</th><th scope="col">Completion</th><th scope="col">Review pass</th><th scope="col">Reliability</th><th scope="col">Avg latency</th><th scope="col">Avg tokens</th></tr>
       </thead>
@@ -25,6 +26,7 @@ export function BucketTable({ title, rows }: { title: string; rows: Record<strin
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

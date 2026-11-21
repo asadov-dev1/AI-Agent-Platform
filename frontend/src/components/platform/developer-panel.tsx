@@ -9,7 +9,7 @@ import { DeveloperPublisher } from '@/components/platform/developer-publisher';
 import { DeveloperUsage } from '@/components/platform/developer-usage';
 import { DeveloperTeam } from '@/components/platform/developer-team';
 import { DeveloperWebhooks } from '@/components/platform/developer-webhooks';
-import { PanelPage } from '@/components/ui/panel';
+import { PanelPage, tabListKeys } from '@/components/ui/panel';
 import { getMe } from '@/lib/api/platform';
 import { useLoader } from '@/lib/use-loader';
 
@@ -32,7 +32,7 @@ export function DeveloperPanel(): ReactElement {
       description="Build on the platform: API keys with scoped access, SDKs, a CLI, an MCP server and signed webhooks."
       actions={<Link href="/marketplace" className="button-secondary panel-button-sm">Open marketplace</Link>}
     >
-      <div role="tablist" aria-label="Developer sections" className="panel-row">
+      <div role="tablist" onKeyDown={tabListKeys} aria-label="Developer sections" className="panel-row">
         {TABS.map((t) => (
           <button key={t.id} type="button" role="tab" id={`dev-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="dev-tabpanel"
             className={tab === t.id ? 'button-primary panel-button-sm' : 'button-secondary panel-button-sm'} onClick={() => setTab(t.id)}>

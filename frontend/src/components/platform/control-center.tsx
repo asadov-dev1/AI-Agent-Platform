@@ -2,7 +2,7 @@
 
 import { useState, type ReactElement } from 'react';
 
-import { PanelPage } from '@/components/ui/panel';
+import { PanelPage, tabListKeys } from '@/components/ui/panel';
 import { AutonomousProjectsSection } from '@/components/platform/autonomy-projects';
 import { EvidenceSection } from '@/components/platform/autonomy-evidence';
 import { InsightsSection } from '@/components/platform/autonomy-insights';
@@ -23,7 +23,7 @@ export function ControlCenter(): ReactElement {
       title="Control center"
       description="Long-running autonomous projects, what needs your attention, the evidence and reviews behind every result, and how your agents and models actually perform."
     >
-      <div role="tablist" aria-label="Control center sections" className="panel-row">
+      <div role="tablist" onKeyDown={tabListKeys} aria-label="Control center sections" className="panel-row">
         {TABS.map((t) => (
           <button key={t.id} type="button" role="tab" id={`cc-tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`cc-panel-${t.id}`}
             className={tab === t.id ? 'button-primary panel-button-sm' : 'button-secondary panel-button-sm'} onClick={() => setTab(t.id)}>

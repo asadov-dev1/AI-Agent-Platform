@@ -5,7 +5,7 @@ import { useCallback, useState, type FormEvent, type ReactElement } from 'react'
 import { useAuth } from '@/components/providers/auth-provider';
 import { CodeIntel, FileBrowser } from '@/components/platform/code-browser';
 import { NewTaskForm, TaskList, TaskView } from '@/components/platform/code-task';
-import { Badge, Card, Empty, ErrorNote, Loading, PanelPage, formatDate } from '@/components/ui/panel';
+import { Badge, Card, Empty, ErrorNote, Loading, PanelPage, formatDate, tabListKeys } from '@/components/ui/panel';
 import {
   connectAccount, createCodeProject, deleteCodeProject, deleteConnection, fileDependencies, findSymbols, listCodeProjects,
   listConnections, listRepositories, projectFile, projectTree, reindexProject, searchCode, syncProject, traceSymbol,
@@ -159,7 +159,7 @@ function ProjectView({ project, onChanged, onClose }: { project: CodeProject; on
       </div>
       {ready ? (
         <>
-          <div role="tablist" aria-label="Repository views" className="panel-row">
+          <div role="tablist" onKeyDown={tabListKeys} aria-label="Repository views" className="panel-row">
             {tabBtn('tasks', 'Coding tasks')}{tabBtn('repository', 'Repository')}{tabBtn('intelligence', 'Code intelligence')}
           </div>
           {tab === 'tasks' ? (

@@ -59,6 +59,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'account',
     label: 'Account',
     items: [
+      { href: '/settings', label: 'Settings' },
       { href: '/billing', label: 'Billing' },
       { href: '/developer', label: 'Developer' },
       { href: '/metrics', label: 'Metrics' },

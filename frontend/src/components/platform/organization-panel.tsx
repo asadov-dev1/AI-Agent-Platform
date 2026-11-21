@@ -1,15 +1,16 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useState, type FormEvent, type ReactElement } from 'react';
 
-import { AccountSecurity } from '@/components/platform/account-security';
 import { OrganizationAudit, OrganizationPolicies, OrganizationSso, OrganizationUsage } from '@/components/platform/organization-admin';
 import { BillingView } from '@/components/platform/billing-view';
 import { OrganizationMembers } from '@/components/platform/organization-members';
 import { OrganizationShared } from '@/components/platform/organization-shared';
 import { OrganizationWorkspaces } from '@/components/platform/organization-workspaces';
 import { useAuth } from '@/components/providers/auth-provider';
-import { Badge, Card, Empty, ErrorNote, formatDate, Loading, PanelPage } from '@/components/ui/panel';
+import { Badge, Card, Empty, ErrorNote, formatDate, Loading, PanelPage, tabListKeys } from '@/components/ui/panel';
 import {
   acceptInvitation, can, createOrganization, declineInvitation, deleteOrganization, listMyInvitations,
   listOrganizations, type Organization,
@@ -133,7 +134,7 @@ export function OrganizationPanel(): ReactElement {
 
       {org ? (
         <>
-          <div role="tablist" aria-label="Organization sections" className="panel-row">
+          <div role="tablist" onKeyDown={tabListKeys} aria-label="Organization sections" className="panel-row">
             {visibleTabs.map((t) => (
               <button key={t.id} type="button" role="tab" id={`org-tab-${t.id}`} aria-selected={activeTab === t.id} aria-controls="org-tabpanel"
                 className={activeTab === t.id ? 'button-primary panel-button-sm' : 'button-secondary panel-button-sm'} onClick={() => setTab(t.id)}>{t.label}</button>
@@ -153,7 +154,7 @@ export function OrganizationPanel(): ReactElement {
         </>
       ) : null}
 
-      <AccountSecurity />
+      <p className="panel-muted">Two-factor authentication and active sessions moved to <Link href="/settings">Settings</Link>.</p>
     </PanelPage>
   );
 }

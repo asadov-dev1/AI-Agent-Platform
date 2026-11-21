@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
-import { Badge, Card, Empty, ErrorNote, formatDate, Loading, PanelPage } from '@/components/ui/panel';
+import { Badge, Card, Empty, ErrorNote, formatDate, Loading, PanelPage, tabListKeys } from '@/components/ui/panel';
 import {
   cancelBrowserAction, closeBrowserSession, createBrowserSession, fetchScreenshot, getBrowserStatus,
   listBrowserActions, listBrowserSessions, runBrowserSteps,
@@ -171,7 +171,7 @@ export function BrowserPanel(): ReactElement {
           </Card>
           {sessions.loading && !sessions.data ? <Loading /> : active.length === 0 ? <Empty>No open sessions.</Empty> : (
             <>
-              <div role="tablist" aria-label="Browser sessions">
+              <div role="tablist" onKeyDown={tabListKeys} aria-label="Browser sessions">
                 {active.map((s) => (
                   <button key={s.id} role="tab" type="button" aria-selected={current?.id === s.id} onClick={() => setSelected(s.id)}>{s.name}</button>
                 ))}

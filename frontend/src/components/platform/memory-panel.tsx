@@ -2,7 +2,7 @@
 
 import { useState, type ReactElement } from 'react';
 
-import { PanelPage } from '@/components/ui/panel';
+import { PanelPage, tabListKeys } from '@/components/ui/panel';
 import { getOverview } from '@/lib/api/memory';
 import { useLoader } from '@/lib/use-loader';
 import { KnowledgeGraph } from '@/components/platform/knowledge-graph';
@@ -34,7 +34,7 @@ export function MemoryPanel(): ReactElement {
           {data.open_conflicts ? ` · ${data.open_conflicts} to review` : ''}
         </p>
       ) : null}
-      <div role="tablist" aria-label="Memory views" className="panel-row">
+      <div role="tablist" onKeyDown={tabListKeys} aria-label="Memory views" className="panel-row">
         {open('library', 'Library')}
         {open('graph', 'Knowledge graph')}
         {open('review', data?.open_conflicts ? `Review (${data.open_conflicts})` : 'Review')}

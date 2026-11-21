@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
 
 export function PanelPage({ title, description, actions, children }: {
   title: string;
@@ -66,4 +66,24 @@ export function formatBytes(bytes: number): string {
 
 export function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : '—';
+}
+
+/**
+ * Keyboard support for any `role="tablist"`: Left/Right (and Up/Down),
+ * Home and End move focus between its tabs and activate the focused tab.
+ */
+export function tabListKeys(event: KeyboardEvent<HTMLElement>): void {
+  const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+  if (!keys.includes(event.key)) return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not([disabled])'));
+  const current = tabs.indexOf(document.activeElement as HTMLElement);
+  if (current < 0 || tabs.length === 0) return;
+  event.preventDefault();
+  let next = current;
+  if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = tabs.length - 1;
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (current - 1 + tabs.length) % tabs.length;
+  else next = (current + 1) % tabs.length;
+  tabs[next].focus();
+  tabs[next].click();
 }

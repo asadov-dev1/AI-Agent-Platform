@@ -55,6 +55,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [sseError, setSseError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [conversationFilter, setConversationFilter] = useState('');
+  const [showConversations, setShowConversations] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [preferredModel, setPreferredModel] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState('');
@@ -439,7 +440,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   return (
     <AppShell>
       <div className="chat-layout">
-        <aside className="conversation-panel" aria-label="Conversations">
+        <aside id="conversation-panel" className={`conversation-panel ${showConversations ? 'conversation-panel-open' : ''}`} aria-label="Conversations">
           <div className="conversation-panel-head">
             <h2 className="conversation-panel-title">Conversations</h2>
             <button type="button" onClick={() => void createNewConversation()} className="button-primary new-chat-button">New chat</button>
@@ -464,7 +465,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                   key={c.id}
                   type="button"
                   aria-current={activeConversationId === c.id ? 'true' : undefined}
-                  onClick={() => { setActiveConversationId(c.id); router.push(`/chat/${c.id}`); }}
+                  onClick={() => { setActiveConversationId(c.id); setShowConversations(false); router.push(`/chat/${c.id}`); }}
                   className={`conversation-row ${activeConversationId === c.id ? 'conversation-row-active' : ''}`}
                 >
                   <div className="conversation-row-main">
@@ -492,11 +493,15 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
 
         <div className="chat-main">
           <div className="active-conversation-header">
+            <button type="button" className="button-quiet conversations-toggle" aria-expanded={showConversations}
+              aria-controls="conversation-panel" onClick={() => setShowConversations((v) => !v)}>
+              {showConversations ? 'Hide chats' : `Chats${conversations.length ? ` (${conversations.length})` : ''}`}
+            </button>
             <div className="active-conversation-header-content">
               <p className="eyebrow">Active conversation</p>
-              <h2 className="active-conversation-title">
+              <h1 className="active-conversation-title">
                 {visibleConversation?.title ?? (activeConversationId ? 'Untitled conversation' : 'Select a conversation')}
-              </h2>
+              </h1>
             </div>
             <button
               type="button"

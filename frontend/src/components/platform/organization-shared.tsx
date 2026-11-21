@@ -3,7 +3,7 @@
 import { useState, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
-import { Card, Empty, ErrorNote, formatDate, Loading } from '@/components/ui/panel';
+import { Card, Empty, ErrorNote, formatDate, Loading, tabListKeys } from '@/components/ui/panel';
 import { listEntities } from '@/lib/api/memory';
 import { listMyAgents, listWorkflows } from '@/lib/api/platform';
 import {
@@ -42,7 +42,7 @@ export function OrganizationShared({ org, userId }: { org: Organization; userId:
 
   return (
     <div className="panel-stack">
-      <div role="tablist" aria-label="Shared resource types" className="panel-row">
+      <div role="tablist" onKeyDown={tabListKeys} aria-label="Shared resource types" className="panel-row">
         {KINDS.map((k) => (
           <button key={k.type} type="button" role="tab" aria-selected={kind === k.type}
             className={kind === k.type ? 'button-primary panel-button-sm' : 'button-secondary panel-button-sm'}
