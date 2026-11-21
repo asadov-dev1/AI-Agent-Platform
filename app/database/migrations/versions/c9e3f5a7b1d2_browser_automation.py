@@ -75,7 +75,12 @@ def upgrade() -> None:
     op.create_index("ix_browser_actions_session_id", "browser_actions", ["session_id", "id"])
     op.create_index("ix_browser_actions_owner_id", "browser_actions", ["owner_id", "id"])
     op.create_index("ix_browser_actions_sandbox_id", "browser_actions", ["sandbox_id"])
-    op.drop_constraint("ck_sandboxes_runtime", "sandboxes", type_="check")
+    # Databases whose sandboxes table predates the named constraints carry
+    # PostgreSQL's default name (sandboxes_runtime_check) instead of
+    # ck_sandboxes_runtime; the deployed database is one of them. Drop the
+    # check under either name, then recreate it under the canonical name.
+    op.execute("ALTER TABLE sandboxes DROP CONSTRAINT IF EXISTS ck_sandboxes_runtime")
+    op.execute("ALTER TABLE sandboxes DROP CONSTRAINT IF EXISTS sandboxes_runtime_check")
     op.create_check_constraint("ck_sandboxes_runtime", "sandboxes", "runtime IN ('python','node','browser')")
 
 

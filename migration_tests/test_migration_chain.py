@@ -270,3 +270,19 @@ def test_usage_records_migration_matches_orm_columns() -> None:
     }
     orm_columns = set(Base.metadata.tables["usage_records"].columns.keys())
     assert migration_columns == orm_columns
+
+
+def test_browser_automation_upgrade_tolerates_legacy_sandbox_runtime_check_name():
+    """The deployed database's sandboxes table predates the named check
+    constraints and carries PostgreSQL's default ``sandboxes_runtime_check``.
+    c9e3f5a7b1d2 must not require the canonical name to exist (a plain
+    ``drop_constraint("ck_sandboxes_runtime")`` aborted the whole upgrade in
+    the 2026-11-21 restore rehearsal)."""
+    source = next(VERSIONS_DIR.glob("c9e3f5a7b1d2_*.py")).read_text()
+    tree = ast.parse(source)
+    upgrade = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "upgrade")
+    body = ast.get_source_segment(source, upgrade)
+    assert 'drop_constraint("ck_sandboxes_runtime"' not in body
+    assert "DROP CONSTRAINT IF EXISTS ck_sandboxes_runtime" in body
+    assert "DROP CONSTRAINT IF EXISTS sandboxes_runtime_check" in body
+    assert 'create_check_constraint("ck_sandboxes_runtime"' in body
