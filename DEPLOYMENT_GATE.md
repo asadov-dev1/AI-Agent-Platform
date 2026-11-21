@@ -1,5 +1,9 @@
 # AI-Agent-Platform — C4 Production Deployment Gate
 
+> **Current release status: `RELEASE_READINESS_REPORT.md` (2026-11-21) — NOT
+> production-ready; prioritised blockers listed there.** This file is kept as the
+> C4 gate history.
+
 Last evidence refresh: 2026-11-14 (§3, §4, §5). C4 status wording in the
 verdict and §7 aligned on 2026-11-15 with the closure recorded in
 `C4_PRODUCTION_READINESS_REPORT.md` ("C4 Closure") and `CLAUDE.md` §17; no
