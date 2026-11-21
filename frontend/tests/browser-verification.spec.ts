@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+import { resolveE2eApiUrl } from './e2e-target';
+
 test.describe('C1 Browser Verification', () => {
   // Errors are collected in the browser (init script) so that
   // page.evaluate(() => window._errors) sees console + uncaught errors.
@@ -19,7 +21,7 @@ test.describe('C1 Browser Verification', () => {
   // Each caller gets its own account (created through the API) and then
   // signs in through the UI. A module-level username is not stable: after
   // a failure Playwright restarts the worker and re-evaluates this file.
-  const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8001';
+  const API_URL = resolveE2eApiUrl(process.env);
   async function login(page: import('@playwright/test').Page) {
     const username = `browser_login_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
     const res = await page.request.post(`${API_URL}/api/v1/auth/register`, { data: { username, password: TEST_PASS } });

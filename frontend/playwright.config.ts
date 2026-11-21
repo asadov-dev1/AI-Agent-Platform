@@ -1,12 +1,24 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// Host port is overridable so the suite never silently reuses another
-// project's server on :3000 (reuseExistingServer). Default unchanged.
-const PORT = process.env.PLAYWRIGHT_PORT ?? '3000';
+import { resolveE2eApiUrl } from './tests/e2e-target';
+
+// The suite registers users and writes data, so it must only ever drive an
+// isolated API (scripts/e2e_stack.sh). E2E_API_URL is mandatory and is
+// validated before anything starts: loopback host only, never the live
+// Compose API port, never a value inherited from frontend/.env.local.
+const API_URL = resolveE2eApiUrl(process.env);
+
+// Default 3100, not 3000: the frontend port is also the API's CORS origin,
+// and 3000 is both in the live API's CORS list and commonly taken by other
+// projects on this host.
+const PORT = process.env.PLAYWRIGHT_PORT ?? '3100';
 const BASE_URL = `http://localhost:${PORT}`;
-// PLAYWRIGHT_PROD=1 tests the production build instead of `next dev`.
+// Separate build directory so a `.next` built for another API URL (or by
+// another workflow) is never served to the suite. NEXT_PUBLIC_* values are
+// inlined at compile time; the prod path always rebuilds first.
+const DIST_DIR = '.next-e2e';
 const SERVER_CMD = process.env.PLAYWRIGHT_PROD
-  ? `npx next start -p ${PORT}`
+  ? `npx next build && npx next start -p ${PORT}`
   : `npx next dev -p ${PORT}`;
 
 export default defineConfig({
@@ -31,7 +43,13 @@ export default defineConfig({
   webServer: {
     command: SERVER_CMD,
     url: BASE_URL,
-    reuseExistingServer: !process.env.CI,
-    timeout: 120000,
+    // Never attach to a server that is already listening: it may belong to
+    // another project or have been compiled against a different API URL.
+    reuseExistingServer: false,
+    timeout: 300000,
+    env: {
+      NEXT_PUBLIC_API_URL: API_URL,
+      NEXT_DIST_DIR: DIST_DIR,
+    },
   },
 });

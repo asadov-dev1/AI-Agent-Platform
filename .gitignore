@@ -51,3 +51,6 @@ clients/desktop/dist/
 clients/desktop/build/
 clients/mobile/android/app/src/main/assets/
 clients/mobile/android/capacitor-cordova-android-plugins/
+
+# Isolated E2E stack state (scripts/e2e_stack.sh)
+/.e2e/

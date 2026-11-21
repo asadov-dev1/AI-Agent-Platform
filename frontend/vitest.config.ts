@@ -6,7 +6,8 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: [],
-    exclude: ['**/node_modules/**', '**/playwright.config.ts', '**/tests/browser-verification.spec.ts', '**/tests/register-test.spec.ts', '**/tests/hydration-check.spec.ts', '**/tests/e2e_sse_verify.spec.ts', '**/tests/e2e_execution_progress.spec.ts', '**/tests/platform-pages.spec.ts'],
+    // Every *.spec.ts is a Playwright e2e spec (playwright.config.ts testMatch).
+    exclude: ['**/node_modules/**', '**/playwright.config.ts', '**/*.spec.ts'],
   },
   resolve: {
     alias: {

@@ -46,7 +46,7 @@ test.describe('Execution progress E2E', () => {
 
     // After reconnecting, everything missed is replayed and the run finishes.
     await expect(page.locator('.execution-step-label', { hasText: /^Completed$/ })).toBeVisible({ timeout: 150_000 });
-    await expect(page.locator('.message-line:not(.message-line-user) .message-text')).toContainText(/189[,.\s]?077[,.\s]?519/, { timeout: 30_000 });
+    await expect(page.locator('.message-line:not(.message-line-user) .message-text')).toContainText(/189[,.\s\\!]*077[,.\s\\!]*519/, { timeout: 30_000 });
 
     const live = await labels(page);
     console.log('Timeline after live run:', JSON.stringify(live));

@@ -27,6 +27,10 @@ test('Register and login flow', async ({ page }) => {
   
   // Check for selectors
   await expect(page.locator('select[aria-label="Preferred model"]')).toBeVisible({ timeout: 10000 });
+  // The catalog is fetched after mount and the select is briefly enabled
+  // with only "Auto model" before loading starts: wait for real options.
+  await expect.poll(() => page.locator('select[aria-label="Preferred model"]:enabled option').count(), { timeout: 15000 })
+    .toBeGreaterThan(1);
   
   // Check options
   const modelOptions = await page.locator('select[aria-label="Preferred model"] option').allTextContents();
