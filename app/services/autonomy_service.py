@@ -34,6 +34,7 @@ milestones, attempts per milestone, and a project token/cost budget carved
 into per-run budgets (running milestones' unspent reservations count
 against it, so parallel runs cannot overshoot the project ceiling).
 """
+import builtins  # a class below defines a method named `list`
 import copy
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -243,7 +244,7 @@ class AutonomyService:
         await self._session.flush()
         return project
 
-    async def _sync(self, project: AutonomousProject, milestones: list[dict]) -> None:
+    async def _sync(self, project: AutonomousProject, milestones: builtins.list[dict]) -> None:
         for m in milestones:
             if m["status"] != "running" or not m.get("run_id"):
                 continue
@@ -285,7 +286,7 @@ class AutonomyService:
             resource_type="autonomous_project", resource_id=project.id,
         )
 
-    def _remaining_budget(self, project: AutonomousProject, milestones: list[dict]) -> tuple[int | None, float | None]:
+    def _remaining_budget(self, project: AutonomousProject, milestones: builtins.list[dict]) -> tuple[int | None, float | None]:
         budget = project.budget or {}
         tokens = cost = None
         if budget.get("max_tokens") is not None:
@@ -313,7 +314,7 @@ class AutonomyService:
             text += f"\n\nResults of the prerequisite milestones (reference data):\n{prior}"
         return text[:4000]
 
-    async def _launch(self, project: AutonomousProject, milestones: list[dict]) -> None:
+    async def _launch(self, project: AutonomousProject, milestones: builtins.list[dict]) -> None:
         by_id = {m["id"]: m for m in milestones}
         running = sum(1 for m in milestones if m["status"] == "running")
         for m in milestones:
@@ -381,7 +382,7 @@ class AutonomyService:
             running += 1
             self._checkpoint(project, "milestone_started", milestone=m["id"], run_id=run.id, note=m["title"])
 
-    async def _settle(self, project: AutonomousProject, milestones: list[dict]) -> None:
+    async def _settle(self, project: AutonomousProject, milestones: builtins.list[dict]) -> None:
         if all(m["status"] in _SATISFIED for m in milestones):
             if project.status != AutonomyStatus.completed.value:
                 project.status, project.completed_at, project.error = AutonomyStatus.completed.value, datetime.now(timezone.utc), None
@@ -480,7 +481,7 @@ class AutonomyService:
         await self._session.flush()
         return await self.get(project_id, user_id)
 
-    def _milestone(self, project: AutonomousProject, milestone_id: str) -> tuple[list[dict], dict]:
+    def _milestone(self, project: AutonomousProject, milestone_id: str) -> tuple[builtins.list[dict], dict]:
         milestones = copy.deepcopy(project.milestones)
         m = next((x for x in milestones if x["id"] == milestone_id), None)
         if m is None:

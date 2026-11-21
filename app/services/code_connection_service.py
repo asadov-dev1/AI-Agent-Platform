@@ -5,6 +5,7 @@ server-side to clone, push and open pull requests, and never returned by
 any API. Deleting a connection removes our copy; the user should also
 revoke the token at the provider.
 """
+import builtins  # a class below defines a method named `list`
 from datetime import datetime, timezone
 
 from fastapi import Request
@@ -80,7 +81,7 @@ class CodeConnectionService:
         connection.last_used_at = datetime.now(timezone.utc)
         return self.token_of(connection)
 
-    async def repositories(self, connection_id: int, user_id: int) -> list[providers.RepoInfo]:
+    async def repositories(self, connection_id: int, user_id: int) -> builtins.list[providers.RepoInfo]:
         connection = await self.get(connection_id, user_id)
         try:
             return await providers.list_repositories(self._settings, connection.host, await self.use_token(connection))

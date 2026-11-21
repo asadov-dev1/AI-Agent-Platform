@@ -31,6 +31,7 @@ Security
   stored beyond a status code and a short error.
 """
 import asyncio
+import builtins  # the class below defines a method named `list`
 import hashlib
 import hmac
 import json
@@ -215,7 +216,7 @@ class WebhookService:
         return list(result.scalars().all())
 
     async def create(
-        self, user_id: int, *, url: str, event_types: list[str], description: str,
+        self, user_id: int, *, url: str, event_types: builtins.list[str], description: str,
         request: Request | None = None,
     ) -> tuple[WebhookEndpoint, str]:
         existing = len(await self.list(user_id))
@@ -238,7 +239,7 @@ class WebhookService:
         return endpoint, secret
 
     async def update(
-        self, user_id: int, endpoint_id: int, *, url: str | None, event_types: list[str] | None,
+        self, user_id: int, endpoint_id: int, *, url: str | None, event_types: builtins.list[str] | None,
         description: str | None, is_active: bool | None, request: Request | None = None,
     ) -> WebhookEndpoint:
         endpoint = await self._get(user_id, endpoint_id)
@@ -282,7 +283,7 @@ class WebhookService:
 
     async def list_deliveries(
         self, user_id: int, endpoint_id: int, *, before_id: int | None, limit: int, status: str | None
-    ) -> list[WebhookDelivery]:
+    ) -> builtins.list[WebhookDelivery]:
         await self._get(user_id, endpoint_id)
         stmt = select(WebhookDelivery).where(
             WebhookDelivery.endpoint_id == endpoint_id, WebhookDelivery.user_id == user_id
