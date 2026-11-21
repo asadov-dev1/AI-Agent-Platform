@@ -89,28 +89,71 @@ BACKUP_KEY_FILE=$BACKUP_KEY_FILE scripts/restore.sh verify "$BK/aiagent_<ts>"   
 ## 4. Restore procedure
 
 `restore.sh` cannot overwrite: `database` refuses an existing name and `files`
-refuses a non-empty directory.
+refuses a non-empty directory. Since 2026-11-21 both modes are staged and
+atomic (§4.1): a failed or interrupted run never leaves anything under the
+target name.
 
 1. Stop writers **[UNTESTED]**: `$DC stop api worker worker-jobs worker-control worker-billing beat sandbox-worker`.
 2. Restore into a new database **[TESTED]**:
    `scripts/restore.sh database "$BK/aiagent_<ts>" aiagent_restored_<yyyymmdd>`
    (with `DB_EXEC` left at its default, `docker compose exec -T postgres`).
-3. Check completeness **[TESTED]**. Exit code 0 is necessary but not
-   sufficient. A restore killed mid-stream left all 17 tables and an
-   `alembic_version` row but **zero foreign keys** (§8, T7). Compare the
-   restored objects with the dump TOC: the FK constraint and index counts
-   must match. `scripts/restore_drill.sh` automates this check.
-4. On failure **[TESTED]**: `restore.sh database` exits non-zero and **leaves
-   the partial target database in place**. Drop that target by name, then
-   rerun. Never drop any other database.
-   `$DC exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE aiagent_restored_<yyyymmdd>"'`
+3. Check completeness **[TESTED]**. Before 2026-11-21 a restore killed
+   mid-stream left all 17 tables and an `alembic_version` row but **zero
+   foreign keys** (§8, T7). The restore now runs in one transaction
+   (`pg_restore --single-transaction`) inside a staging database, so that
+   state can no longer be promoted. Still compare the restored objects with the
+   dump TOC (FK constraint and index counts must match);
+   `scripts/restore_drill.sh` automates this.
+4. On failure **[TESTED, tests/integration/test_restore_script.py]**:
+   `restore.sh database` exits non-zero, the target database does not exist,
+   and the staging database has been dropped. Rerun the same command.
 5. Revision: `select version_num from aiagent_restored_<yyyymmdd>.alembic_version`
    must equal the manifest's revision. If the release being run is newer,
    `alembic upgrade head` against the restored database (§5). Every existing
    backup upgraded to head cleanly (§8, D6). **[TESTED]**
-6. Files **[UNTESTED]**: `scripts/restore.sh files "$BK/aiagent_<ts>" /new/empty/dir`,
-   then load the files into a fresh volume. With S3 storage, files have their
+6. Files **[TESTED on disposable data; not yet on a live volume]**:
+   `scripts/restore.sh files "$BK/aiagent_<ts>" /new/dir`, then
+   `scripts/restore.sh check-files aiagent_restored_<yyyymmdd> /new/dir`: every
+   `project_files` row must have its blob with matching size and sha256
+   (orphan blobs are reported, not fatal). Load the directory into a fresh
+   volume only after `check-files` exits 0. With S3 storage, files have their
    own versioning or backup policy.
+
+### 4.1 Interrupted or failed restores
+
+How `restore.sh` guarantees it never leaves a partial restore under the target
+name, and never drops anything it did not create:
+
+| Stage | What happens on failure, SIGINT, SIGTERM or SIGHUP |
+|---|---|
+| checksum | Nothing created. |
+| `CREATE DATABASE aiagent_restore_stage_<12 hex>` | Name is random; if it exists, CREATE fails and the run does not own it. Nothing dropped. |
+| `COMMENT ... 'aiagent-restore-stage:<token>'` | Stage dropped (our CREATE succeeded and it is still unmarked). |
+| `pg_restore --single-transaction` into the stage | Stage dropped with `DROP DATABASE ... WITH (FORCE)`, which also ends the server-side `pg_restore` that keeps running in the container after its client is killed. |
+| `ALTER DATABASE stage RENAME TO target` | Atomic. On failure the stage is dropped and the target does not exist. |
+| files: listing / member policy / extraction | Only the `mktemp` directory `<parent>/.restore_stage.XXXXXXXX` is removed. The target is created by a single `mv` at the end. |
+
+Cleanup drops a staging database only if this run's `CREATE` succeeded **and**
+its comment still carries this run's token. If the marker was changed, it
+prints `NOT dropped` and leaves it.
+
+SIGKILL, OOM kill or host crash skip cleanup. Recovery:
+
+```bash
+scripts/restore.sh stale                                   # lists aiagent_restore_stage_* and their markers
+scripts/restore.sh drop-stale aiagent_restore_stage_<hex>  # refuses: wrong prefix, missing/mismatched marker, active connections
+find <parent-of-target> -maxdepth 1 -name '.restore_stage.*'   # inspect, then remove by exact path
+```
+
+A staging database without a marker (killed between `CREATE` and `COMMENT`)
+is refused by `drop-stale`. Check that no restore is running, then drop it by
+exact name. Then rerun the original command; reruns are deterministic because
+the target name was never created.
+
+Archive safety: `files` refuses archives with symlinks, hard links, devices,
+absolute paths or `..` components, and sets blob permissions to 0600 and
+directories to 0700.
+
 7. Cut over (§6).
 
 ## 5. Migration execution
@@ -262,7 +305,7 @@ were removed afterwards.
 | T1b/T2 | `restore.sh verify` (corrected-sidecar copy; previous dump) | rc 0, scratch database dropped |
 | T3 | Bit-flipped dump | Checksum fails, rc 1 |
 | T4 | Truncated dump with a regenerated checksum | `pg_restore` "end of file", rc 1, no leftover database |
-| T5/T6/T8 | `restore.sh database`: truncated / existing name / invalid name | rc 1 (partial target left) / rc 1 refused / rc 2 |
+| T5/T6/T8 | `restore.sh database`: truncated / existing name / invalid name | rc 1 (partial target left; fixed 2026-11-21, see §4.1) / rc 1 refused / rc 2 |
 | T7 | SIGKILL `pg_restore` mid-stream | 17 tables and `alembic_version` present, **0 FKs**: the partial restore looks complete |
 | E | `backup.sh` (encrypted, scratch source) ×3 with retention 0 days, min keep 2 | Oldest set pruned; `restore.sh verify` rc 0; wrong key rc 1 (authentication failed); no key rc 2 |
 | F1 | Pre-created conflicting table so step 4 fails | rc 1, revision still `a0b4c3d5e6f7`, step-1 column absent |
