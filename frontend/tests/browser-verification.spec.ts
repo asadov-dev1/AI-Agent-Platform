@@ -1,39 +1,33 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('C1 Browser Verification', () => {
+  // Errors are collected in the browser (init script) so that
+  // page.evaluate(() => window._errors) sees console + uncaught errors.
   test.beforeEach(async ({ page }) => {
-    const errors: string[] = [];
-    page.on('console', msg => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', error => {
-      errors.push(error.message);
-    });
-    page.addInitScript(() => {
-      (window as unknown as { _errors: string[] })._errors = [];
-    });
-    page.on('console', msg => {
-      if (msg.type() === 'error') {
-        const errors = (window as unknown as { _errors: string[] })._errors;
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', error => {
-      const errors = (window as unknown as { _errors: string[] })._errors;
-      errors.push(error.message);
+    await page.addInitScript(() => {
+      const w = window as unknown as { _errors: string[] };
+      w._errors = [];
+      const orig = console.error.bind(console);
+      console.error = (...args: unknown[]) => { w._errors.push(args.map(String).join(' ')); orig(...args); };
+      window.addEventListener('error', (e) => w._errors.push(e.message));
     });
   });
 
   const TEST_USERNAME = `browser_test_user_${Date.now()}`;
   const TEST_PASS = 'testpass123';
 
+  // Each caller gets its own account (created through the API) and then
+  // signs in through the UI. A module-level username is not stable: after
+  // a failure Playwright restarts the worker and re-evaluates this file.
+  const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8001';
   async function login(page: import('@playwright/test').Page) {
+    const username = `browser_login_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const res = await page.request.post(`${API_URL}/api/v1/auth/register`, { data: { username, password: TEST_PASS } });
+    expect(res.status()).toBe(201);
     await page.goto('/login');
     await page.waitForLoadState('networkidle');
-    
-    await page.fill('#username', TEST_USERNAME);
+
+    await page.fill('#username', username);
     await page.fill('#password', TEST_PASS);
     await page.click('button[type="submit"]');
     await page.waitForURL('**/chat**', { timeout: 30000 });
@@ -61,6 +55,11 @@ test.describe('C1 Browser Verification', () => {
     
     // Verify chat UI loaded
     await expect(page.locator('select[aria-label="Preferred model"]')).toBeVisible({ timeout: 10000 });
+
+    // Exactly one application shell: /chat once nested a second AppShell
+    // (and sidebar) inside <main>.
+    await expect(page.getByRole('complementary', { name: 'Primary' })).toHaveCount(1);
+    await expect(page.getByRole('link', { name: 'Skip to content' })).toHaveCount(1);
   });
 
   test('2. Model and agent selectors load catalog data', async ({ page }) => {
@@ -70,6 +69,10 @@ test.describe('C1 Browser Verification', () => {
     await expect(page.locator('select[aria-label="Preferred model"]')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('select[aria-label="Preferred agent"]')).toBeVisible({ timeout: 10000 });
     
+    // The loading placeholder is a disabled select; wait for the catalog.
+    await expect(page.locator('select[aria-label="Preferred model"]')).toBeEnabled({ timeout: 10000 });
+    await expect(page.locator('select[aria-label="Preferred agent"]')).toBeEnabled({ timeout: 10000 });
+
     // Verify options are populated (not just "Loading..." or "Automatic")
     const modelOptions = await page.locator('select[aria-label="Preferred model"] option').allTextContents();
     const agentOptions = await page.locator('select[aria-label="Preferred agent"] option').allTextContents();

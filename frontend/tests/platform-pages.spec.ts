@@ -15,7 +15,8 @@ test('platform pages render without hydration errors; upload round-trip works', 
   await page.click('button[type="submit"]');
   await page.waitForURL('**/chat**', { timeout: 20000 });
 
-  const nav = page.getByRole('banner');
+  // Primary navigation lives in the sidebar since the grouped-nav layout.
+  const nav = page.getByRole('complementary', { name: 'Primary' });
   for (const [label, heading] of [
     ['Notifications', 'Notifications'], ['Memory', 'Memory'], ['Agents', 'Agents'],
     ['Workflows', 'Workflows'], ['Evaluations', 'Evaluations'],
@@ -34,14 +35,16 @@ test('platform pages render without hydration errors; upload round-trip works', 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Browser test prefers green tea').first()).toBeVisible({ timeout: 15000 });
 
-  // Files: needs a project.
+  // Files: needs a project. Workspaces and projects are created on
+  // /workspaces (Checkpoint 1); creating them makes them the active
+  // app-wide selection that /files uses.
+  await page.goto('/workspaces');
+  await page.getByLabel('New workspace name').fill('PW workspace');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByLabel('New project name').fill('PW project');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await expect(page.getByText('PW project').first()).toBeVisible({ timeout: 15000 });
   await page.goto('/files');
-  await page.getByRole('button', { name: '+ Workspace' }).click();
-  await page.getByPlaceholder('Workspace name').fill('PW workspace');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await page.getByRole('button', { name: '+ Project' }).click();
-  await page.getByPlaceholder('Project name').fill('PW project');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
   await page.setInputFiles('#file-input', { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('browser upload kestrel') });
   await expect(page.getByRole('cell', { name: 'note.txt' })).toBeVisible({ timeout: 15000 });
   await expect(page.getByText('ready')).toBeVisible({ timeout: 20000 });

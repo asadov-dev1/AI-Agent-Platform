@@ -15,7 +15,7 @@ test('Register and login flow', async ({ page }) => {
   await page.waitForLoadState('networkidle');
   
   // Fill form
-  await page.fill('#username', 'playwright_test_user');
+  await page.fill('#username', `playwright_test_user_${Date.now()}`);
   await page.fill('#password', 'testpass123');
   
   // Click submit
