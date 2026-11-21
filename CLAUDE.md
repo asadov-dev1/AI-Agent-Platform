@@ -468,7 +468,7 @@ Evidence the closure rests on:
 
 Limitations — do not claim beyond these:
 - Direct process-level confinement inspection (`/proc/<pid>/attr`) covered
-  Python, not Node.
+  Python (2026-11-15) and Node (2026-11-21, worker path, see next item).
 - Node: verified through the real worker execution path on 2026-11-21
   (`scripts/c4_worker_verify.sh`, HEAD candidate image, disposable stack). Host-side
   `/proc/<pid>/attr/{current,apparmor/current}` of a worker-launched Node process
