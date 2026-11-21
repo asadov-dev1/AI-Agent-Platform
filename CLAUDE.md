@@ -469,18 +469,12 @@ Evidence the closure rests on:
 Limitations — do not claim beyond these:
 - Direct process-level confinement inspection (`/proc/<pid>/attr`) covered
   Python, not Node.
-- Node: host-CLI container verification only, NOT worker-execution
-  verification. `tests/integration/test_sandbox_node_runtime.py` (7 passed,
-  re-run 2026-11-21) launches `node:20-slim` containers from the host
-  Docker CLI with `--security-opt apparmor=docker-sandbox` and the
-  repository seccomp profile, and checks confinement behaviourally (uid
-  1000, CapEff=0, read-only rootfs/workspace, exec/socket denials, timeout
-  removes the container). It does not go through the `sandbox-worker`,
-  the socket proxy or the API, and does not read the AppArmor label.
-- The loaded policy hash was not independently compared against raw
-  kernel policy data.
-- No adversarial denial probe was performed during the final confinement
-  check.
+- Node: verified through the real worker execution path on 2026-11-21
+  (`scripts/c4_worker_verify.sh`, HEAD candidate image, disposable stack). Host-side
+  `/proc/<pid>/attr/{current,apparmor/current}` of a worker-launched Node process
+  read `docker-sandbox (enforce)`, with uid 1000, all capability sets 0,
+  NoNewPrivs 1 and Seccomp 2. See `C4_PRODUCTION_READINESS_REPORT.md`, "C4
+  Worker-Path Verification". The deployed sandbox-worker image was not used.
 - Orphan-container reaper: implemented (`app/workers/sandbox_reaper.py`,
   Beat entry `reap-orphan-sandboxes`) and covered by real-PostgreSQL
   integration tests with Docker faked
@@ -503,12 +497,16 @@ Limitations — do not claim beyond these:
   listing against a `docker` that hangs. It checks that the timeout is
   raised, the CLI is killed, no container is removed and the other steps
   still run (passed 2026-11-21). Host memory pressure itself is not
-  addressed. Not yet observed reaping a real orphaned container.
+  addressed. Observed removing a real abandoned container (while sparing an
+  active job, another deployment's same-id container and an unrelated one) on
+  2026-11-21 with the HEAD candidate image; the deployed image's reaper is not
+  instance-scoped until redeployed.
 - Timeout status: now persisted as `timed_out` with a `sandbox_timed_out`
   event (`tests/integration/test_sandbox_timeout_status.py`, real
   PostgreSQL, Docker faked, passed 2026-11-21; the code is in the running
   image). The C4 isolated Celery run above predates this and recorded
-  `failed`; not re-verified end to end with a real container.
+  `failed`; re-verified end to end with a real Node container on 2026-11-21
+  (status `timed_out`, event persisted, container and workspace removed).
 - Verified on the development host only. Any other host must repeat the
   install and verification before it is treated as confined.
 

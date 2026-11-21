@@ -184,3 +184,44 @@ npm run lint   # Should report 0 errors
 | **Docker runtime evidence** | `docker-compose.yml` service definitions (sandbox-worker with `cap_drop`, `security_opt`, `tmpfs`, `user`); `docker-socket-proxy` configuration; seccomp/AppArmor profile files; `Dockerfile` (non-root user) |
 
 ---
+## C4 Worker-Path Verification (2026-11-21, development host)
+
+Tool: `scripts/c4_worker_verify.sh` (exit 0). It used a disposable stack: its own internal
+network, PostgreSQL, Redis, and `tecnativa/docker-socket-proxy:v0.5.0` with the
+compose allow-list. A `sandbox-worker` container ran image
+`ai-agent-platform-api:drill-f1f920b` (built from HEAD, target `runtime`), with Celery
+on the `sandbox` queue, uid 1000, and `SANDBOX_INSTANCE_ID=c4verify-<pid>`. Jobs were
+enqueued with `process_sandbox.apply_async(queue='sandbox')`, exactly as the API
+does. The worker launched every sandbox container through the proxy. Sandbox ids
+started at 2000000000. No AppArmor profile, kernel setting or host service was
+touched, and the live stack was not used.
+
+| Check | Result |
+|---|---|
+| T1 Node job (worker-launched `node:20-slim`) reports uid/gid 1000 ×4, CapInh/Prm/Eff/Bnd/Amb all 0, NoNewPrivs 1, Seccomp 2 | PASS |
+| T1 writes to rootfs and the workspace | EROFS (PASS) |
+| T1 `child_process.execFileSync('/bin/sh')` | EACCES (PASS) |
+| T1 network interface enumeration | denied (`uv_interface_addresses`); container `--network none` |
+| T1 `/proc/self/attr/current` from inside | EACCES: the profile prevents self-inspection, so the label was checked host-side |
+| T2 **host-side** `/proc/<pid>/attr/current` and `/proc/<pid>/attr/apparmor/current` of the live worker-launched **Node** process | `docker-sandbox (enforce)` (PASS) |
+| T2 host-side `/proc/<pid>/status` | Uid 1000 ×4, CapPrm/CapEff/CapBnd 0, NoNewPrivs 1, Seccomp 2 (PASS) |
+| T2 real execution timeout (10 s, busy loop) | status `timed_out`, one `sandbox_timed_out` event, container removed, workspace removed (PASS) |
+| T3 reaper with a deliberately abandoned container (row `completed`, container older than timeout + 60 s grace) | removed (PASS) |
+| T3 an ACTIVE worker job during the reaper pass | container running, row `running` (PASS) |
+| T3 another deployment's container with the **same sandbox id** (different instance label) | untouched (PASS, instance scoping from `0548c58`) |
+| T3 unrelated container | untouched (PASS) |
+| T3 abandoned `running` row (10 min old) | failed by the reaper (PASS) |
+| Cleanup | 0 drill containers, 0 `ai-agent-sandbox-*` containers left; the 7 live platform containers were not touched |
+
+What this closes: Node process-level confinement through the worker execution path,
+an end-to-end timeout with a real container, and the reaper removing a real
+orphan while sparing active and foreign containers.
+
+Still open:
+- Development host only.
+- The image is the HEAD candidate, not the deployed `sandbox-worker` image. The
+  deployed image predates the instance label, so its reaper is still unscoped
+  (deploy needs approval).
+- No adversarial escape testing beyond the probes above.
+- The loaded policy text was not compared against the repository profile.
+- The browser runtime was not exercised.
