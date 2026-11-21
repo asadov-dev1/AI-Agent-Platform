@@ -157,3 +157,8 @@ def sandbox_task_time_limits(timeout_seconds: object) -> SandboxTaskLimits:
 # Limits of the longest sandbox a request may ask for: the process_sandbox
 # task's own defaults when a message carries no per-message limits.
 SANDBOX_MAX_TASK_LIMITS = sandbox_task_time_limits(SANDBOX_MAX_TIMEOUT_SECONDS)
+
+
+# Docker label scoping sandbox containers to one deployment (see
+# Settings.sandbox_instance_id).
+SANDBOX_INSTANCE_LABEL = "ai-agent.sandbox.instance"

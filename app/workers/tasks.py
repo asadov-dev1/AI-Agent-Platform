@@ -33,6 +33,7 @@ from app.core.sandbox_runtime import (
     SANDBOX_DEFAULT_CPUS,
     SANDBOX_DEFAULT_MEMORY_MB,
     SANDBOX_GID,
+    SANDBOX_INSTANCE_LABEL,
     SANDBOX_MAX_TASK_LIMITS,
     SANDBOX_MAX_TIMEOUT_SECONDS,
     SANDBOX_NOFILE_LIMIT,
@@ -1134,6 +1135,7 @@ def _build_docker_run_args(
         "docker", "run",
         "--rm",
         "--name", name,
+        "--label", f"{SANDBOX_INSTANCE_LABEL}={settings.sandbox_instance_id}",
         "--init",
         # Bypass any image ENTRYPOINT wrapper; see SANDBOX_RUNTIMES.
         "--entrypoint", runtime.interpreter,

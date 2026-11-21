@@ -945,3 +945,17 @@ def test_sandbox_request_rejects_non_string_file_content():
 def test_sandbox_request_rejects_non_string_environment_value():
     with pytest.raises(ValidationError):
         SandboxCreateRequest(**_request(environment={"SAFE": 123}))
+
+
+def test_containers_are_labelled_with_the_deployment_instance(monkeypatch, tmp_path):
+    _set_settings(monkeypatch, sandbox_instance_id="prod-eu1")
+    _, _, args = _run_args(monkeypatch, tmp_path)
+    assert _value_after(args, "--label") == "ai-agent.sandbox.instance=prod-eu1"
+    assert args.index("--label") < args.index("--entrypoint")  # an option, not a command argument
+
+
+def test_instance_id_is_validated():
+    import pydantic
+    from app.core.config import Settings
+    with pytest.raises(pydantic.ValidationError):
+        Settings(sandbox_instance_id="Bad Value; rm -rf")

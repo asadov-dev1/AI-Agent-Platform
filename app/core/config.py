@@ -236,6 +236,14 @@ class Settings(BaseSettings):
     sandbox_workspace_root: str = "/tmp/ai-agent-sandbox-workspaces"
     sandbox_seccomp_profile: str = "/etc/docker/seccomp-profile.json"
     sandbox_apparmor_profile: str = "docker-sandbox"
+    # Deployment scope for sandbox containers. Every container is labelled
+    # ai-agent.sandbox.instance=<this>, and the orphan reaper only considers
+    # containers carrying its own value: several deployments (production,
+    # staging, rehearsals) can share one Docker host without reaping each
+    # other's containers, whose sandbox ids collide across databases.
+    sandbox_instance_id: str = Field(
+        default="ai-agent-platform", pattern=r"^[a-z0-9][a-z0-9_.-]{0,62}$"
+    )
 
     # Orphan sandbox reaper (app/workers/sandbox_reaper.py). A sandbox row,
     # container or workspace still present timeout_seconds + grace after it

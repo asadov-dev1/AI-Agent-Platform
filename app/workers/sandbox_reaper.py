@@ -21,7 +21,8 @@ Safety:
 * Rows are failed through a guarded, row-locked transition evaluated on
   the database clock, so a worker (or a user termination) that commits
   first wins and the reaper becomes a no-op.
-* Only containers named exactly ``ai-agent-sandbox-<id>-<12 hex>`` and
+* Only containers labelled ``ai-agent.sandbox.instance=<this deployment's
+  SANDBOX_INSTANCE_ID>`` and named exactly ``ai-agent-sandbox-<id>-<12 hex>`` and
   directories named ``sandbox_<id>_<suffix>`` directly under the workspace
   root are ever touched; anything else is ignored, as is anything whose
   age cannot be determined.
@@ -41,6 +42,7 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.sandbox_runtime import (
     SANDBOX_CLEANUP_PROBE_TIMEOUT_SECONDS,
+    SANDBOX_INSTANCE_LABEL,
     SANDBOX_MAX_TIMEOUT_SECONDS,
 )
 from app.database.session import new_worker_session_context
@@ -110,6 +112,8 @@ async def list_sandbox_containers() -> list[SandboxContainer]:
     proc = await asyncio.create_subprocess_exec(
         "docker", "ps", "--all", "--no-trunc",
         "--filter", f"name={_CONTAINER_NAME_FILTER}",
+        # Only this deployment's containers: ids collide across deployments.
+        "--filter", f"label={SANDBOX_INSTANCE_LABEL}={get_settings().sandbox_instance_id}",
         "--format", "{{.Names}}\t{{.CreatedAt}}",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

@@ -18,7 +18,9 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.core.sandbox_runtime import SANDBOX_GID, SANDBOX_NOFILE_LIMIT, SANDBOX_STOP_TIMEOUT_SECONDS, SANDBOX_UID
+from app.core.sandbox_runtime import (
+    SANDBOX_GID, SANDBOX_INSTANCE_LABEL, SANDBOX_NOFILE_LIMIT, SANDBOX_STOP_TIMEOUT_SECONDS, SANDBOX_UID,
+)
 
 logger = get_logger(__name__)
 BROWSER_RUNTIME = "browser"
@@ -71,7 +73,8 @@ def build_browser_docker_args(sandbox, workspace: Path, container_name: str | No
     name = container_name or f"ai-agent-browser-{sandbox.id}-{uuid4().hex[:12]}"
     memory = f"{sandbox.memory_limit_mb or settings.browser_memory_mb}m"
     args = [
-        "docker", "run", "--rm", "--name", name, "--init",
+        "docker", "run", "--rm", "--name", name,
+        "--label", f"{SANDBOX_INSTANCE_LABEL}={settings.sandbox_instance_id}", "--init",
         "--entrypoint", settings.browser_python_path,
         "--user", f"{SANDBOX_UID}:{SANDBOX_GID}",
         "--workdir", "/workspace/src",

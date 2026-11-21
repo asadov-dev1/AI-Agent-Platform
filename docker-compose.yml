@@ -370,6 +370,8 @@ services:
       SANDBOX_WORKSPACE_ROOT: ${SANDBOX_WORKSPACE_ROOT:-/var/lib/ai-agent-sandbox/workspaces}
       SANDBOX_SECCOMP_PROFILE: ${SANDBOX_SECCOMP_PROFILE:-/etc/docker/seccomp-profile.json}
       SANDBOX_APPARMOR_PROFILE: ${SANDBOX_APPARMOR_PROFILE:-docker-sandbox}
+      # Must differ between deployments sharing one Docker host (reaper scope).
+      SANDBOX_INSTANCE_ID: ${SANDBOX_INSTANCE_ID:-ai-agent-platform}
     volumes:
       - ${SANDBOX_WORKSPACE_ROOT:-/var/lib/ai-agent-sandbox/workspaces}:${SANDBOX_WORKSPACE_ROOT:-/var/lib/ai-agent-sandbox/workspaces}
     networks:

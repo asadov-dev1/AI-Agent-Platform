@@ -304,3 +304,37 @@ def test_reaper_is_scheduled_on_the_sandbox_queue():
     assert entry["options"]["queue"] == "sandbox"
     assert entry["options"]["expires"] == settings.sandbox_reaper_interval_seconds * 2
     assert celery_app.conf.task_routes[entry["task"]] == {"queue": "sandbox"}
+
+
+async def test_listing_is_scoped_to_this_deployment_on_a_real_daemon(monkeypatch):
+    """Two deployments on one Docker host must not see each other's containers.
+
+    Starts three throwaway containers with valid sandbox names on the real
+    daemon: one labelled for this deployment, one for another deployment and
+    one unlabelled (pre-label image). Only the first may be listed. Uses the
+    local alpine image (never pulled) and removes only these containers.
+    """
+    import shutil
+    import subprocess
+    if shutil.which("docker") is None or subprocess.run(
+        ["docker", "image", "inspect", "alpine"], capture_output=True).returncode != 0:
+        pytest.skip("docker or the local alpine image is unavailable")
+    monkeypatch.setattr(get_settings(), "sandbox_instance_id", "reaper-scope-test")
+    tag = uuid4().hex[:6]
+    names = {
+        "ours": f"ai-agent-sandbox-2147480001-{tag}000001",
+        "other": f"ai-agent-sandbox-2147480002-{tag}000002",
+        "unlabelled": f"ai-agent-sandbox-2147480003-{tag}000003",
+    }
+    labels = {"ours": ["--label", "ai-agent.sandbox.instance=reaper-scope-test"],
+              "other": ["--label", "ai-agent.sandbox.instance=some-other-deployment"],
+              "unlabelled": []}
+    try:
+        for k, name in names.items():
+            subprocess.run(["docker", "run", "-d", "--rm", "--network", "none", "--name", name, *labels[k],
+                            "alpine", "sleep", "60"], check=True, capture_output=True, timeout=60)
+        listed = {c.name for c in await _REAL_LIST_SANDBOX_CONTAINERS()}
+        assert names["ours"] in listed
+        assert names["other"] not in listed and names["unlabelled"] not in listed
+    finally:
+        subprocess.run(["docker", "rm", "-f", *names.values()], capture_output=True, timeout=60)
