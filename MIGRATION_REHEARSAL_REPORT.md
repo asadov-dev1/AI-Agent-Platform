@@ -112,3 +112,43 @@ restored in this session.
 3. Existing evidence (`DEPLOYMENT_GATE.md` §5: upgrade / downgrade / `check`
    on real PostgreSQL, 590 tests on `aiagent_test`) covers the development
    host only and is not a production rehearsal.
+
+## 5. Constraint-name drift on the development `aiagent` database (2026-11-21)
+
+Read-only comparison of `pg_constraint` between the deployed development
+database `aiagent` (at revision `a0b4c3d5e6f7`) and a migration-built
+database (`aiagent_e2e`, at head `c18a2e4f6b8d`).
+
+Finding: several pre-Alembic tables on `aiagent` carry PostgreSQL default
+constraint names (`<table>_<col>_check`, `_fkey`, `_key`, `_pkey`) where
+migration-built databases carry the canonical `ck_/fk_/uq_` names. The four
+CHECK constraints concerned are:
+
+| Live name | Canonical name | Definition |
+|---|---|---|
+| `project_members_role_check` | `ck_project_members_role` | identical |
+| `workspace_members_role_check` | `ck_workspace_members_role` | identical |
+| `sandboxes_status_check` | `ck_sandboxes_status` | identical |
+| `sandbox_events_event_type_check` | `ck_sandbox_events_event_type` | identical |
+
+(`sandboxes_runtime_check` was the fifth; `c9e3f5a7b1d2` already drops it
+under either name — commit `b3ff166`.) FK/unique/PK default names on
+`conversations`, `execution_events`, `executions`, `outbox`,
+`project_members`, `sandbox_events` and `workspace_members` differ in the
+same way, also with identical definitions.
+
+Decision: **no rename migration.** Rationale:
+- Enforcement is identical; names have no runtime effect (the ORM never
+  references constraint names at runtime).
+- No existing or pending migration (`a0b4c3d5e6f7 -> c18a2e4f6b8d`, 23
+  revisions) drops or alters any of these by name. Every `drop_constraint`
+  on the pending upgrade path targets a name `aiagent` already has
+  (`ck_workflow_runs_trigger`, `ck_workflow_runs_status`, `ck_memories_kind`)
+  or is the `sandboxes` runtime check handled by `b3ff166`.
+- A rename migration would take `ACCESS EXCLUSIVE` locks on live tables for
+  a cosmetic change.
+
+Rule for future migrations: any migration that drops or alters one of the
+constraints listed above must use the `c9e3f5a7b1d2` pattern
+(`DROP CONSTRAINT IF EXISTS <canonical>` and `IF EXISTS <default name>`),
+and should be rehearsed on a restored copy of the deployed database.

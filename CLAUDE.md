@@ -467,14 +467,33 @@ Evidence the closure rests on:
   were not touched.
 
 Limitations — do not claim beyond these:
-- Direct process-level confinement inspection covered Python, not Node.
+- Direct process-level confinement inspection (`/proc/<pid>/attr`) covered
+  Python, not Node.
+- Node: host-CLI container verification only, NOT worker-execution
+  verification. `tests/integration/test_sandbox_node_runtime.py` (7 passed,
+  re-run 2026-11-21) launches `node:20-slim` containers from the host
+  Docker CLI with `--security-opt apparmor=docker-sandbox` and the
+  repository seccomp profile, and checks confinement behaviourally (uid
+  1000, CapEff=0, read-only rootfs/workspace, exec/socket denials, timeout
+  removes the container). It does not go through the `sandbox-worker`,
+  the socket proxy or the API, and does not read the AppArmor label.
 - The loaded policy hash was not independently compared against raw
   kernel policy data.
 - No adversarial denial probe was performed during the final confinement
   check.
-- The orphan-container reaper is a separate future task.
-- A timeout is currently persisted as `failed`, not `timed_out`; separate
-  follow-up issue.
+- Orphan-container reaper: implemented (`app/workers/sandbox_reaper.py`,
+  Beat entry `reap-orphan-sandboxes`) and covered by real-PostgreSQL
+  integration tests with Docker faked
+  (`tests/integration/test_sandbox_orphan_reaper.py`, passed 2026-11-21).
+  Deployed: the running `sandbox-worker` (image built 2026-11-16) executes
+  it on schedule (1224 runs in the 24 h before 2026-11-21; 0 containers
+  removed; 6 runs reported `errors: 1`, cause not yet investigated). Not yet
+  observed reaping a real orphaned container.
+- Timeout status: now persisted as `timed_out` with a `sandbox_timed_out`
+  event (`tests/integration/test_sandbox_timeout_status.py`, real
+  PostgreSQL, Docker faked, passed 2026-11-21; the code is in the running
+  image). The C4 isolated Celery run above predates this and recorded
+  `failed`; not re-verified end to end with a real container.
 - Verified on the development host only. Any other host must repeat the
   install and verification before it is treated as confined.
 
