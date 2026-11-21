@@ -1,6 +1,6 @@
 import { api } from '../lib/browser.js';
 import { PlatformError, getTasks, listConversations, listMessages, postMessage } from '../lib/platform-api.js';
-import { clearConnection, isConnected, load } from '../lib/storage.js';
+import { clearConnection, isConnected, load, save } from '../lib/storage.js';
 
 const $ = (n) => document.getElementById(n);
 let state;
@@ -15,7 +15,12 @@ function banner(text, kind) { const b = $('banner'); b.hidden = !text; b.textCon
 
 async function guard(fn) {
   try { return await fn(); } catch (error) {
-    if (error instanceof PlatformError && error.status === 401) { await clearConnection(); await render(); banner('The connection was revoked or expired. Reconnect in the options.', 'error'); } else banner(error?.message ?? 'Something went wrong', 'error');
+    if (error instanceof PlatformError && error.status === 401) {
+      // Persist the notice: clearConnection() fires storage.onChanged, whose
+      // re-render would otherwise wipe a banner set only in the DOM.
+      await save({ lastResult: { kind: 'error', message: 'The connection was revoked or expired. Reconnect in the options.', at: Date.now() } });
+      await clearConnection(); await render();
+    } else banner(error?.message ?? 'Something went wrong', 'error');
     return null;
   }
 }

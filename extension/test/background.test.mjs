@@ -147,3 +147,15 @@ test('runtime messages from anything but the extension itself are ignored', asyn
   assert.equal(onMessage({ type: 'confirm', id: 'x' }, { id: 'ext-id', url: 'https://evil.example/page' }, () => {}), false);
   assert.equal(onMessage({ type: 'confirm', id: 'x' }, { id: 'ext-id' }, () => {}), false);
 });
+
+test('the result the background reports is visible to load() (side panel banner)', async () => {
+  // Regression: load() read only DEFAULTS keys and lastResult was missing, so
+  // the side panel never showed background errors or the revocation notice.
+  const { load } = await import('../src/lib/storage.js');
+  reset({ connected: false });
+  await click('summarize', { selectionText: 'hello' });
+  await flush();
+  const state = await load();
+  assert.equal(state.lastResult?.kind, 'error');
+  assert.match(state.lastResult.message, /Not connected/);
+});

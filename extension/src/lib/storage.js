@@ -3,7 +3,7 @@ import { api } from './browser.js';
 // chrome.storage.local is reachable only from extension contexts (content
 // scripts are never granted access: see manifest). The key lives here and
 // nowhere else; it is never written to the DOM, logs or messages.
-const DEFAULTS = { baseUrl: null, key: null, connectionId: null, browser: null, domainConsent: {}, serverRules: {}, permissions: null, projects: [], lastConversationId: null };
+const DEFAULTS = { baseUrl: null, key: null, connectionId: null, browser: null, domainConsent: {}, serverRules: {}, permissions: null, projects: [], lastConversationId: null, lastResult: null };
 
 export async function load() {
   const stored = await api.storage.local.get(Object.keys(DEFAULTS));
