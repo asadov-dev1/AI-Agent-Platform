@@ -277,9 +277,9 @@ container (the panel document was loaded in a tab).
 | Upgrade 0.1.0 → 0.1.1 in place | PASS | dpkg upgrade; `~/.config/AI Agent Platform` data preserved |
 | No auto-updater exists | finding | updates are package replacement only |
 | Uninstall (`apt purge`) | PASS | `/opt`, `/usr/bin` link, `.desktop` file and alternatives removed; per-user `~/.config` remains (expected) |
-| Sign-in inside the **packaged** app | NOT TESTED | packaged builds refuse `http` origins by design. A loopback test needs an https test origin with a trusted cert. Sign-in in the unpackaged shell: PASS (§9) |
-| AppImage launch | NOT TESTED | no signal within 60 s in the container |
-| v0.1.1 deb with default xz compression | FAIL (environment) | `fpm` killed with exit null while host swap was 3.8/4 GiB; it built with `-c.deb.compression=gz` |
+| Sign-in inside the **packaged** app | PASS (§14.2) | packaged builds refuse `http` origins by design. A loopback test needs an https test origin with a trusted cert. Sign-in in the unpackaged shell: PASS (§9) |
+| AppImage launch | PASS with `--no-sandbox`; FAIL without (§14.2) | the 60 s timeout is explained in §14.2 |
+| v0.1.1 deb with default xz compression | PASS on retry (§14.2); earlier FAIL (environment) | `fpm` killed with exit null while host swap was 3.8/4 GiB; it built with `-c.deb.compression=gz` |
 | Windows (nsis) | BLOCKED | no `wine`/`mono` on the host. Needs a Windows runner (or wine) and a code-signing certificate |
 | macOS (dmg) | BLOCKED | needs macOS with Xcode, an Apple Developer ID and notarization |
 
@@ -393,6 +393,72 @@ rollback without a DB downgrade was drilled (§5, API only). Workers, beat and
 sandbox-worker rollback is NOT TESTED. Restore rollback from the pre-deploy backup
 was drilled (§5). Writes made after the backup are lost by design. Keep the
 previous frontend build for a revert.
+
+---
+
+## 14. Continuation campaign (2026-11-22, release candidate `884b6f4`)
+
+All work below is disposable: scratch output under the gitignored `.release/`,
+throwaway containers and networks (removed afterwards), and the isolated
+`aiagent_e2e` database. Nothing was pushed, deployed or restarted, and no
+`:latest` tag was changed. Host memory was tight throughout (swap 2.6 → 4.0 of
+4 GiB), so all steps ran one at a time.
+
+### 14.1 Release images: PASS (build, labels, runtime); FAIL (bit-for-bit reproducibility)
+
+`scripts/build_release_images.sh 884b6f4 0.1.1` → exit 0 (72 s, warm cache).
+
+| Check | Result |
+|---|---|
+| Five tags `ai-agent-platform-{api,worker,beat,sandbox-worker,migrate}:884b6f4` | PASS: one image ID for all five (Dockerfile `runtime` target) |
+| OCI labels | PASS: `revision=884b6f456a18…`, `version=0.1.1`, `title=ai-agent-platform`; `BUILD_COMMIT` env matches |
+| Runtime target | PASS: `USER appuser` (uid/gid 1000), Python 3.12.15, no `.env` and no `tests/` in the image, 416 MB |
+| App imports on 3.12 | PASS: `import app.main` and the Celery app (dummy env, `--network none --read-only`); 20 tasks registered |
+| Migrations in image | PASS: 45 revision files, single head `c18a2e4f6b8d` |
+| `--no-cache` rebuild (`OUT_DIR=.release/verify/images-884b6f4-nocache`) | exit 0 (5 min). App tree hash identical (`4b394839…`); dpkg set identical (`2c42f88e…`) |
+| Same pip set across builds | **FAIL**: `wcwidth 0.9.4 → 0.9.5`. `requirements.txt` pins 23 top-level packages but not their transitive dependencies, so builds made on different days can install different code. Image IDs differ (`6d835cf0…` vs `a5b5e427…`; expected, since timestamps differ) |
+
+Proposed fix (needs approval, not applied): commit a full lock or constraints file
+(for example `requirements.lock` from `pip freeze` of the build, used with `pip
+install -c`), regenerate it on purpose, and have `build_release_images.sh` fail when
+two builds' `pip_freeze_sha256` differ. The tags now point at the `--no-cache`
+build `a5b5e427…`; the first build was removed. Images are local only.
+
+### 14.2 Desktop (Linux) on an HTTPS test origin
+
+Test setup: v0.1.0 and v0.1.1 built from `git archive 884b6f4` in
+`.release/verify/desk-*`, with `AI_AGENT_APP_URL=https://app.test:8443`. The
+frontend is a release build from `scripts/frontend_release_build.sh 884b6f4
+https://api.test:8444` (its lint and unit tests passed). A disposable CA signed
+`app.test`/`api.test`. The CA was trusted only in the container user's NSS
+database. socat inside the container terminated TLS and forwarded to an isolated
+API (127.0.0.1:8111, DB `aiagent_e2e`, CORS `https://app.test:8443`) and to
+`next start` (127.0.0.1:3101). Sign-in was driven over CDP
+(`.release/verify/run/cdp_signin.mjs`) with a fresh disposable user (id 103 in
+`aiagent_e2e`). The container was `ubuntu:22.04` with host networking and a
+2 GiB memory limit.
+
+| Item | Status | Evidence |
+|---|---|---|
+| electron-builder 25.1.8, AppImage + deb, both versions | PASS | 1 m 24 s each, peak RSS 1.06 GB |
+| deb with default **xz** compression | **PASS** (was FAIL/environment in §13.3) | built without the `gz` workaround |
+| deb clean install (apt resolves `Depends` on bare 22.04) | PASS | 0 unresolved libs; `chrome-sandbox` 4755 root; `.desktop` file installed |
+| Packaged-app sign-in over HTTPS (deb 0.1.0) | **PASS** (was NOT TESTED) | landed on `https://app.test:8443/chat` and stayed there 3 s |
+| Upgrade 0.1.0 → 0.1.1, user data kept | PASS | `Unpacking (0.1.1) over (0.1.0)`. 7/7 hashes (Cookies, Local Storage, marker file) unchanged. Sign-in on 0.1.1: PASS |
+| Session restore after relaunch | expected / NOT TESTED with a keyring | with no Secret Service, `safeStorage` is unavailable and `main.js` refuses to store tokens in plaintext, so the user signs in again. Restore with a real keyring is untested |
+| Clean shutdown (SIGTERM) | PASS | AppImage: exit 0, no leftover processes or zombies, FUSE mount released. deb: all processes gone 106 ms after SIGTERM, no crash entries |
+| Uninstall (`apt purge`) | PASS | `/opt/AI Agent Platform`, `/usr/bin` link, `.desktop` file and alternatives removed; `~/.config/ai-agent-platform-desktop` stays (expected) |
+| AppImage launch and sign-in (`--no-sandbox`) | **PASS** (was NOT TESTED) | real FUSE mount (`fuse.app.AppImage`, ro, nosuid); devtools ready in about 1 s; HTTPS sign-in PASS; 6 processes, 581 MB RSS |
+| AppImage launch **without** `--no-sandbox` | **FAIL** | `FATAL: The SUID sandbox helper binary was found, but is not configured correctly … chrome-sandbox … 4755`. The nosuid FUSE mount cannot hold a setuid helper, and the container blocks user namespaces. This host has `kernel.apparmor_restrict_unprivileged_userns=1` (Ubuntu 24.04+ default), so the same abort is **expected on such desktops** (inferred; not run on the host). Do not ship `--no-sandbox` as a default. Options: ship the deb as the Ubuntu artifact, or add an AppArmor `userns` profile in a deb, or drop AppImage |
+
+**Why the earlier 60 s AppImage timeout happened** (reproduced; every failure is fast,
+none is silent):
+no `/dev/fuse` or libfuse2 → exit 1 immediately (`AppImages require FUSE to run`);
+missing GTK/NSS/ALSA → exit 127 (`libgtk-3.so.0 … not found`; AppImages use the
+host's desktop libraries); no X display → exit 139 (`Missing X server or
+$DISPLAY`). In each case no devtools endpoint ever appears, so a harness that waits
+for one spins until its 60 s limit. The AppImage was never hung. With FUSE, the
+desktop libraries and Xvfb present, it starts in about 1 s.
 
 ---
 
