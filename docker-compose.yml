@@ -5,6 +5,11 @@ x-app-image: &app-image
     # Without an explicit target Docker builds the LAST stage (`test`), which
     # would ship pytest/moto into every runtime container.
     target: runtime
+    # Build identity, baked into BUILD_COMMIT/BUILD_VERSION and the OCI labels.
+    # scripts/build_release_images.sh sets them; plain dev builds leave them empty.
+    args:
+      RELEASE_COMMIT: ${RELEASE_COMMIT:-}
+      RELEASE_VERSION: ${RELEASE_VERSION:-}
 
 x-app-env: &app-env
   environment:

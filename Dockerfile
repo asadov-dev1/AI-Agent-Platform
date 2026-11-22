@@ -62,6 +62,12 @@ COPY --chown=appuser:appuser pytest.ini ./pytest.ini
 ARG RELEASE_VERSION=""
 ARG RELEASE_COMMIT=""
 
+# OCI image labels: which commit an image was built from is readable with
+# `docker image inspect` without starting it (empty for ad-hoc dev builds).
+LABEL org.opencontainers.image.title="ai-agent-platform" \
+      org.opencontainers.image.revision="${RELEASE_COMMIT}" \
+      org.opencontainers.image.version="${RELEASE_VERSION}"
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app \

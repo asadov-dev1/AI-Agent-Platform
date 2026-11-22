@@ -31,3 +31,17 @@ docker-compose.yml
 .DS_Store
 .idea/
 .vscode/
+
+# Not copied by any Dockerfile stage (only app/, tests/, alembic.ini,
+# pytest.ini and requirements*.txt are). Excluding them keeps the build
+# context to a few MB instead of ~2.6 GB sent to the daemon on every build.
+.venv/
+frontend/
+clients/
+extension/
+sdks/
+docs/
+.e2e/
+.release/
+.ruff_cache/
+node_modules/
