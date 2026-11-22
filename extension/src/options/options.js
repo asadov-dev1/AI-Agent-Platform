@@ -1,5 +1,5 @@
 import { api } from '../lib/browser.js';
-import { PlatformError, deleteConnection, getStatus, normalizeBaseUrl, pollPairing, startPairing } from '../lib/platform-api.js';
+import { PlatformError, deleteConnection, getStatus, normalizeBaseUrl, originPermissionPattern, pollPairing, startPairing } from '../lib/platform-api.js';
 import { clearConnection, isConnected, load, save } from '../lib/storage.js';
 
 const $ = (n) => document.getElementById(n);
@@ -31,7 +31,7 @@ async function render() {
 
 async function requestOriginAccess(origin) {
   // Least privilege: host access is requested only for the one platform origin the user typed.
-  const granted = await api.permissions.request({ origins: [`${origin}/*`] });
+  const granted = await api.permissions.request({ origins: [originPermissionPattern(origin, browserName)] });
   if (!granted) throw new PlatformError('Access to the platform address was not granted.', 0, 'permission');
 }
 

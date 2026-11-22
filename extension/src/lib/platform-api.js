@@ -28,6 +28,17 @@ export function normalizeBaseUrl(input) {
   return url.origin;
 }
 
+/** The host-permission match pattern for a platform origin.
+ * Chrome matches the port, so it gets exactly `origin/*`. Firefox accepts a
+ * port-qualified pattern and lists it as granted, but never matches it
+ * (Mozilla bug 1362809), so every request stays CORS-blocked. Firefox therefore
+ * gets the same scheme and host without the port. That is the narrowest
+ * pattern Firefox honours. */
+export function originPermissionPattern(origin, browserName) {
+  const url = new URL(normalizeBaseUrl(origin));
+  return browserName === 'firefox' ? `${url.protocol}//${url.hostname}/*` : `${url.origin}/*`;
+}
+
 export async function request(baseUrl, path, { method = 'GET', key = null, body, timeoutMs = 20000, fetchImpl = fetch } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

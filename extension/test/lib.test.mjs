@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { redact, totalRedactions } from '../src/lib/redact.js';
 import { cleanUrl, hostOf, matchingRule } from '../src/lib/domains.js';
-import { PlatformError, normalizeBaseUrl, request } from '../src/lib/platform-api.js';
+import { PlatformError, normalizeBaseUrl, originPermissionPattern, request } from '../src/lib/platform-api.js';
 import { pageContentPolicy } from '../src/lib/storage.js';
 import { capturePage } from '../src/lib/capture.js';
 
@@ -82,4 +82,15 @@ test('capture skips scripts, forms, password/card fields, editable and hidden co
   const big = new JSDOM(`<body><main><p>${'word '.repeat(5000)}</p></main></body>`);
   const trimmed = capturePage(1000, big.window.document, big.window);
   assert.ok(trimmed.truncated && trimmed.page_content.length <= 1000);
+});
+
+test('host-permission pattern: exact origin on Chrome, port-less on Firefox (bug 1362809)', () => {
+  assert.equal(originPermissionPattern('http://127.0.0.1:8110', 'chrome'), 'http://127.0.0.1:8110/*');
+  assert.equal(originPermissionPattern('http://127.0.0.1:8110', 'firefox'), 'http://127.0.0.1/*');
+  assert.equal(originPermissionPattern('https://platform.example.com/path', 'firefox'), 'https://platform.example.com/*');
+  assert.equal(originPermissionPattern('https://platform.example.com:8443', 'chrome'), 'https://platform.example.com:8443/*');
+  assert.equal(originPermissionPattern('http://[::1]:8000', 'firefox'), 'http://[::1]/*');
+  // Never broadens scheme or host, and still refuses insecure non-loopback origins.
+  assert.throws(() => originPermissionPattern('http://platform.example.com', 'firefox'), PlatformError);
+  assert.throws(() => originPermissionPattern('not a url', 'chrome'), PlatformError);
 });

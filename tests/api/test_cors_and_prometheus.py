@@ -90,3 +90,27 @@ async def test_request_metrics_use_route_templates_not_raw_paths(client, monkeyp
     assert 'route="/api/v1/files/{file_id}"' in body
     assert "987654" not in body and "424242" not in body
     assert 'route="unmatched"' in body
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "moz-extension://0b6c8a1e-3f4d-4c2a-9e7b-5d1f2a3b4c5d",
+        "chrome-extension://nadkolpjddbdhbmhhojbhnnoffengpdj",
+        "null",
+    ],
+)
+@pytest.mark.parametrize("path", ["/api/v1/extension/pairing", "/api/v1/extension/actions", "/api/v1/workspaces/1"])
+async def test_browser_extension_origins_never_get_cors_access(client, origin, path):
+    # The extension reaches the API through its host permission (Chrome and
+    # Firefox both exempt such requests from CORS), so no extension origin is
+    # ever allowlisted: not on the extension routes, not on ordinary routes.
+    response = await client.options(
+        path,
+        headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                 "Access-Control-Request-Headers": "authorization,content-type"},
+    )
+    # Starlette always sends a static allow-credentials header; without
+    # allow-origin the browser refuses the request, which is what matters.
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
