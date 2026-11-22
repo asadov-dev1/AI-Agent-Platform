@@ -597,8 +597,8 @@ iOS: NOT TESTED (no macOS).
 11. Windows/macOS installers: no toolchains or signing identities (§13.3). Packaged
     desktop sign-in is untested.
 12. Host instability: an unclean stall and reboot, plus an NVMe temperature warning (§13.6).
-13. **Python dependency builds are not reproducible**: transitive pins are missing (§14.1). Needs a lock file. Needs approval.
-14. **The AppImage aborts without `--no-sandbox`** on hosts with restricted user namespaces (§14.2). Decide: deb-only, an AppArmor profile, or drop AppImage.
+13. ~~Python dependency builds are not reproducible~~ **Resolved** in `90f611a` (§15.1): full hash-pinned lock; two `--no-cache` builds install identical sets.
+14. ~~AppImage aborts without `--no-sandbox`~~ **Resolved by decision** in `4f00237` (§15.2): the Linux release ships the `.deb` only; AppImage is unsupported/deferred (`docs/APPIMAGE_DEFERRED.md`).
 
 ### Status summary (§14, 2026-11-22)
 
@@ -608,6 +608,77 @@ iOS: NOT TESTED (no macOS).
 | FAIL | pip set reproducibility (`wcwidth`); AppImage default sandbox launch; Android build with JBR 25 |
 | BLOCKED | Android APK and emulator (JDK 21); iOS; Windows/macOS installers; production items 1–5 |
 | NOT TESTED | keyring-backed session restore; memory under load and OOM at the proposed limits; AppImage launched directly on the host desktop |
+
+## 15. Release blockers 13 and 14 (2026-11-22)
+
+Local only: no push, deploy, image push or production DB access, and no host
+changes. Scratch output is in the gitignored `.release/`.
+
+### 15.1 Reproducible Python dependencies: PASS (commit `90f611a`)
+
+Change: `requirements.lock` (83 pins), `requirements-dev.lock` (94),
+`requirements-build.lock` (setuptools 84.2.1, wheel 0.48.0, packaging 26.3). Each pin
+is exact and carries every published sha256. They were resolved by `pip-compile`
+7.5.2 for Python 3.12 / linux/amd64 in `python:3.12-slim`, the only runtime the
+images and CI use. The `.txt` files remain the inputs; regenerate with
+`scripts/lock_python_deps.sh`. The Dockerfile, CI (`ci.yml`, both jobs) and
+`scripts/build_release_images.sh` install only from the locks with
+`--require-hashes --no-deps`, wheels only. The one exception is `http-ece`, which
+is published only as an sdist. It builds from its hashed sdist against the locked
+setuptools with `--no-build-isolation`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Lock resolution repeatable | PASS | two separate `pip-compile` runs gave identical pins; `scripts/lock_python_deps.sh` → exit 0 |
+| `scripts/check_python_lock.py` | PASS | `lock check OK: 83 prod pins, 94 dev pins, all hashed` |
+| Regression tests | PASS | `.venv/bin/python -m pytest tests/unit/test_python_lock.py tests/unit/test_dependency_report.py -q` → 13 passed. Covers unpinned, unhashed, stale, duplicate, dev/prod disagreement and installed-set drift |
+| Defect found by the new check | **FAIL → fixed before commit** | the first lock-based image lacked `packaging` (already in the builder's `/usr/local` via the build lock, so `--prefix` install skipped it). Fixed with `--ignore-installed`; a test now asserts the flag |
+| Full backend suite on 3.12 with lock-built test image | PASS | `CI_TEST_IMAGE=ai-agent-platform-test:lock-check scripts/ci_local_backend.sh` → exit 0, **1652 passed, 35 skipped** (same Docker-CLI skips as before); `pip check` in the image: no broken requirements |
+| Release build A: `scripts/build_release_images.sh 90f611a 0.1.2 --no-cache` | PASS (exit 0) | image `ab970ee2…`; lock check before build OK; `pip check` OK; installed set == lock |
+| Release build B (same command, independent `--no-cache`) | PASS (exit 0) | image `16a7954a…`; same checks OK |
+| A vs B resolved dependencies | **PASS: identical** | `pip_freeze_sha256` `2efcb624…` both; `pip-freeze.txt` diff empty (84 lines = 83 locked + base `pip`) |
+| A vs B installed Python files | **PASS: identical** | sha256 over site-packages (6816 files, excluding `.pyc`, `RECORD`, `direct_url.json`) `141c67fb…` both |
+| A vs B app tree / dpkg set | PASS: identical | `app_tree_sha256` `4b394839…`; `dpkg_sha256` `2c42f88e…` |
+| Image IDs bit-identical | FAIL (expected, not a dependency issue) | IDs differ because of layer timestamps; not claimed |
+
+Limits: the base image `python:3.12-slim` is pinned by tag, not by digest, so
+its Python patch version, `pip` and Debian packages can still change between
+builds on different days. The two builds above ran on the same day, so they do
+not prove the apt set is stable over time. Platforms other than linux/amd64 and
+Python versions other than 3.12 are NOT TESTED against the lock. Hosted CI has
+still never run (blocker 1). `dependency_report.py` still audits
+`requirements.txt`, not the lock.
+
+### 15.2 Linux desktop: `.deb` only; AppImage unsupported/deferred (commit `4f00237`)
+
+Decision: the Linux release ships the `.deb` only. AppImage is
+**UNSUPPORTED/DEFERRED**. Not done: `--no-sandbox` (no default, no workaround),
+any change to Electron `webPreferences` (`sandbox: true`,
+`contextIsolation: true`, `nodeIntegration: false` unchanged), and any host
+AppArmor change. The investigation notes and future options are in
+`docs/APPIMAGE_DEFERRED.md`; §14.2 above is kept as evidence.
+
+| Check | Result | Evidence |
+|---|---|---|
+| `build.linux.target` = `["deb"]` | PASS | `clients/desktop/package.json` |
+| Desktop tests incl. new `test/release-config.test.js` | PASS | `cd clients/desktop && npm test` → 6/6 (target is deb only, no `no-sandbox` in packaging scripts or `main.js`, webPreferences unchanged) |
+| `scripts/desktop_release_build.sh 4f00237 https://chat.invalid.example` | PASS (exit 0, 1 m 33 s) | clean worktree, `npm ci`, tests, `electron-builder --linux deb --publish never`; exactly one artifact `ai-agent-platform-desktop_0.1.0_amd64.deb`, sha256 `7d4175f4ed1e…`; postinst sets `chrome-sandbox` 4755; baked origin matches; `release.json` records `unsupported_targets: ["AppImage"]` |
+| Docs no longer imply AppImage support | PASS | `clients/README.md` says deb only; AppImage is named only in `docs/APPIMAGE_DEFERRED.md`, the release script/test guards and this report |
+| Install / packaged sign-in of this exact deb | NOT TESTED (re-run) | only the target list changed since the §14.2 deb PASS results (electron 33.4.11, builder 25.1.8 unchanged) |
+| AppImage default launch | FAIL (unchanged, §14.2); deferred | not shipped |
+
+Local note: `clients/desktop/dist/` (gitignored) still holds an untracked
+2026-11-16 developer build, including `AI Agent Platform-0.1.0.AppImage`. It is not
+a release artifact and was left untouched; delete it at your discretion.
+
+### 15.3 Status summary for §15
+
+| Status | Items |
+|---|---|
+| PASS | hashed full lock; lock check and tests; 3.12 suite (1652/35 skipped); two `--no-cache` builds with identical pip set, site-packages, app tree and dpkg set; deb-only release build with security checks; desktop tests 6/6 |
+| FAIL | bit-identical image IDs (timestamps; expected); AppImage default launch (deferred, not shipped) |
+| BLOCKED | none new |
+| NOT TESTED | lock on non-amd64 or non-3.12; base-image drift over time (tag not digest-pinned); install and sign-in of the new deb; hosted CI |
 
 ## Commands to reproduce (all disposable / isolated)
 
