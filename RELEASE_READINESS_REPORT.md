@@ -1,6 +1,6 @@
 # Release Readiness Report
 
-Date: 2026-11-21, updated 2026-11-22 · Branch `main` · Evidence commits `5d181fc` … `043c266`
+Date: 2026-11-21, updated 2026-11-22 · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
 Feature freeze in effect: only reliability, security, recovery, integration and
 release-readiness work happened in this campaign.
 
@@ -532,6 +532,40 @@ the 60 s interval there too. Raising the interval also slows unhealthy detection
 alerting for faster signals. **NOT TESTED:** memory under real chat or sandbox
 load, and OOM behaviour at these limits.
 
+### 14.5 Android: BLOCKED (no usable JDK 21+ with jlink)
+
+Search of user-local and existing toolchains (read-only): `~/.jdks`, `~/.gradle/jdks`
+(empty), `~/.sdkman`, `/usr/lib/jvm` (OpenJDK 17.0.21.1 only), `~/.local/share/JetBrains`,
+VS Code extensions, Docker images (no temurin/jdk image), and every `release`
+file up to depth 9 on `/`. The only Java newer than 17 is **JetBrains Runtime 25.0.4.1**
+bundled in the PyCharm snap (`/snap/pycharm/current/jbr`).
+
+Attempt (disposable copy `.release/verify/mobile`, `cap sync android` with a loopback
+dev origin, `sdk.dir=~/android-sdk`): `JAVA_HOME=/snap/pycharm/current/jbr ./gradlew
+--no-daemon assembleDebug`. Gradle 8.11.1 started on JBR 25, then the build **failed**
+at `:capacitor-android:compileDebugJavaWithJavac`: `Failed to transform
+core-for-system-modules.jar … androidJdkImage`. AGP's JdkImageTransform needs
+`jlink` and `jmods`; the JBR bundle has neither. Capacitor unit tests: 3 pass.
+`docker pull eclipse-temurin:21-jdk` was retried: a 300 s attempt timed out, then a
+25 min attempt timed out (rc 124) with layers still downloading. The image is not present.
+No APK exists, so the emulator test did not run. **No AVD was created.** The existing
+`booklife_api35` and `online_market_api35` AVDs were not touched or started.
+
+Reproducible setup once a JDK is available (no host change):
+1. Either finish `docker pull eclipse-temurin:21-jdk`, or unpack a Temurin 21 JDK
+   tarball into a user directory (for example `~/.local/jdk-21`), and check the SHA-256 published with it.
+2. `cd clients/mobile && AI_AGENT_APP_URL=http://localhost:3102 AI_AGENT_ALLOW_LOOPBACK=1 npx cap sync android`
+   then `cd android && JAVA_HOME=~/.local/jdk-21 ./gradlew assembleDebug`.
+3. Dedicated AVD in its own home: `ANDROID_AVD_HOME=$PWD/.release/verify/avd
+   avdmanager create avd -n aiagent_api35 -k "system-images;android-35;default;x86_64"`,
+   then `emulator -avd aiagent_api35 -no-window -no-snapshot -memory 1536 -port 5580`.
+4. `adb -s emulator-5580 reverse tcp:3102 tcp:3102` and `tcp:8111 tcp:8111`. Serve
+   `.release/verify/fe-loop` (already built: API `http://127.0.0.1:8111`) and the
+   isolated API with CORS `http://localhost:3102`. Install the APK and sign in.
+   Always pass `-s emulator-5580`, and never run `adb kill-server` (the adb server is shared).
+
+iOS: NOT TESTED (no macOS).
+
 ---
 
 ## Prioritised release blockers
@@ -553,8 +587,8 @@ load, and OOM behaviour at these limits.
    approval.
 6. **Host memory pressure** (swap about 3.5/4 GiB during Docker stalls and Celery
    heartbeat misses). Needs a host decision.
-7. **Mobile builds unverified:** JDK 21 is missing for Android and there is no iOS
-   toolchain. No device testing.
+7. **Mobile builds unverified:** there is no JDK 21 with `jlink` (JBR 25 fails, and the Temurin pull timed out twice; §14.5),
+   and there is no iOS toolchain. No device testing.
 8. C4 scope is the development host and the candidate image only. Any production
    host must repeat `scripts/c4_worker_verify.sh` after loading the profile there.
 
@@ -563,6 +597,17 @@ load, and OOM behaviour at these limits.
 11. Windows/macOS installers: no toolchains or signing identities (§13.3). Packaged
     desktop sign-in is untested.
 12. Host instability: an unclean stall and reboot, plus an NVMe temperature warning (§13.6).
+13. **Python dependency builds are not reproducible**: transitive pins are missing (§14.1). Needs a lock file. Needs approval.
+14. **The AppImage aborts without `--no-sandbox`** on hosts with restricted user namespaces (§14.2). Decide: deb-only, an AppArmor profile, or drop AppImage.
+
+### Status summary (§14, 2026-11-22)
+
+| Status | Items |
+|---|---|
+| PASS | release images build, labels, runtime and 3.12 imports; deb install, packaged HTTPS sign-in, upgrade with data kept, shutdown, purge; xz deb; AppImage launch and sign-in with `--no-sandbox` and clean shutdown; all 5 backups restore with integrity checks; newest backup upgrades to head; resource measurements |
+| FAIL | pip set reproducibility (`wcwidth`); AppImage default sandbox launch; Android build with JBR 25 |
+| BLOCKED | Android APK and emulator (JDK 21); iOS; Windows/macOS installers; production items 1–5 |
+| NOT TESTED | keyring-backed session restore; memory under load and OOM at the proposed limits; AppImage launched directly on the host desktop |
 
 ## Commands to reproduce (all disposable / isolated)
 
