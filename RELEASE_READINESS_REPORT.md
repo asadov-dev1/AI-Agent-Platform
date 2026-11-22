@@ -646,8 +646,8 @@ its Python patch version, `pip` and Debian packages can still change between
 builds on different days. The two builds above ran on the same day, so they do
 not prove the apt set is stable over time. Platforms other than linux/amd64 and
 Python versions other than 3.12 are NOT TESTED against the lock. Hosted CI has
-still never run (blocker 1). `dependency_report.py` still audits
-`requirements.txt`, not the lock.
+still never run (blocker 1). ~~`dependency_report.py` still audits
+`requirements.txt`, not the lock.~~ Resolved in §16.
 
 ### 15.2 Linux desktop: `.deb` only; AppImage unsupported/deferred (commit `4f00237`)
 
@@ -679,6 +679,50 @@ a release artifact and was left untouched; delete it at your discretion.
 | FAIL | bit-identical image IDs (timestamps; expected); AppImage default launch (deferred, not shipped) |
 | BLOCKED | none new |
 | NOT TESTED | lock on non-amd64 or non-3.12; base-image drift over time (tag not digest-pinned); install and sign-in of the new deb; hosted CI |
+
+## 16. Dependency vulnerability scan uses the locks (2026-11-22)
+
+Local only: no dependency version changed, no lock regenerated, no push, deploy,
+image push or host change.
+
+Gap: `scripts/dependency_report.py` ran `pip-audit -r requirements.txt`. That
+re-resolved the editable inputs against PyPI on the day of the scan instead of
+auditing what the images install, and it never looked at development
+dependencies. Callers are `ci.yml` (backend job) and `security.yml`
+(scheduled report); both invoke the script, so neither needed changing.
+
+Change (`scripts/dependency_report.py`): the Python scan sources are fixed to
+`requirements.lock` (scope `production`) and `requirements-dev.lock` (scope
+`development`). Each lock is parsed (every top-level `name==version` pin,
+transitive included; names PEP 503-normalised; anything that is not an exact pin,
+or a package pinned twice, is an error) and audited with
+`pip-audit -r <lock> --disable-pip --no-deps`, so pip-audit audits exactly the
+locked pins and resolves nothing. The pip-audit output is then checked against the
+parsed lock: a locked package that was skipped, left out, or reported at a different
+version becomes a scanner error. A missing or unreadable lock is also a scanner
+error (exit 2). The script never falls back to `requirements*.txt`. A finding is
+tagged `production` when the same pin is in the production lock and `development`
+otherwise. Findings that appear in both locks are reported once. Report formats are
+unchanged: same Markdown table, same JSON keys plus an added `scope` key on Python
+findings. Severity and `--fail-on` handling are unchanged: pip-audit gives no
+severity, so its findings are `unknown`, which counts as high.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Regression tests | PASS | `.venv/bin/python -m pytest tests/unit/test_dependency_report.py tests/unit/test_python_lock.py -q` → 26 passed (2 + 13 earlier, plus 11 new). New tests: transitive pins parsed and scanned; vulnerable transitive `starlette` detected at its locked version, scope `production`, fails `--fail-on high`; dev-only finding scoped `development`; command names only `.lock` files, with `--no-deps --disable-pip`; a deleted prod lock gives a scanner error and no `requirements.txt` fallback (a decoy `requirements.txt` sits in the fixture); package omitted by scanner → error; version mismatch → error; unpinned/duplicate/empty lock rejected; real locks parse, dev ⊇ prod; workflows call the script |
+| Unit suite (with `scripts/testenv.sh`) | PASS | `.venv/bin/python -m pytest tests/unit -q` → 980 passed |
+| CI lint gate | PASS | `ruff check --isolated --select E9,F63,F7 app tests scripts` → exit 0 |
+| `scripts/check_python_lock.py` | PASS | `lock check OK: 83 prod pins, 94 dev pins, all hashed` (locks untouched) |
+| Real scan, pip-audit 2.10.1 (scratch venv) | **exit 1 (findings)** | `python scripts/dependency_report.py --fail-on high`; no scanner errors, so all 83 + 94 pins were covered. Findings: `ecdsa` 0.19.2 PYSEC-2026-1325 (**transitive**, via python-jose; production; no fix version), `python-jose` 3.5.0 PYSEC-2026-4298 (production; no fix version), `pytest` 8.3.4 PYSEC-2026-1845 (**development**; fixed in 9.0.3), npm `next` 16.0.0–16.4.4 GHSA-2464-fhr4-w9xw critical (fixed in 16.4.6) |
+| Old script, same day, for comparison | exit 1 | Re-resolved `requirements.txt`: found `ecdsa` twice and **missed the dev-scope `pytest` advisory**. It reported `ecdsa` only because that day's resolution matched the lock |
+
+Open (not fixed here; this task changes no versions): the four advisories above
+are real and fail the gate. `python-jose`/`ecdsa` have no fixed release; the
+options are to replace the JWT library or to accept the risk with a documented
+reason. `pytest` and `next` have fixed releases. Each needs its own task, with the
+lock regenerated through `scripts/lock_python_deps.sh`.
+Not tested: the new script on Python 3.12 / hosted CI (blocker 1). The tests ran on
+the host venv (3.14) only, and the script uses only stdlib syntax that 3.10+ supports.
 
 ## Commands to reproduce (all disposable / isolated)
 

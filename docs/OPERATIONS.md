@@ -170,7 +170,10 @@ Staging = the same script with `--environment staging --env-file .env.staging` a
 * **Security-event monitoring**: failed/denied audited events are counted in
   `aiagent_security_events_total`, summarised at `/admin/ops/security-events`, and alert via `security_denials`.
 * **Dependency reporting**: `scripts/dependency_report.py` (Python + npm → Markdown/JSON; a scanner that
-  did not run is an error, never "clean").
+  did not run is an error, never "clean"). Python is audited from the exact locks only:
+  `requirements.lock` (production scope) and `requirements-dev.lock` (development scope), transitive pins
+  included, with `pip-audit --disable-pip --no-deps`. A missing/malformed lock or a locked package the
+  scanner skipped is a scanner error (exit 2); `requirements*.txt` is never a scan source.
 * **Audit integrity**: `audit_seals` chains HMAC-authenticated digests of audit rows (sealed every 5 min,
   rows younger than 2 min wait). `/admin/ops/audit-integrity` re-verifies; `audit_integrity` alerts at page
   severity on any modification, deletion, insertion inside a sealed range, or forged/removed seal.
