@@ -317,7 +317,7 @@ are copied with their modes.
 | `frontend-dotgit-backup-20261115/` | 47 files, 103 KB | ali:ali | 644/664 | no; a `.git` directory | — |
 
 Remediation plan (needs approval; preserves recovery):
-1. Restore-test each dump into a scratch DB (`aiagent_backup_verify`) and record the result.
+1. Restore-test each dump into a scratch DB and record the result. **Done (§14.3): all five PASS.**
 2. `chmod 600` the 664 dump. `chmod -R go-rwx` the two directories (permissions only; contents unchanged).
 3. After the production key exists (§6), write **encrypted copies** with
    `backup_crypt` beside the originals. Verify each copy decrypts and its checksum
@@ -341,10 +341,10 @@ Application contributors (small; changing the live stack needs approval):
 - Base `docker-compose.yml` sets **no memory limits**; only the prod overlay does.
 - Each worker healthcheck starts a full `celery inspect ping` Python process
   every **15 s** (two workers).
-- `CELERY_WORKER_CONCURRENCY` defaults to **8** prefork children per worker.
+- ~~`CELERY_WORKER_CONCURRENCY` defaults to 8 prefork children per worker.~~ Corrected in §14.4: the pool is `threads`, so each worker is one process.
 
 Recommendations: on the dev host, run with the prod overlay limits, raise the
-healthcheck interval to 60 s, and lower concurrency to 2. Reduce or stop the KVM
+healthcheck interval to 60 s, and apply memory limits (§14.4 compares the profiles). Reduce or stop the KVM
 guests and large desktop apps during builds. Check the NVMe cooling. No swap,
 kernel, Docker or service change was made.
 
@@ -459,6 +459,78 @@ host's desktop libraries); no X display → exit 139 (`Missing X server or
 $DISPLAY`). In each case no devtools endpoint ever appears, so a harness that waits
 for one spins until its 60 s limit. The AppImage was never hung. With FUSE, the
 desktop libraries and Xvfb present, it starts in about 1 s.
+
+### 14.3 Existing backups: restore-tested individually: PASS
+
+Originals in `../backups/` were only read: each dump was streamed over stdin into
+a disposable `ai-agent-platform-postgres:16-pgvector` container (`--network none`,
+1 GiB limit, label `purpose=backup-restore-test`). Each dump went into its own
+database (`rt1`…`rt5`) with `pg_restore --exit-on-error --single-transaction`.
+Afterwards, name, size, mode and mtime of all five files were unchanged
+(`stat` diff empty). The containers and network were removed. **No chmod, move or
+copy of the originals was made** (the §13.5 permission remediation is still
+pending approval).
+
+| Dump | SHA-256 sidecar | pg_dump | Restore | Alembic in dump | Tables / FKs | Rows (dump COPY = DB) |
+|---|---|---|---|---|---|---|
+| pre_f3e4d5c6b7a8_20261114_125131 | OK | 16.15, 157 TOC | rc 0 | `e8f9a0b1c2d3` | 16 / 23 | 981, 0 mismatches |
+| pre_a9c1e7d4b2f6_reconcile_20261114_200720 | OK | 16.15, 172 TOC | rc 0 | `f3e4d5c6b7a8` | 17 / 26 | 1010, 0 mismatches |
+| pre_nodeverify_cleanup_20261114_212856 | OK | 16.15, 173 TOC | rc 0 | `a9c1e7d4b2f6` | 17 / 26 | 1095, 0 mismatches |
+| pre_c5d2a8f1e39b_20261115_171707 | OK | 16.15, 173 TOC | rc 0 | `a9c1e7d4b2f6` | 17 / 26 | 1089, 0 mismatches |
+| pre_platform_completion_20261115_224016 | OK¹ | 16.15, 175 TOC | rc 0 | `c5d2a8f1e39b` | 17 / 26 | 1165, 0 mismatches |
+
+All five: 0 unvalidated constraints and 0 invalid indexes. Each "pre_X" dump sits
+at the revision before X (a consistent chain).
+¹ This sidecar stores the path `backups/<file>`, so `sha256sum -c` must run from
+the parent directory. The hash itself (`73895833…e21b`) matches.
+
+Forward compatibility: the newest dump, restored fresh, upgraded with the release
+image `ai-agent-platform-migrate:884b6f4` → 26 migrations, head `c18a2e4f6b8d`,
+about 3 s. 63 users kept; 100 tables; `vector` extension created; 0 invalid
+constraints or indexes. A second `upgrade head` was a no-op. Scope: these are
+small dev-host dumps (≤ 140 KB); they say nothing about production size or
+timing (§4).
+
+### 14.4 Resource measurements (nothing applied)
+
+Live platform containers, idle, `docker stats` at 2026-11-22 ~14:20 UTC: worker
+106 MiB, sandbox-worker 81, postgres 61, api 26, beat 16, redis 14,
+docker-socket-proxy 14. **Total about 317 MiB.** None has a memory or CPU limit
+(`HostConfig.Memory=0`).
+
+**Correction to §13.6:** the live workers run `CELERY_WORKER_POOL=threads`
+(`.env` and `.env.example`) with concurrency 8. That is **one process** (worker
+RSS 92 MiB), not 8 prefork children. Concurrency adds threads, not processes, so
+lowering it saves little memory.
+
+Health-check overhead (measured by running the exact check command once inside
+each worker, with `getrusage` on the child):
+
+| Check | Interval | Wall | CPU per run | Peak RSS of the spawned process | Continuous cost |
+|---|---|---|---|---|---|
+| worker `celery inspect ping` | 15 s | 0.73 s (Docker log: 0.79–0.87 s) | 0.73 CPU-s | 77 MB | ≈ 0.049 core |
+| sandbox-worker, same | 15 s | 0.75 s | 0.74 CPU-s | 77 MB | ≈ 0.049 core |
+| api `urllib /health` | 10 s | 0.18 s | — | — | small |
+
+The two worker checks together cost about **0.1 core continuously**, plus a
+77 MB process every 7.5 s on average. At 60 s intervals that drops to about
+0.025 core.
+
+Compose alternatives (rendered with `docker compose … config`, not applied):
+
+| Profile | Memory limits | Total limited | Worker hc interval |
+|---|---|---|---|
+| base `docker-compose.yml` (what runs today) | none | 0 (unbounded) | 15 s |
+| base + `docker-compose.prod.yml` | api 1 GiB, worker 1 GiB, sandbox-worker 512 MiB, beat 256 MiB, postgres 2 GiB, redis 384 MiB | 5248 MiB | 15 s (overlay does not change it) |
+| base + candidate dev override (validated from a scratch file, not committed) | api 512, worker 512 (conc 4), sandbox-worker 384, beat 128, postgres 512, redis 128 MiB | 2176 MiB | 60 s, start_period 30 s |
+
+Recommendation (needs approval because it changes running services): on this
+dev host, use the candidate dev limits (about 4× the observed idle footprint) and
+a 60 s worker health-check interval. In production, keep the prod overlay but add
+the 60 s interval there too. Raising the interval also slows unhealthy detection
+(5 retries × 60 s = 5 min), so production should rely on the existing reaper and
+alerting for faster signals. **NOT TESTED:** memory under real chat or sandbox
+load, and OOM behaviour at these limits.
 
 ---
 
