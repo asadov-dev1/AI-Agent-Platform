@@ -67,7 +67,10 @@ administration requirement exists, and only with a port that is free.
 ## 3. Local setup (native, no Docker)
 
 ```bash
-pip install -r requirements.txt        # add -r requirements-dev.txt to run the tests
+# Python 3.12, linux/amd64 (what the lock was resolved for). Installs the exact,
+# hash-checked set the images use; use requirements-dev.lock to run the tests.
+pip install --require-hashes --no-deps --only-binary=:all: -r requirements-build.lock
+pip install --require-hashes --no-deps --no-build-isolation --only-binary=:all: --no-binary=http-ece -r requirements.lock
 cp .env.example .env                   # edit APP_SECRET_KEY, DATABASE_URL, REDIS_URL, OPENROUTER_API_KEY
 createdb aiagent
 
@@ -611,3 +614,28 @@ backup/versioning policy.
 ### Build fix
 `docker-compose.yml` now builds `target: runtime`; previously the default (last) stage `test` shipped pytest
 into every container. `packaging` is now a declared dependency (kombu imports it).
+
+## Python dependency lock
+
+`requirements.txt` and `requirements-dev.txt` list the top-level dependencies.
+Builds never resolve from them. The Dockerfile, CI and
+`scripts/build_release_images.sh` install `requirements.lock` /
+`requirements-dev.lock` with `pip install --require-hashes --no-deps`. These
+files pin every transitive package to an exact version and sha256 hash, resolved
+for Python 3.12 on linux/amd64 in `python:3.12-slim`. Wheels only
+(`--only-binary=:all:`), with one exception, `http-ece` (`SDIST_ONLY` in the
+Dockerfile): it is published only as an sdist. It is built from its hashed sdist
+with `--no-build-isolation`, against the setuptools/wheel pinned in
+`requirements-build.lock`, so no unpinned build backend is downloaded.
+
+- To change a dependency, edit the `.txt` input, run `scripts/lock_python_deps.sh`
+  (or add `--upgrade` to take newer versions on purpose), review the lock diff and
+  commit both files.
+- If a new dependency is sdist-only, the build fails on `--only-binary`; add it to
+  `SDIST_ONLY` in the Dockerfile and to the CI install lines, after reviewing it.
+- `scripts/check_python_lock.py` fails if a lock entry is unpinned or unhashed, if
+  a lock is stale against its input, or if the dev and prod pins disagree. It runs
+  in CI and in the unit suite.
+- `build_release_images.sh` also fails when the built image's `pip freeze` differs
+  from the lock in any package or version, or when `pip check` fails.
+

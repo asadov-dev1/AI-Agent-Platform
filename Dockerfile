@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 
+# Locked packages published only as an sdist (see the builder stage).
+ARG SDIST_ONLY=http-ece
+
 # ---------- Stage 1: builder ----------
 # Installs build toolchain + Python deps into an isolated prefix so the
 # runtime image never carries a compiler or build headers.
@@ -11,16 +14,36 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+# Installs ONLY from the hash-pinned locks (scripts/lock_python_deps.sh), so the
+# dependency set changes only when a lock is regenerated and committed:
+# --require-hashes rejects any unpinned or tampered file, and --no-deps stops pip
+# resolving anything beyond the lock. Every package must be a wheel except
+# SDIST_ONLY (published only as an sdist). Those build from their hashed sdist
+# against the locked setuptools/wheel (requirements-build.lock, builder stage
+# only) with --no-build-isolation, so no unpinned build backend is fetched.
+# --ignore-installed: the build lock's packages (e.g. packaging) are already in
+# the builder's /usr/local and would otherwise be skipped for /install.
+ARG SDIST_ONLY
+COPY requirements-build.lock requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: \
+        -r requirements-build.lock \
+    && pip install --no-cache-dir --require-hashes --no-deps --no-build-isolation \
+        --only-binary=:all: --no-binary="$SDIST_ONLY" \
+        --ignore-installed --prefix=/install -r requirements.lock
 
 
 # ---------- Stage 1b: test dependencies ----------
 # Test tooling is kept out of the production runtime image.
 FROM builder AS test-deps
 
-COPY requirements-dev.txt .
-RUN pip install --no-cache-dir --prefix=/install-dev -r requirements-dev.txt
+# The dev lock is a superset of the prod lock with identical shared pins
+# (enforced by scripts/check_python_lock.py), so layering /install-dev over
+# /install in the test stage changes nothing the runtime stage ships.
+ARG SDIST_ONLY
+COPY requirements-dev.lock .
+RUN pip install --no-cache-dir --require-hashes --no-deps --no-build-isolation \
+        --only-binary=:all: --no-binary="$SDIST_ONLY" \
+        --ignore-installed --prefix=/install-dev -r requirements-dev.lock
 
 
 # ---------- Stage 2: runtime ----------

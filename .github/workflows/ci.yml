@@ -53,7 +53,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements-dev.txt ruff
+      - run: pip install --require-hashes --no-deps --only-binary=:all: -r requirements-build.lock && pip install --require-hashes --no-deps --no-build-isolation --only-binary=:all: --no-binary=http-ece -r requirements-dev.lock && pip check
+      - name: Python dependency lock is complete, hashed and current
+        run: python scripts/check_python_lock.py
+      - run: pip install ruff
       - name: Lint (syntax errors, invalid comparisons)
         run: ruff check --isolated --select E9,F63,F7 app tests scripts
       - name: Shell scripts parse
@@ -100,7 +103,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes --no-deps --only-binary=:all: -r requirements-build.lock && pip install --require-hashes --no-deps --no-build-isolation --only-binary=:all: --no-binary=http-ece -r requirements-dev.lock && pip check
       - name: Docker-dependent tests (throwaway DB/Redis, no published ports)
         env:
           PYTHON: python

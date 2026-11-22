@@ -55,8 +55,12 @@ app/
 tests/                         unit/, integration/, api/, security/  (398 tests)
 migration_tests/               static migration-graph/head/schema checks (6 tests; separate conftest)
 deploy/                        apparmor.sh + systemd unit for the host-side AppArmor load
-requirements.txt              runtime dependencies only (what the Docker image installs)
+requirements.txt              runtime dependency inputs (top-level, human-edited)
 requirements-dev.txt          adds test tooling (pytest, pytest-asyncio, pytest-cov)
+requirements.lock             full transitive runtime lock with sha256 hashes (what the image installs)
+requirements-dev.lock         same pins plus test tooling (CI and the test image install this)
+                              regenerate both with scripts/lock_python_deps.sh; checked by
+                              scripts/check_python_lock.py
 ```
 
 ## 4. Layering

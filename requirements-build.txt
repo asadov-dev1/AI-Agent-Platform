@@ -1,0 +1,6 @@
+# Build backend for the only locked package published as an sdist alone
+# (http-ece, via pywebpush). Installed into the Dockerfile builder stage only,
+# never shipped. Locked in requirements-build.lock so the sdist builds with
+# --no-build-isolation instead of fetching an unpinned setuptools.
+setuptools
+wheel

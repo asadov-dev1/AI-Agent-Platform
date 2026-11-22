@@ -13,6 +13,10 @@
 #   left untouched. Deploying is scripts/deploy.sh, separately approved.
 # - Writes .release/images-<short>/release.json (image ID, labels, pip freeze
 #   hash, dpkg list hash) so two builds can be compared.
+# - Python dependencies come only from the committed, hash-pinned
+#   requirements.lock. The build fails if the lock at <commit> is incomplete or
+#   stale, if the image's installed set differs from it in any package or
+#   version, or if `pip check` reports a broken dependency.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,6 +35,10 @@ WT="$(mktemp -d)/src"
 cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 git worktree add --detach "$WT" "$SHA" >/dev/null
+
+# Refuse to build from a commit whose lock is missing, unhashed or stale.
+[ -f "$WT/requirements.lock" ] || { echo "no requirements.lock at $SHORT" >&2; exit 5; }
+python3 "$WT/scripts/check_python_lock.py" --root "$WT" || exit 5
 
 PRIMARY="ai-agent-platform-api:$SHORT"
 docker build $NOCACHE --target runtime \
@@ -51,12 +59,15 @@ FREEZE="$(probe 'pip freeze --all 2>/dev/null | sort')"
 DPKG="$(probe "dpkg-query -W -f '\${Package}=\${Version}\n' | sort")"
 APP_HASH="$(probe 'cd /app && find app alembic.ini -type f ! -name "*.pyc" | sort | xargs sha256sum | sha256sum | cut -d" " -f1')"
 BUILD_COMMIT_ENV="$(probe 'echo "$BUILD_COMMIT"')"
+probe 'python -m pip check' || { echo "pip check failed in $PRIMARY" >&2; exit 5; }
 [ "$BUILD_COMMIT_ENV" = "$SHA" ] || { echo "BUILD_COMMIT env mismatch" >&2; exit 4; }
 
 TAGS_JSON="$(for s in "${SERVICES[@]}"; do printf '"ai-agent-platform-%s:%s"\n' "$s" "$SHORT"; done | paste -sd, -)"
 mkdir -p "$OUT"
 printf '%s\n' "$FREEZE" > "$OUT/pip-freeze.txt"
 printf '%s\n' "$DPKG" > "$OUT/dpkg.txt"
+# Installed Python set must equal the lock exactly (no drift, nothing extra).
+python3 "$WT/scripts/check_python_lock.py" --root "$WT" --installed "$OUT/pip-freeze.txt" || exit 5
 cat > "$OUT/release.json" <<JSON
 {
   "component": "backend-images",
@@ -66,6 +77,7 @@ cat > "$OUT/release.json" <<JSON
   "tags": [$TAGS_JSON],
   "label_revision": "$LABEL_REV",
   "app_tree_sha256": "$APP_HASH",
+  "requirements_lock_sha256": "$(sha256sum "$WT/requirements.lock" | cut -d' ' -f1)",
   "pip_freeze_sha256": "$(printf '%s\n' "$FREEZE" | sha256sum | cut -d' ' -f1)",
   "dpkg_sha256": "$(printf '%s\n' "$DPKG" | sha256sum | cut -d' ' -f1)",
   "base_image": "$(sed -n 's/^FROM \(python:[^ ]*\) AS runtime/\1/p' "$WT/Dockerfile")",
