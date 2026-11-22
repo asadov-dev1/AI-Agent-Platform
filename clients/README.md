@@ -13,15 +13,21 @@ with `AI_AGENT_ALLOW_LOOPBACK=1`.
 
     cd clients/desktop && npm install
     AI_AGENT_APP_URL=https://your-host npm start     # development run
-    AI_AGENT_APP_URL=https://your-host npm run dist:linux   # AppImage + deb  -> dist/
+    AI_AGENT_APP_URL=https://your-host npm run dist:linux   # deb only -> dist/
     AI_AGENT_APP_URL=https://your-host npm run dist:win     # NSIS  (build on Windows or CI)
     AI_AGENT_APP_URL=https://your-host npm run dist:mac     # dmg   (build on macOS)
-    npm test                                          # URL validation tests
+    npm test                                          # URL validation + release-config tests
+
+Linux release: `scripts/desktop_release_build.sh <commit> https://your-host` builds the `.deb` from a
+clean checkout and records its sha256 in `.release/desktop-<commit>/release.json`. **The `.deb` is the
+only supported Linux artifact. AppImage is unsupported/deferred**: launched normally it aborts where
+unprivileged user namespaces are restricted (Ubuntu 24.04+ default), and the only workaround would
+disable the Chromium sandbox. See `docs/APPIMAGE_DEFERRED.md`.
 
 `dist:*` writes `build/app-config.json` (the origin is baked in; a packaged app ignores the env var).
 
 Linux note: Electron's `chrome-sandbox` must be root-owned with mode 4755, or unprivileged user
-namespaces must be allowed. The `.deb` sets this at install. For a source checkout or AppImage on a
+namespaces must be allowed. The `.deb` sets this at install. For a source checkout on a
 host that forbids both, `npm run start:dev-nosandbox` runs **development only** with the Chromium
 sandbox off; never ship that flag.
 
