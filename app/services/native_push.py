@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import httpx
-from jose import jwt
+import jwt
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger

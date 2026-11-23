@@ -28,9 +28,7 @@ class Settings(BaseSettings):
     app_secret_key_previous: str = ""
     # HMAC family only. app_secret_key is a shared secret, so asymmetric
     # algorithms (RS*/ES*) could never work with it anyway -- and "none" or a
-    # typo must fail at startup, not at the first login. It also keeps the
-    # unfixed ecdsa advisory (CVE-2024-23342, pulled in transitively by
-    # python-jose) unreachable: that code is only used for ES* algorithms.
+    # typo must fail at startup, not at the first login.
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
     jwt_expire_minutes: int = 1440
 

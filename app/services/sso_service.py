@@ -26,7 +26,7 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
-from jose import JWTError, jwt
+import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -215,11 +215,12 @@ class SsoService:
             keys = [k for k in jwks.get("keys", []) if k.get("kid") == header.get("kid") and k.get("kty") == "RSA"]
             if not keys:
                 raise AuthenticationError("ID token signing key not found")
+            signing_key = jwt.PyJWK(keys[0], algorithm=ALLOWED_ALG)
             claims = jwt.decode(
-                id_token, keys[0], algorithms=[ALLOWED_ALG], audience=config.client_id, issuer=config.issuer,
-                options={"verify_at_hash": False},
+                id_token, signing_key, algorithms=[ALLOWED_ALG], audience=config.client_id, issuer=config.issuer,
+                options={"require": ["iss", "aud", "sub", "exp", "iat"]},
             )
-        except JWTError as exc:
+        except jwt.PyJWTError as exc:
             raise AuthenticationError("ID token verification failed") from exc
         if not secrets.compare_digest(str(claims.get("nonce", "")), state["nonce"]):
             raise AuthenticationError("ID token nonce mismatch")

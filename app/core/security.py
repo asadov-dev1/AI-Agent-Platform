@@ -12,12 +12,13 @@ from datetime import datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHash
-from jose import jwt, JWTError, ExpiredSignatureError
+import jwt
 
 from app.core.config import Settings
 from app.core.exceptions import AuthenticationError
 
 _hasher = PasswordHasher()
+_ISSUER = "ai-agent-platform"
 
 
 @dataclass
@@ -81,7 +82,7 @@ def create_access_token(
         # allowlist of every valid token.
         "iat": now,
         "exp": now + timedelta(minutes=settings.jwt_expire_minutes),
-        "iss": "ai-agent-platform",
+        "iss": _ISSUER,
     }
     if device_id is not None:
         payload["did"] = device_id  # checked against the device row on every request
@@ -101,25 +102,44 @@ def decode_access_token(token: str, settings: Settings) -> DecodedToken:
     Raises AuthenticationError (never a bare/broad except) for every
     failure mode, so callers get one consistent, safe error type.
     """
+    # Pin the header before any key is tried: only the configured HMAC
+    # algorithm is ever accepted ("none", RS*/ES* and a different HS* are
+    # refused outright, so there is no algorithm-confusion path), and an
+    # access token never carries "aud" -- a token minted for another audience
+    # or purpose is rejected rather than silently accepted.
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError:
+        raise AuthenticationError("Invalid token")
+    if header.get("alg") != settings.jwt_algorithm:
+        raise AuthenticationError("Invalid token")
+
     payload = None
     # Current key first; keys of an in-progress rotation (APP_SECRET_KEY_PREVIOUS)
-    # still verify tokens issued before the switch. A token is expired only
-    # once its signature verified, so ExpiredSignatureError is conclusive.
+    # still verify tokens issued before the switch. PyJWT checks expiry only
+    # after the signature verified, so ExpiredSignatureError is conclusive.
     for key in settings.secret_key_ring():
         try:
-            payload = jwt.decode(token, key, algorithms=[settings.jwt_algorithm], issuer="ai-agent-platform")
+            payload = jwt.decode(
+                token, key, algorithms=[settings.jwt_algorithm], issuer=_ISSUER,
+                options={"require": ["sub", "jti", "exp", "iat", "iss"], "verify_aud": True},
+            )
             break
-        except ExpiredSignatureError:
+        except jwt.ExpiredSignatureError:
             raise AuthenticationError("Token has expired")
-        except JWTError:
+        except jwt.InvalidSignatureError:
             continue
+        except jwt.PyJWTError:
+            # Signature verified but a claim is wrong (issuer, audience,
+            # missing/malformed claim, iat in the future): no other key changes that.
+            raise AuthenticationError("Invalid token")
     if payload is None:
         raise AuthenticationError("Invalid token")
 
     subject = payload.get("sub")
     jti = payload.get("jti")
     exp = payload.get("exp")
-    if subject is None or jti is None or exp is None:
+    if not isinstance(subject, str) or not isinstance(jti, str) or not jti:
         raise AuthenticationError("Token missing required claims")
 
     try:

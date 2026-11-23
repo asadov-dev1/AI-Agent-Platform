@@ -461,11 +461,10 @@ through the API, and the AppArmor/seccomp enforcement check were performed on
 - Usernames appear in two structured log events
   (`registration_failed_duplicate_username`, `user_registered`); they are
   deliberately not logged on failed logins.
-- Dependency advisory: `ecdsa 0.19.2` (CVE-2024-23342, transitive via
-  `python-jose`) has no upstream fix. It affects ECDSA signing/ECDH only;
-  this application signs with HMAC and `JWT_ALGORITHM` is restricted to
-  HS256/384/512, so the code path is unreachable. Re-check with
-  `pip-audit -r requirements.txt` at release time.
+- Dependency advisories: re-check at release time with
+  `python scripts/dependency_report.py --fail-on high`, which scans the exact
+  locks (`requirements.lock`, `requirements-dev.lock`) and `npm audit`.
+  JWTs are handled by PyJWT; `python-jose` and `ecdsa` are no longer installed.
 
 ## Execution time bounds (LLM calls and chat executions)
 

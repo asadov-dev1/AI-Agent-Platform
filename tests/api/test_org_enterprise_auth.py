@@ -6,7 +6,7 @@ import time
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 from sqlalchemy import update
 
 from app.domain.users.refresh_token_model import RefreshToken
@@ -145,14 +145,9 @@ class FakeIdp:
         self.nonce = None
 
     def jwk(self):
-        from jose.backends import RSAKey
-
-        pem = self.key.public_key().public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-        )
-        data = RSAKey(pem, "RS256").to_dict()
+        data = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self.key.public_key()))
         data.update({"kid": "k1", "use": "sig", "alg": "RS256"})
-        return {k: (v.decode() if isinstance(v, bytes) else v) for k, v in data.items()}
+        return data
 
     def id_token(self, **overrides):
         claims = {
@@ -273,6 +268,58 @@ async def test_sso_rejects_bad_state_nonce_domain_and_algorithm(client, idp):
     assert (await cb()).status_code == 401
     idp.id_token = original  # type: ignore[method-assign]
     assert (await client.get("/api/v1/sso/unknown-org/start?redirect_uri=https://a.example/cb")).status_code == 404
+
+
+async def test_sso_rejects_wrong_issuer_missing_claims_foreign_key_and_unsigned_tokens(client, idp):
+    await _sso_org(client)
+
+    async def attempt(token_factory):
+        state, redirect = await _start(client, idp)
+        original = idp.id_token
+        idp.id_token = token_factory  # type: ignore[method-assign]
+        try:
+            return (await client.post(
+                "/api/v1/sso/callback", json={"code": "c", "state": state, "redirect_uri": redirect}
+            )).status_code
+        finally:
+            idp.id_token = original  # type: ignore[method-assign]
+
+    good = idp.id_token
+    assert await attempt(lambda **kw: good(iss="https://evil.example")) == 401
+    # Required claims: a token without exp (or iat) never verifies.
+    for claim in ("exp", "iat"):
+        def without(claim=claim, **kw):
+            claims = {"iss": ISSUER, "aud": CLIENT_ID, "sub": "idp-user-1", "email": "ada@corp.example",
+                      "email_verified": True, "exp": int(time.time()) + 300, "iat": int(time.time()),
+                      "nonce": idp.nonce}
+            claims.pop(claim)
+            pem = idp.key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ).decode()
+            return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": "k1"})
+        assert await attempt(without) == 401
+    # Signed by a different RSA key under the published kid.
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    other_pem = other.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+
+    def foreign(**kw):
+        claims = jwt.decode(good(), options={"verify_signature": False})
+        return jwt.encode(claims, other_pem, algorithm="RS256", headers={"kid": "k1"})
+    assert await attempt(foreign) == 401
+    # Unsigned ("alg": "none") and unknown kid.
+    assert await attempt(lambda **kw: jwt.encode(
+        jwt.decode(good(), options={"verify_signature": False}), None, algorithm="none", headers={"kid": "k1"}
+    )) == 401
+    assert await attempt(lambda **kw: jwt.encode(
+        jwt.decode(good(), options={"verify_signature": False}),
+        idp.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                              serialization.NoEncryption()).decode(),
+        algorithm="RS256", headers={"kid": "unknown"},
+    )) == 401
+    # The genuine token still works after all of the above.
+    assert await attempt(good) == 200
 
 
 async def test_removed_sso_member_cannot_sign_back_in(client, idp):

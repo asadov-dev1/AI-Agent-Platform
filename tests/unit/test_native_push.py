@@ -82,7 +82,7 @@ async def test_apns_wire_format_and_dead_token(monkeypatch, tmp_path):
     r = seen[0]
     assert r.url.host == "api.sandbox.push.apple.com" and r.url.path == f"/3/device/{'ab' * 32}"
     assert r.headers["apns-topic"] == "com.example.app" and r.headers["apns-push-type"] == "alert"
-    from jose import jwt
+    import jwt
     assert jwt.get_unverified_header(r.headers["authorization"].split()[1])["kid"] == "KEYID12345"
     assert json.loads(r.content)["aps"]["alert"] == {"title": "T", "body": "B"}
     assert len(native_push._apns_cache) == 1  # provider token reused across sends
