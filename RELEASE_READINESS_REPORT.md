@@ -1,6 +1,6 @@
 # Release Readiness Report
 
-Date: 2026-11-21, updated 2026-11-22 · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
+Date: 2026-11-21, updated 2026-11-22 and 2026-11-24 (§17) · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
 Feature freeze in effect: only reliability, security, recovery, integration and
 release-readiness work happened in this campaign.
 
@@ -599,6 +599,7 @@ iOS: NOT TESTED (no macOS).
 12. Host instability: an unclean stall and reboot, plus an NVMe temperature warning (§13.6).
 13. ~~Python dependency builds are not reproducible~~ **Resolved** in `90f611a` (§15.1): full hash-pinned lock; two `--no-cache` builds install identical sets.
 14. ~~AppImage aborts without `--no-sandbox`~~ **Resolved by decision** in `4f00237` (§15.2): the Linux release ships the `.deb` only; AppImage is unsupported/deferred (`docs/APPIMAGE_DEFERRED.md`).
+15. ~~Four dependency advisories fail the gate (§16)~~ **Resolved** in `f95a2d6` and `1868c2d` (§17): python-jose/ecdsa replaced by PyJWT, pytest 9.2.0, next 16.4.6; scan exit 0 with 0 findings.
 
 ### Status summary (§14, 2026-11-22)
 
@@ -724,6 +725,84 @@ lock regenerated through `scripts/lock_python_deps.sh`.
 Not tested: the new script on Python 3.12 / hosted CI (blocker 1). The tests ran on
 the host venv (3.14) only, and the script uses only stdlib syntax that 3.10+ supports.
 
+## 17. Security advisories and JWT library replacement (2026-11-24)
+
+Commits: `f95a2d6` (backend, Python locks, tests), `1868c2d` (frontend).
+
+### 17.1 Advisory status
+
+| Advisory | Scope | Before | Resolution | Status |
+|---|---|---|---|---|
+| `python-jose` PYSEC-2026-4298 (no fixed release) | production | 3.5.0 | Replaced by `PyJWT==2.15.1` (uses the already-locked `cryptography`) | PASS (removed) |
+| `ecdsa` PYSEC-2026-1325 (no fixed release) | production, transitive via python-jose | 0.19.2 | Gone with python-jose; `rsa` and `pyasn1` also left the lock | PASS (removed) |
+| `pytest` PYSEC-2026-1845 | development | 8.3.4 | `pytest==9.2.0`; `pytest-asyncio` 0.25.0 → 1.5.0 and `pytest-cov` 6.0.0 → 7.1.0 (0.25 caps pytest < 9) | PASS |
+| npm `next` GHSA-2464-fhr4-w9xw (critical) | production | 16.3.8 | `next` and `eslint-config-next` 16.4.6 | PASS |
+| npm dev tooling, published since §16: `undici` (8 advisories, high, via jsdom), `zod` (high, via eslint-plugin-react-hooks), `@vitest/mocker`/`vitest`, `minimatch` + `typescript-eslint` chain (moderate) | development | — | In-range: vitest 4.1.12, jsdom 30.1.3 → undici 8.13.1, zod 4.6.7, typescript-eslint 8.74.0 → minimatch 11.0.9 | PASS |
+
+Nothing was suppressed, ignored or downgraded. The npm lock was rewritten with
+npm 11 (`npx npm@11`) because the distro npm 9.2.0 and npm 10 both crash in
+arborist `loadPeerSet` (`Cannot read properties of null (reading 'edgesOut')`);
+`npm ci` with npm 9 installs the result.
+
+### 17.2 JWT replacement
+
+Every former python-jose call site now uses PyJWT; there is no second JWT
+implementation (`grep -rn "jose" app tests` finds only a comment in a test).
+
+| Site | Change |
+|---|---|
+| `app/core/security.py` (access tokens, HS256/384/512) | Header `alg` must equal `JWT_ALGORITHM` before any key is tried; `sub`, `jti`, `exp`, `iat`, `iss` required; any `aud` claim rejected (cross-purpose tokens); a claim error after a verified signature no longer falls through to rotation keys; expiry still reported only after the signature verified. Claims and lifetime unchanged, so tokens issued before the swap stay valid until they expire (test `test_token_issued_by_previous_jwt_library_layout_still_verifies`). |
+| `app/services/sso_service.py` (OIDC ID tokens, RS256) | JWK loaded with `jwt.PyJWK`; `iss`, `aud`, `sub`, `exp`, `iat` now required. Algorithm pin, kid/kty match and nonce check unchanged. |
+| `app/services/native_push.py` (FCM RS256, APNs ES256) | Import swap only; same call signature. |
+| Revocation, refresh rotation, replay detection | Untouched: they key on `jti`/`sid` and opaque refresh tokens, not the JWT library. |
+
+Clients (web, SDKs, desktop, extension) treat access tokens as opaque. The
+extension only redacts JWT-shaped strings. No client change was needed.
+
+### 17.3 Results
+
+| Gate | Command | Result |
+|---|---|---|
+| Auth unit + SSO + push tests | `.venv/bin/python -m pytest tests/unit/test_security.py tests/unit/test_native_push.py tests/api/test_org_enterprise_auth.py -q` (with `scripts/testenv.sh`) | PASS, 50 passed |
+| New HTTP-level JWT tests | `pytest tests/security/test_jwt_api_rejection.py -q` | PASS, 2 passed (8 forgeries refused on `/auth/me`, `/conversations`, `/notifications/stream`; login → refresh → replay refused → logout revokes) |
+| Full backend, Python 3.14 host venv | `. scripts/testenv.sh; .venv/bin/python -m pytest tests migration_tests -q` | PASS, 1733 passed, exit 0 (run before the 2 new HTTP tests were added) |
+| CI `backend` job on Python 3.12 from the new locks | `scripts/ci_local_backend.sh` | PASS, all steps exit 0; 1700 passed, 35 skipped (the known Docker-image skips, §13.1) |
+| CI `docker-tests` job | `scripts/ci_docker_tests.sh` (local mode, no pulls) | PASS, 61 passed, 0 skipped, including `test_ts_sdk_e2e` (TypeScript SDK auth) |
+| Lock consistency | `scripts/lock_python_deps.sh` → `scripts/check_python_lock.py` | PASS, 80 prod / 92 dev pins, all hashed |
+| Vulnerability scan on the locks | `python scripts/dependency_report.py --fail-on high` (pip-audit 2.10.1 + npm audit) | PASS, 0 findings, exit 0 |
+| Frontend | `npx tsc --noEmit`; `npm run lint`; `npm test` | PASS: exit 0; exit 0; 166 tests passed |
+| Frontend release build from `1868c2d` | `scripts/frontend_release_build.sh HEAD https://api.example.invalid <scratch>` | PASS: npm ci, lint, tests, build; origin inlined; `http://localhost:8001` absent from the client bundle; next 16.4.6 |
+| Backend runtime image from `1868c2d` | `docker build --target runtime ...`; `pip freeze` → `check_python_lock.py --installed` | PASS: installed set equals the lock; no python-jose/ecdsa/rsa/pyasn1; PyJWT 2.15.1; labels carry version/revision; user `appuser`; `import app.main` on Python 3.12.15 |
+| Linux desktop | `clients/desktop/package.json` | PASS (config): `linux.target` is `["deb"]` only; AppImage stays deferred. No package was rebuilt |
+
+NOT TESTED in this campaign: Playwright E2E (`scripts/e2e_stack.sh`) and the
+Chrome/Firefox extension verifiers. Hosted CI has not run (blocker 1).
+
+Notes:
+- The source still falls back to `http://localhost:8001` when
+  `NEXT_PUBLIC_API_URL` is unset (`frontend/src/lib/api/client.ts:23`,
+  `frontend/src/lib/sse/message-stream.ts:85`). That is the dev default. The
+  release script refuses to build without the variable and fails if the
+  fallback reaches the bundle; verified above.
+- pytest-asyncio 1.x warns about sync tests that a module-level `pytestmark`
+  marks as asyncio. These are warnings only; no test changed behaviour.
+- PyJWT warns `InsecureKeyLengthWarning` only for the deliberately short wrong
+  keys in negative tests. Production already refuses short `APP_SECRET_KEY`
+  values (`ensure_safe_for_production`).
+- Workflows (`ci.yml`, `security.yml`, `release.yml`) install only from the
+  hashed locks, and run the lock checker, `dependency_report.py --fail-on high`,
+  `npm audit --omit=dev` and Trivy. No missing or skipped security step was
+  found; nothing changed there.
+
+### 17.4 Status summary for §17
+
+| Status | Items |
+|---|---|
+| PASS | all five advisory groups resolved; JWT replacement with negative tests; full suites on 3.14 and 3.12; docker-tests job; lock checker; scan 0 findings; frontend tsc/lint/tests/release build; runtime image matches lock; `.deb`-only config |
+| FAIL | none |
+| BLOCKED | hosted CI (no remote); production items 1–8 and 11 unchanged |
+| NOT TESTED | Playwright E2E and extension verifiers this campaign |
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
@@ -737,6 +816,8 @@ scripts/e2e_stack.sh up && scripts/e2e_stack.sh seed
   .venv/bin/python scripts/sdk_reconnect_check.py http://127.0.0.1:8110
 scripts/e2e_stack.sh down
 scripts/ci_local_backend.sh                          # ci.yml backend job on 3.12
+scripts/ci_docker_tests.sh                           # ci.yml docker-tests job
+python scripts/dependency_report.py --fail-on high   # pip-audit + npm audit on the locks
 node extension/scripts/verify_chrome.mjs http://127.0.0.1:8110          # stack up
 .venv/bin/python extension/scripts/verify_firefox.py http://127.0.0.1:8110
 ```
