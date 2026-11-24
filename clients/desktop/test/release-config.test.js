@@ -29,3 +29,11 @@ test('no packaging or release script disables the Chromium sandbox', () => {
 test('renderer security settings are unchanged', () => {
   assert.match(main, /contextIsolation: true, sandbox: true, nodeIntegration: false/);
 });
+
+test('deb postinst always makes chrome-sandbox setuid root', () => {
+  assert.strictEqual(pkg.build.deb.afterInstall, 'packaging/after-install.tpl');
+  const tpl = fs.readFileSync(path.join(root, pkg.build.deb.afterInstall), 'utf8');
+  assert.match(tpl, /^chmod 4755 '\/opt\/\$\{sanitizedProductName\}\/chrome-sandbox'$/m);
+  assert.ok(!/chmod 0755[^\n]*chrome-sandbox/.test(tpl));
+  assert.ok(!tpl.includes('no-sandbox\n') || tpl.includes('--no-sandbox is never used'));
+});
