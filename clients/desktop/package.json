@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "com.aiagentplatform.desktop",
-    "productName": "AI Agent Platform",
+    "productName": "AI-Agent-Platform",
     "files": [
       "main.js",
       "preload.js",
@@ -51,7 +51,10 @@
       ],
       "category": "Utility",
       "maintainer": "AI Agent Platform <noreply@aiagentplatform.local>",
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.png",
+      "desktop": {
+        "Name": "AI Agent Platform"
+      }
     },
     "directories": {
       "buildResources": "assets",

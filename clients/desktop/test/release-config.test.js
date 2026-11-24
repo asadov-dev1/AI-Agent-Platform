@@ -37,3 +37,11 @@ test('deb postinst always makes chrome-sandbox setuid root', () => {
   assert.ok(!/chmod 0755[^\n]*chrome-sandbox/.test(tpl));
   assert.ok(!tpl.includes('no-sandbox\n') || tpl.includes('--no-sandbox is never used'));
 });
+
+test('install directory has no whitespace (Chromium splits the sandbox helper path on it)', () => {
+  // /opt/${sanitizedProductName}/chrome-sandbox is run through
+  // CommandLine::PrependWrapper, which splits on spaces: a product name with a
+  // space makes every launch abort with "failed to execvp: /opt/AI".
+  assert.doesNotMatch(pkg.build.productName, /\s/);
+  assert.strictEqual(pkg.build.linux.desktop.Name, 'AI Agent Platform'); // display name unchanged
+});

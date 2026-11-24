@@ -23,7 +23,7 @@ electron-builder 25.1.8, Ubuntu 22.04 container with FUSE, Xvfb and host network
   flag disables the renderer sandbox for remote web content. **It is not used
   as a workaround or default, and must not be.**
 - The `.deb` does not have the problem: its postinst makes
-  `/opt/AI Agent Platform/chrome-sandbox` root-owned 4755. Clean install,
+  `/opt/AI-Agent-Platform/chrome-sandbox` root-owned 4755. Clean install,
   packaged HTTPS sign-in, upgrade with data kept, shutdown and purge all
   PASS (§13.3, §14.2).
 - Not tested: launching the AppImage directly on a desktop host. The abort on
