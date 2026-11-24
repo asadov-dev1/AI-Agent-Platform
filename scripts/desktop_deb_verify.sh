@@ -28,7 +28,7 @@ cat "$W/tls/srv.pem" "$W/tls/srv.key" > "$W/tls/bundle.pem"
 # 0.1.1: same payload, bumped control version
 cp "$DEB" "$W/debs/app_0.1.0.deb"
 X="$(mktemp -d)"; dpkg-deb -R "$DEB" "$X"; sed -i 's/^Version: .*/Version: 0.1.1/' "$X/DEBIAN/control"
-dpkg-deb -b "$X" "$W/debs/app_0.1.1.deb" >/dev/null; rm -rf "$X"
+dpkg-deb --root-owner-group -b "$X" "$W/debs/app_0.1.1.deb" >/dev/null; rm -rf "$X"
 PIDS=()
 cleanup() { docker logs desk-verify >"$W/container.log" 2>&1 || true; for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done; docker rm -f desk-verify >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -83,7 +83,11 @@ test -f /home/tester/.config/ai-agent-platform-desktop/marker && echo "RESULT us
 echo FINISHED
 IN
 docker rm -f desk-verify >/dev/null 2>&1 || true
-docker run -d --name desk-verify --network host --memory 2g --add-host app.test:127.0.0.1 --add-host api.test:127.0.0.1 \
+# The Chromium sandbox (setuid helper or userns) must create PID/net namespaces;
+# Docker's default seccomp/caps forbid that, so this DISPOSABLE container gets
+# CAP_SYS_ADMIN and unconfined seccomp. The app itself still runs sandboxed
+# (nothing passes --no-sandbox; the result lines below check the cmdlines).
+docker run -d --name desk-verify --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --add-host app.test:127.0.0.1 --add-host api.test:127.0.0.1 \
   -v "$W:/w" aiagent-desktop-verify:22.04-libs bash /w/inner.sh >/dev/null
 signin() { local n=$1; for _ in $(seq 120); do [ -f "$W/ready$n" ] && break; sleep 1; done
   node scripts/desktop_cdp_signin.mjs 9333 "$W/cred" | tee -a "$W/signin.log" | sed "s/^/SIGNIN$n /"; touch "$W/done$n"; }
