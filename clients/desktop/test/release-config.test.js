@@ -38,10 +38,70 @@ test('deb postinst always makes chrome-sandbox setuid root', () => {
   assert.ok(!tpl.includes('no-sandbox\n') || tpl.includes('--no-sandbox is never used'));
 });
 
-test('install directory has no whitespace (Chromium splits the sandbox helper path on it)', () => {
-  // /opt/${sanitizedProductName}/chrome-sandbox is run through
-  // CommandLine::PrependWrapper, which splits on spaces: a product name with a
-  // space makes every launch abort with "failed to execvp: /opt/AI".
-  assert.doesNotMatch(pkg.build.productName, /\s/);
-  assert.strictEqual(pkg.build.linux.desktop.Name, 'AI Agent Platform'); // display name unchanged
+// ---------------------------------------------------------------------------
+// Product identity. electron-builder derives the Linux install directory
+// (/opt/<sanitizedProductName>) from productName and has no separate option for
+// it, and Chromium runs <install dir>/chrome-sandbox through
+// CommandLine::PrependWrapper, which splits on whitespace: with a space in the
+// directory every launch that uses the setuid sandbox aborts with "failed to
+// execvp: /opt/AI". Windows and macOS have no such restriction, so only the
+// Linux build overrides productName (npm script `dist:linux`); the display name
+// stays "AI Agent Platform" everywhere a user sees it. The packaging checks
+// below validate configuration only; they do not prove a Windows/macOS build.
+// ---------------------------------------------------------------------------
+const { getConfig, validateConfiguration } = require('app-builder-lib/out/util/config/config');
+const { sanitizeFileName } = require('app-builder-lib/out/util/filename');
+const { DebugLogger } = require('builder-util');
+
+const DISPLAY = 'AI Agent Platform';
+const LINUX_INSTALL_NAME = 'AI-Agent-Platform';
+
+function cliOverrides(script) {
+  const out = {};
+  for (const m of script.matchAll(/(?:^|\s)-c\.(\w+)=(\S+)/g)) out[m[1]] = m[2];
+  return out;
+}
+async function effective(scriptName) {
+  const overrides = cliOverrides(pkg.scripts[scriptName] || '');
+  const cfg = await getConfig(root, null, overrides, { metadata: pkg, devMetadata: null });
+  await validateConfiguration(cfg, new DebugLogger()); // throws on unknown/invalid options
+  return cfg;
+}
+
+test('the base productName is the display name; only the Linux script overrides it', async () => {
+  assert.strictEqual(pkg.build.productName, DISPLAY);
+  assert.deepStrictEqual(cliOverrides(pkg.scripts['dist:linux']), { productName: LINUX_INSTALL_NAME });
+  assert.deepStrictEqual(cliOverrides(pkg.scripts['dist:win']), {});
+  assert.deepStrictEqual(cliOverrides(pkg.scripts['dist:mac']), {});
+  assert.strictEqual(pkg.scripts.dist, undefined, 'a platform-less `dist` would build Linux with a spaced install dir');
+});
+
+test('linux: install directory has no whitespace, display name and WM class are explicit', async () => {
+  const cfg = await effective('dist:linux');
+  assert.doesNotMatch(sanitizeFileName(cfg.productName), /\s/);
+  assert.strictEqual(sanitizeFileName(cfg.productName), LINUX_INSTALL_NAME);
+  assert.strictEqual(cfg.linux.desktop.Name, DISPLAY);
+  // Chromium sets WM_CLASS from the executable name (measured in a container):
+  // the desktop entry must match it or the launcher cannot group the window.
+  assert.strictEqual(cfg.linux.desktop.StartupWMClass, pkg.name);
+  assert.deepStrictEqual(cfg.linux.target, ['deb']);
+});
+
+for (const platform of ['win', 'mac']) {
+  test(`${platform}: user-facing name keeps the spaces; artifact file names have none`, async () => {
+    const cfg = await effective(`dist:${platform}`);
+    assert.strictEqual(cfg.productName, DISPLAY);
+    assert.strictEqual(sanitizeFileName(cfg.productName), DISPLAY);
+    const art = cfg[platform].artifactName;
+    assert.strictEqual(art, 'ai-agent-platform-desktop-${version}-${arch}.${ext}');
+    assert.doesNotMatch(art, /\s/);
+  });
+}
+
+test('appId and runtime app name (user-data directory) do not depend on productName', () => {
+  // Electron derives app.getName()/userData from package.json "name" (there is no
+  // top-level productName), so renaming the product never moves user data.
+  assert.strictEqual(pkg.name, 'ai-agent-platform-desktop');
+  assert.strictEqual(pkg.productName, undefined);
+  assert.strictEqual(pkg.build.appId, 'com.aiagentplatform.desktop');
 });

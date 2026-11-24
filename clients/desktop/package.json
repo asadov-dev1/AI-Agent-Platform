@@ -8,15 +8,14 @@
     "start": "electron .",
     "start:dev-nosandbox": "electron . --no-sandbox",
     "build:config": "node scripts/write-config.js",
-    "dist": "npm run build:config && electron-builder",
     "dist:win": "npm run build:config && electron-builder --win",
     "dist:mac": "npm run build:config && electron-builder --mac",
-    "dist:linux": "npm run build:config && electron-builder --linux",
+    "dist:linux": "npm run build:config && electron-builder -c.productName=AI-Agent-Platform --linux",
     "test": "node --test test/*.test.js"
   },
   "build": {
     "appId": "com.aiagentplatform.desktop",
-    "productName": "AI-Agent-Platform",
+    "productName": "AI Agent Platform",
     "files": [
       "main.js",
       "preload.js",
@@ -36,14 +35,16 @@
       "target": [
         "nsis"
       ],
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.png",
+      "artifactName": "ai-agent-platform-desktop-${version}-${arch}.${ext}"
     },
     "mac": {
       "target": [
         "dmg"
       ],
       "category": "public.app-category.productivity",
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.png",
+      "artifactName": "ai-agent-platform-desktop-${version}-${arch}.${ext}"
     },
     "linux": {
       "target": [
@@ -53,7 +54,8 @@
       "maintainer": "AI Agent Platform <noreply@aiagentplatform.local>",
       "icon": "assets/icon.png",
       "desktop": {
-        "Name": "AI Agent Platform"
+        "Name": "AI Agent Platform",
+        "StartupWMClass": "ai-agent-platform-desktop"
       }
     },
     "directories": {

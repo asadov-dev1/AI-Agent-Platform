@@ -63,6 +63,12 @@ apt-get install -y -qq /w/debs/app_0.1.0.deb >/dev/null && echo "RESULT install 
 echo "RESULT sandbox-mode $(stat -c '%a %U' '/opt/AI-Agent-Platform/chrome-sandbox')"
 echo "RESULT unresolved-libs $(ldd '/opt/AI-Agent-Platform/ai-agent-platform-desktop' | grep -c 'not found')"
 test -f /usr/share/applications/ai-agent-platform-desktop.desktop && echo "RESULT desktop-file ok"
+E=/usr/share/applications/ai-agent-platform-desktop.desktop
+echo "RESULT desktop-name $(sed -n 's/^Name=//p' $E)"
+echo "RESULT desktop-wmclass $(sed -n 's/^StartupWMClass=//p' $E)"
+EXEC="$(sed -n 's/^Exec=\([^ ]*\) .*/\1/p' $E)"; test -x "$EXEC" && echo "RESULT desktop-exec-exists $EXEC" || echo "RESULT desktop-exec MISSING $EXEC"
+echo "RESULT installed-paths-with-whitespace $(dpkg -L ai-agent-platform-desktop | grep -c ' ')"
+echo "RESULT usr-bin-link $(readlink -f /usr/bin/ai-agent-platform-desktop)"
 step "launch + sign in"
 launch
 echo "SIGNIN1 ready"; touch /w/ready1; while [ ! -f /w/done1 ]; do sleep 1; done

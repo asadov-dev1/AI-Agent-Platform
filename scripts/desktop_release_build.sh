@@ -43,8 +43,9 @@ TARGETS="$(node -p 'JSON.stringify(require("./package.json").build.linux.target)
 
 npm ci --no-audit --no-fund
 npm test
-AI_AGENT_APP_URL="$APP" npm run build:config
-npx --no-install electron-builder --linux deb --publish never
+# dist:linux = build:config + electron-builder with the Linux-only install-dir
+# productName (no whitespace; see test/release-config.test.js).
+AI_AGENT_APP_URL="$APP" npm run dist:linux -- deb --publish never
 
 shopt -s nullglob
 ARTS=(dist/*.deb dist/*.AppImage dist/*.snap dist/*.rpm dist/*.tar.* dist/*.zip dist/*.pacman)
@@ -65,6 +66,19 @@ grep -q "chmod 4755" "$CTRL/postinst" \
   || { echo "deb postinst does not make chrome-sandbox setuid root" >&2; exit 5; }
 [ "$(node -p 'require("./build/app-config.json").appUrl')" = "$APP" ] \
   || { echo "baked app origin mismatch" >&2; exit 5; }
+
+# Package identity: no whitespace in any installed path (Chromium splits the
+# sandbox helper path on it), the launcher shows the display name, and the
+# desktop entry's StartupWMClass matches the window class Chromium sets.
+if dpkg-deb -c "$DEB" | awk '{ $1=$2=$3=$4=$5=""; print }' | grep -E '^ *\./(opt|usr)/[^ ]* [^ ]' >/dev/null; then
+  echo "an installed path contains whitespace" >&2; exit 6
+fi
+DESK="$(mktemp -d)"; dpkg-deb -x "$DEB" "$DESK"
+ENTRY="$(ls "$DESK"/usr/share/applications/*.desktop)"
+grep -qx 'Name=AI Agent Platform' "$ENTRY" || { echo "desktop entry Name is not the display name" >&2; exit 6; }
+grep -qx "StartupWMClass=$(node -p 'require("./package.json").name')" "$ENTRY" \
+  || { echo "desktop entry StartupWMClass does not match the executable name" >&2; exit 6; }
+grep -q '^Exec=/opt/[^ ]*/ai-agent-platform-desktop %U$' "$ENTRY" || { echo "unexpected Exec line" >&2; exit 6; }
 
 mkdir -p "$OUT"
 cp "$DEB" "$OUT/"
