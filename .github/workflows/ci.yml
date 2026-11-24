@@ -57,6 +57,8 @@ jobs:
           pip install --require-hashes --no-deps --only-binary=:all: -r requirements-build.lock && pip install --require-hashes --no-deps --no-build-isolation --only-binary=:all: --no-binary=http-ece -r requirements-dev.lock && pip check
       - name: Python dependency lock is complete, hashed and current
         run: python scripts/check_python_lock.py
+      - name: Workflow files are consistent with the repository
+        run: python scripts/ci_verify_workflows.py
       - run: pip install ruff
       - name: Lint (syntax errors, invalid comparisons)
         run: ruff check --isolated --select E9,F63,F7 app tests scripts
@@ -222,14 +224,28 @@ jobs:
       - name: Linux desktop .deb lifecycle (disposable container)
         if: matrix.suite == 'desktop-deb'
         run: |
+          set -euo pipefail
           python -m alembic upgrade head
           scripts/desktop_release_build.sh HEAD https://app.test:8443 .release/desktop
           scripts/frontend_release_build.sh HEAD https://api.test:8444 .release/frontend
           scripts/desktop_deb_verify.sh .release/desktop/*.deb .release/frontend | tee desktop-verify.txt
-          ! grep -E 'LEFTOVER|CHANGED|signed in failed|sign-in failed|no page target' desktop-verify.txt
+          # `! grep` would NOT fail the step under the default `bash -e`; test explicitly.
+          if grep -E 'LEFTOVER|CHANGED|MISSING|signed in failed|sign-in failed|no page target' desktop-verify.txt; then
+            echo "desktop verification reported a failure" >&2; exit 1
+          fi
           grep -q 'RESULT user-data-preserved ok' desktop-verify.txt
           grep -q 'RESULT no-sandbox-flag-in-cmdlines 0' desktop-verify.txt
+          grep -q 'RESULT installed-paths-with-whitespace 0' desktop-verify.txt
+          grep -qx 'RESULT desktop-name AI Agent Platform' desktop-verify.txt
+          grep -qx 'RESULT desktop-wmclass ai-agent-platform-desktop' desktop-verify.txt
+          grep -q 'RESULT sandbox-mode 4755 root' desktop-verify.txt
           test "$(grep -c 'signed in, stable' desktop-verify.txt)" -eq 2
+      - name: Desktop credential bridge without a keyring (real Electron, disposable container)
+        if: matrix.suite == 'desktop-deb'
+        run: |
+          set -euo pipefail
+          (cd clients/desktop && npm ci --no-audit --no-fund)
+          scripts/desktop_secure_store_verify.sh
       - name: Stop the isolated stack
         if: always() && matrix.suite != 'desktop-deb'
         run: scripts/e2e_stack.sh down || true
@@ -275,14 +291,14 @@ jobs:
       - name: Compose file is valid
         run: |
           cp .env.example .env
-          echo "POSTGRES_USER=u" >> .env; echo "POSTGRES_PASSWORD=p" >> .env; echo "POSTGRES_DB=d" >> .env
+          printf 'POSTGRES_USER=u\nPOSTGRES_PASSWORD=p\nPOSTGRES_DB=d\n' >> .env
           docker compose config -q
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
           docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.scale.yml config -q
       - run: docker build --target runtime -t aiagent-api .
       - run: docker build -t aiagent-postgres deploy/postgres
       - name: Image vulnerability scan (fails on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
         with:
           image-ref: aiagent-api
           severity: HIGH,CRITICAL

@@ -46,7 +46,9 @@ set -u
 step() { echo "STEP $*"; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null; apt-get install -y -qq --no-install-recommends xvfb xauth socat libnss3-tools ca-certificates procps psmisc >/dev/null
-id tester >/dev/null 2>&1 || useradd -m -u 1000 tester
+# The app user must be able to read the bind-mounted work dir (mode 700, owned by the invoking user):
+# use the invoking uid (1000 on a workstation, 1001 on GitHub-hosted runners).
+id tester >/dev/null 2>&1 || useradd -m -u "${TESTER_UID:-1000}" tester
 install -d -o tester -g tester /home/tester/.pki/nssdb
 su tester -c "certutil -d sql:/home/tester/.pki/nssdb -N --empty-password && certutil -d sql:/home/tester/.pki/nssdb -A -t C,, -n ca -i /w/tls/ca.pem"
 socat OPENSSL-LISTEN:8443,cert=/w/tls/bundle.pem,verify=0,fork,reuseaddr TCP:127.0.0.1:3101 & 
@@ -93,7 +95,7 @@ docker rm -f desk-verify >/dev/null 2>&1 || true
 # Docker's default seccomp/caps forbid that, so this DISPOSABLE container gets
 # CAP_SYS_ADMIN and unconfined seccomp. The app itself still runs sandboxed
 # (nothing passes --no-sandbox; the result lines below check the cmdlines).
-docker run -d --name desk-verify --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --add-host app.test:127.0.0.1 --add-host api.test:127.0.0.1 \
+docker run -d --name desk-verify -e TESTER_UID="$(id -u)" --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --add-host app.test:127.0.0.1 --add-host api.test:127.0.0.1 \
   -v "$W:/w" "${DESK_VERIFY_IMAGE:-ubuntu:22.04}" bash /w/inner.sh >/dev/null
 signin() { local n=$1; for _ in $(seq 120); do [ -f "$W/ready$n" ] && break; sleep 1; done
   node scripts/desktop_cdp_signin.mjs 9333 "$W/cred" | tee -a "$W/signin.log" | sed "s/^/SIGNIN$n /"; touch "$W/done$n"; }

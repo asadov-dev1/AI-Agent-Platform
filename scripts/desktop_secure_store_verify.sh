@@ -10,6 +10,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMG="${DESK_VERIFY_IMAGE:-aiagent-desktop-verify:22.04-libs}"
+if ! docker image inspect "$IMG" >/dev/null 2>&1; then  # hosted runners start without it
+  docker build -q -t "$IMG" - <<'DOCKERFILE' >/dev/null
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth procps ca-certificates \
+    libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils libatspi2.0-0 libuuid1 libsecret-1-0 libgbm1 libasound2 \
+ && rm -rf /var/lib/apt/lists/*
+DOCKERFILE
+fi
 ELEC="$(realpath clients/desktop/node_modules/electron/dist)"
 APPDIR="$(realpath clients/desktop)"
 for p in 3399 9334; do ! ss -ltn "( sport = :$p )" | grep -q LISTEN || { echo "port $p busy" >&2; exit 1; }; done
@@ -19,7 +28,7 @@ cat > "$W/server.js" <<'JS'
 require('http').createServer((q, s) => { s.setHeader('content-type', 'text/html'); s.end('<!doctype html><title>t</title><p>ok'); }).listen(3399, '127.0.0.1');
 JS
 cat > "$W/inner.sh" <<'IN'
-id tester >/dev/null 2>&1 || useradd -m -u 1000 tester
+id tester >/dev/null 2>&1 || useradd -m -u "${TESTER_UID:-1000}" tester
 mkdir -p /w/ud && chown tester: /w/ud
 echo "keyring daemons: $(command -v gnome-keyring-daemon kwalletd5 kwalletd6 | wc -l)"
 su tester -c "ELECTRON_RUN_AS_NODE=1 /electron/electron /w/server.js" &
@@ -32,7 +41,7 @@ echo FINISHED
 IN
 echo "$TOKEN" > "$W/token"
 docker rm -f desk-secure >/dev/null 2>&1 || true
-docker run -d --name desk-secure --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+docker run -d --name desk-secure -e TESTER_UID="$(id -u)" --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
   -v "$ELEC:/electron:ro" -v "$APPDIR:/app:ro" -v "$W:/w" "$IMG" bash /w/inner.sh >/dev/null
 trap 'docker rm -f desk-secure >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
 node scripts/desktop_secure_store_cdp.mjs 9334 "$TOKEN" | tee "$W/cdp.txt"
