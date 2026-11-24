@@ -105,3 +105,36 @@ test('appId and runtime app name (user-data directory) do not depend on productN
   assert.strictEqual(pkg.productName, undefined);
   assert.strictEqual(pkg.build.appId, 'com.aiagentplatform.desktop');
 });
+
+// ---------------------------------------------------------------------------
+// Session storage wiring.
+// ---------------------------------------------------------------------------
+test('every local module main.js/preload.js require()s is packaged (a missing file breaks the shipped app only)', () => {
+  const shipped = new Set(pkg.build.files);
+  for (const entry of ['main.js', 'preload.js']) {
+    const src = fs.readFileSync(path.join(root, entry), 'utf8');
+    for (const m of src.matchAll(/require\('\.\/([\w.-]+)'\)/g)) {
+      const file = m[1].endsWith('.js') ? m[1] : `${m[1]}.js`;
+      assert.ok(shipped.has(file), `${entry} requires ./${m[1]} but build.files does not ship ${file}`);
+      assert.ok(fs.existsSync(path.join(root, file)), `${file} does not exist`);
+    }
+  }
+});
+
+test('the session store has no plaintext path: main.js only uses secure-store and gates IPC by sender origin', () => {
+  assert.match(main, /createSecureStore\(\{ safeStorage,/);
+  assert.ok(!/writeFileSync/.test(main), 'main.js must not write files itself (session data goes through secure-store.js)');
+  for (const ch of ['secure:get', 'secure:set', 'secure:remove']) {
+    const line = main.split('\n').find((l) => l.includes(`'${ch}'`));
+    assert.ok(line && line.includes('trusted(e)'), `${ch} is not gated by the sender-origin check`);
+  }
+  const store = fs.readFileSync(path.join(root, 'secure-store.js'), 'utf8');
+  assert.match(store, /basic_text/);
+  assert.ok(!/setUsePlainTextEncryption/.test(store + main), 'plain-text encryption must never be enabled');
+});
+
+test('preload exposes the credential bridge without widening it', () => {
+  const preload = fs.readFileSync(path.join(root, 'preload.js'), 'utf8');
+  for (const fn of ['secureGet', 'secureSet', 'secureRemove']) assert.match(preload, new RegExp(`${fn}:`));
+  assert.ok(!/ipcRenderer\.(sendSync|on\('secure)/.test(preload));
+});

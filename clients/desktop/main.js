@@ -3,7 +3,8 @@
 const { app, BrowserWindow, Notification, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { resolveAppUrl } = require('./app-url');
+const { resolveAppUrl, isTrustedSender } = require('./app-url');
+const { createSecureStore } = require('./secure-store');
 
 // Packaged builds use the origin baked in at build time (scripts/write-config.js);
 // development runs take AI_AGENT_APP_URL (http is accepted for loopback only).
@@ -20,16 +21,10 @@ try { APP_URL = loadAppUrl(); } catch (err) {
   app.exit(2);
 }
 const ORIGIN = APP_URL ? new URL(APP_URL).origin : '';
-const store = () => path.join(app.getPath('userData'), 'secure-store.json');
+// Session persistence: OS-keyring-encrypted, never plaintext (see secure-store.js).
+const secure = createSecureStore({ safeStorage, filePath: path.join(app.getPath('userData'), 'secure-store.json') });
 let win = null;
 let pendingLink = null;
-
-function readStore() {
-  try { return JSON.parse(fs.readFileSync(store(), 'utf8')); } catch { return {}; }
-}
-function writeStore(data) {
-  fs.writeFileSync(store(), JSON.stringify(data), { mode: 0o600 });
-}
 
 function toPath(link) {
   try {
@@ -51,18 +46,11 @@ if (APP_URL) app.setAsDefaultProtocolClient('aiagent');
 app.on('second-instance', (_e, argv) => { const l = argv.find((a) => a.startsWith('aiagent://')); if (l) openLink(l); else win?.focus(); });
 app.on('open-url', (e, url) => { e.preventDefault(); openLink(url); }); // macOS
 
-ipcMain.handle('secure:get', (_e, key) => {
-  const raw = readStore()[key];
-  if (!raw || !safeStorage.isEncryptionAvailable()) return null;
-  try { return safeStorage.decryptString(Buffer.from(raw, 'base64')); } catch { return null; }
-});
-ipcMain.handle('secure:set', (_e, key, value) => {
-  if (!safeStorage.isEncryptionAvailable()) return; // never fall back to plaintext
-  const data = readStore();
-  data[key] = safeStorage.encryptString(String(value)).toString('base64');
-  writeStore(data);
-});
-ipcMain.handle('secure:remove', (_e, key) => { const d = readStore(); delete d[key]; writeStore(d); });
+// Only the app's own origin may touch the credential store.
+const trusted = (e) => isTrustedSender(e?.senderFrame?.url, ORIGIN);
+ipcMain.handle('secure:get', (e, key) => (trusted(e) ? secure.get(key) : null));
+ipcMain.handle('secure:set', (e, key, value) => { if (trusted(e)) secure.set(key, value); }); // false = no keyring: nothing stored
+ipcMain.handle('secure:remove', (e, key) => { if (trusted(e)) secure.remove(key); });
 ipcMain.on('notify', (_e, title, body, url) => {
   if (!Notification.isSupported()) return;
   const n = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 200) });

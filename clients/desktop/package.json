@@ -20,6 +20,7 @@
       "main.js",
       "preload.js",
       "app-url.js",
+      "secure-store.js",
       "offline.html",
       "build/app-config.json"
     ],

@@ -9,4 +9,9 @@ function resolveAppUrl(raw, { allowInsecureLoopback = false } = {}) {
   if (u.protocol === 'http:' && loopback && allowInsecureLoopback) return u.origin + u.pathname.replace(/\/$/, '');
   throw new Error('AI_AGENT_APP_URL must be https (plain http is only accepted for loopback in development).');
 }
-module.exports = { resolveAppUrl };
+
+// IPC that reaches the credential store must come from a frame of the app's own origin.
+function isTrustedSender(senderUrl, origin) {
+  try { return Boolean(origin) && new URL(senderUrl).origin === origin; } catch { return false; }
+}
+module.exports = { resolveAppUrl, isTrustedSender };
