@@ -1,6 +1,6 @@
 # Release Readiness Report
 
-Date: 2026-11-21, updated 2026-11-22 and 2026-11-24 (§17) · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
+Date: 2026-11-21, updated 2026-11-22 and 2026-11-24 (§17, §18) · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
 Feature freeze in effect: only reliability, security, recovery, integration and
 release-readiness work happened in this campaign.
 
@@ -803,6 +803,172 @@ Notes:
 | BLOCKED | hosted CI (no remote); production items 1–8 and 11 unchanged |
 | NOT TESTED | Playwright E2E and extension verifiers this campaign |
 
+## 18. Integration and client verification campaign (2026-11-24)
+
+Scope: Playwright E2E, browser extensions, Linux desktop, SDK/CLI/MCP, CI.
+All **local** results below are from the development host with disposable
+databases (`aiagent_e2e`, `aiagent_test`), throwaway containers and disposable
+browser profiles. No live DB access, migration, deployment, restart or push.
+**Hosted CI: NOT RUN** (the repository still has no remote); §18.6 lists what it
+would run and what is unverified.
+
+### 18.1 Commits (all local, in order)
+
+| Commit | Change |
+|---|---|
+| `34bb7e6` | Worker: webhook tasks use a loop-owned NullPool engine (defect, below) |
+| `a382497` | E2E: loopback LLM stub; console/network diagnostics on more specs; auth lifecycle spec |
+| `9784171` | Release scripts: relative out-dir resolved before entering the worktree (defect) |
+| `de67040` | Desktop deb: always setuid `chrome-sandbox` (defect) |
+| `d63f2da` | Desktop deb: install dir without spaces; adds `scripts/desktop_deb_verify.sh` (defect) |
+| `f13f1e0` | Desktop harness: container caps; repack as root |
+| `cd935ce` | SDK contract test (SDK calls vs OpenAPI) |
+| `21be461` | CI: browser/extension/desktop/SDK jobs; fix unparseable `ci.yml` (defect) |
+
+### 18.2 Defects found and fixed (each has a regression test)
+
+1. **Webhook Celery tasks failed on every run after the first**
+   (`attached to a different loop`). `deliver_due` / `purge_old_deliveries` used the
+   process-wide pooled engine inside per-task `asyncio.run()` loops. Seen in the
+   isolated E2E worker (20 errors per suite run). Fix: `worker_session_factory()`
+   (NullPool, owned by the task loop). Test: `tests/integration/test_webhook_worker_loop.py`
+   (real PostgreSQL; fails without the fix, 2 failed, passes with it). The live
+   worker log showed no such errors in 24 h because it only consumes the `chat`
+   queue; the deployed images also predate the fix.
+2. **The isolated E2E stack sent prompts and the real OpenRouter key to the
+   external provider.** It inherited `.env`. Now a deterministic loopback stub
+   (`scripts/e2e_llm_stub.py`) and a placeholder key; `E2E_REAL_LLM=1` opts back in.
+   Final run: 0 requests to `openrouter.ai` in the API and worker logs.
+3. **Release scripts silently produced nothing with a relative out-dir**
+   (artifacts written inside the temporary worktree and deleted; exit 0).
+   Test: `tests/unit/test_release_script_paths.py`.
+4. **Desktop `.deb`: `chrome-sandbox` left 0755 on hosts that restrict
+   unprivileged user namespaces.** The stock electron-builder postinst chmods 4755
+   only when `unshare --user true` fails; on Ubuntu 24.04+
+   (`kernel.apparmor_restrict_unprivileged_userns=1`, this host) it succeeds, so the
+   app aborts at start (reproduced on the extracted package:
+   `SUID sandbox helper binary was found, but is not configured correctly`). A custom
+   `afterInstall` always sets 4755 (Chromium still prefers userns). Test:
+   `clients/desktop/test/release-config.test.js`. Not run on the host itself (would
+   need an install; not permitted), so the Ubuntu 24.04 desktop outcome is inferred
+   from the reproduction, not observed after install.
+5. **Desktop `.deb`: install path `/opt/AI Agent Platform/` contains spaces.**
+   Chromium runs the setuid helper through a whitespace-splitting wrapper, so wherever
+   the setuid sandbox is in use every launch died with
+   `LaunchProcess: failed to execvp: /opt/AI`. `productName` is now `AI-Agent-Platform`
+   (install dir `/opt/AI-Agent-Platform`); the desktop entry keeps
+   `Name=AI Agent Platform`. User data stays under `~/.config/ai-agent-platform-desktop`
+   (name comes from `package.json`; the harness hashes confirm it is preserved).
+   **This contradicts §14.2's "packaged sign-in PASS" for the earlier package**; I could
+   not reconcile that result (the container flags of that run were not recorded), so
+   treat §14.2's packaged-launch evidence as superseded by §18.4. `productName` is
+   shared with the unbuilt Windows/macOS targets, whose artifact names will change.
+6. **`ci.yml` was not valid YAML** (`--only-binary=:all: -r` in a plain scalar). Hosted
+   CI would have rejected the workflow. Test: `tests/unit/test_ci_workflows_parse.py`.
+
+### 18.3 Browser E2E and extensions (isolated stack, API `127.0.0.1:8110`)
+
+| Check | Command | Result |
+|---|---|---|
+| Playwright, production build, 14 specs | `cd frontend && E2E_API_URL=http://127.0.0.1:8110 PLAYWRIGHT_PROD=1 npx playwright test` | **PASS 14/14** (1.2 min), exit 0 |
+| Diagnostics | `watchPage().assertClean()` now on 7 of 9 specs (was 3): console errors, failed requests, 5xx, any `/api/` call to another origin all fail the test | no findings |
+| Auth lifecycle (new) | `register-test.spec.ts`: register, catalog, authenticated reload, sign out, protected-route redirect, sign in | PASS |
+| Extension unit tests | `cd extension && npm test` | **PASS 21/21** |
+| Chrome (Chromium 156, disposable profile) | `node extension/scripts/verify_chrome.mjs http://127.0.0.1:8110` | **PASS 28/28** |
+| Firefox 159 (disposable profile, BiDi) | `.venv/bin/python extension/scripts/verify_firefox.py http://127.0.0.1:8110` | **PASS 25/25** |
+
+The Firefox port-less host permission and the "no extension origin in backend CORS"
+decisions (`0240ac0`) are unchanged and still pinned by tests. No permission was
+broadened. Execution-progress spec: the stub delays the post-tool answer 15 s
+(`E2E_LLM_STUB_TOOL_DELAY`) so the dropped-connection step still happens mid-run.
+Limits unchanged from §13.2: native permission bubble, context-menu click and the real
+side-panel container are not automatable; Chrome runs a copy that pre-grants the one
+loopback origin. `specs` without `watchPage`: `browser-verification`, `hydration-check`
+(they collect console errors themselves for hydration only).
+
+### 18.4 Linux desktop `.deb` (disposable `ubuntu:22.04` container)
+
+Build: `scripts/desktop_release_build.sh HEAD https://app.test:8443 .release/desk-final`
+(exit 0; sha256 `6f44fefcd8861dade873bbc86b1f0068ee9e4a7024d89b0a7b61b807c9825a58`,
+built from `21be461`). Harness: `scripts/desktop_deb_verify.sh <deb> <frontend-release>`
+(new, committed). It creates a per-run CA, runs its own API (`127.0.0.1:8111`, CORS for
+`https://app.test:8443`) and `next start`, terminates TLS with socat, and drives the
+renderer over CDP. The container gets `CAP_SYS_ADMIN` and unconfined seccomp (Docker
+otherwise forbids the namespaces the sandbox creates); the app is not given `--no-sandbox`.
+
+| Item | Result |
+|---|---|
+| Clean install via apt on bare 22.04 | PASS; 0 unresolved libraries; `.desktop` file present |
+| `chrome-sandbox` | 4755 root (also after upgrade) |
+| Launch + HTTPS sign-in over CDP | PASS, stable on `/chat` |
+| `--no-sandbox` in any process command line / source | 0 (release script also greps the shipped files) |
+| Renderer sandbox flags in `main.js` | `sandbox: true, contextIsolation: true, nodeIntegration: false` (pinned by test) |
+| Clean shutdown (SIGTERM) | no leftover processes |
+| Upgrade 0.1.0 -> 0.1.1 | PASS; 7/7 data hashes identical; sign-in again PASS |
+| Uninstall (`apt purge`) | `/opt/AI-Agent-Platform`, `/usr/bin` link and `.desktop` removed; user data kept (expected) |
+
+Caveats: the "0.1.1" is the same payload repacked with a bumped control version
+(`dpkg-deb --root-owner-group`), so it tests package mechanics, not a new build.
+`kernel.apparmor_restrict_unprivileged_userns=1` itself is not exercised inside the
+container. Not tested: keyring-backed session restore, a real desktop session, Wayland.
+The host's own app and user data were never touched.
+
+### 18.5 Developer ecosystem
+
+| Check | Result |
+|---|---|
+| TypeScript SDK `cd sdks/typescript && npm test` (build + 11 tests) | **PASS 11/11** |
+| Python SDK + CLI + MCP + SDK e2e + TS SDK e2e: `PYTHONPATH=sdks/python .venv/bin/python -m pytest sdks/python/tests tests/integration/test_sdk_e2e.py tests/integration/test_ts_sdk_e2e.py -q` | **PASS 39, 0 skipped** (the TS e2e needs the built dist) |
+| `.venv/bin/python scripts/sdk_reconnect_check.py http://127.0.0.1:8110` | PASS (typed `ConnectionFailed` during an outage, same client works after restart) |
+| SDK vs OpenAPI (new `tests/unit/test_sdk_openapi_contract.py`, 9 tests) | PASS: 31 operations per API-key client (Python sync/async, TypeScript) all exist in the public OpenAPI; streaming path exists; 17 management calls exist in the full spec; TypeScript covers every Python operation |
+
+Streaming/resume, retries, idempotency keys and error mapping are covered by the
+existing SDK/e2e suites above (they all passed). Limits: the SDK models are handwritten,
+so the contract test checks operations (method+path+scope), **not** response field-level
+schemas. There is no generated API documentation to diff beyond the served public
+OpenAPI document, which the contract test builds with `build_public_openapi`.
+
+### 18.6 CI (hosted: NOT RUN)
+
+Existing workflows: `ci.yml`, `security.yml`, `release.yml`. Changes in `21be461`:
+`browser-e2e` matrix (`playwright`, `extension-chrome`, `extension-firefox`,
+`desktop-deb`), `client-unit-tests` (extension, desktop, mobile), backend job builds the
+TypeScript SDK and runs the Python SDK suite. They reuse the existing scripts; the E2E
+scripts gained `E2E_EXTERNAL_SERVICES=1` and `PYTHON` so they run on service containers.
+Validated locally: all workflows parse; external-services mode brought up the API,
+worker, beat and stub, seeded, and served a registration against throwaway
+Postgres/Redis from a source copy with **no `.env`**. **Unverified on a hosted runner:**
+the Playwright browser download, preinstalled-Firefox compatibility with
+`verify_firefox.py` (written against snap Firefox), the electron-builder download, and
+Docker capabilities for the desktop job.
+**Cannot run on hosted Linux:** Windows (nsis) and macOS (dmg) installers, code signing,
+Android/iOS builds, keyring-backed desktop session restore, Chrome's native permission
+prompt, branded Google Chrome.
+
+### 18.7 Final suites (after all fixes, code HEAD `21be461` (this report is the next commit))
+
+| Suite | Command | Result |
+|---|---|---|
+| Backend + migrations + Python SDK, Python 3.14 host | `. scripts/testenv.sh; PYTHONPATH=sdks/python .venv/bin/python -m pytest tests migration_tests sdks/python/tests -q` | **1793 passed**, exit 0 (7 m 11 s) |
+| ci.yml backend job on Python 3.12 | `scripts/ci_local_backend.sh` | **1721 passed, 35 skipped**, all steps exit 0. Skips: Docker/AppArmor/systemd-analyze items as before, plus the TS e2e (no node in that image; hosted CI now builds the SDK) |
+| Frontend | `npx tsc --noEmit`; `npm run lint`; `npm test` | tsc 0; lint 0 errors (14 pre-existing warnings); vitest **166/166** (26 files) |
+| Client unit | `npm test` in `extension`, `clients/desktop`, `clients/mobile` | 21/21, 8/8, 3/3 |
+
+### 18.8 Status summary for §18
+
+| Status | Items |
+|---|---|
+| PASS | Playwright 14/14; Chromium extension 28/28; Firefox 25/25; `.deb` install, sandboxed launch, HTTPS sign-in, upgrade with data kept, purge; TS SDK 11/11; Python SDK/CLI/MCP and both e2e 39; SDK-vs-OpenAPI; all backend/frontend/client suites |
+| FAIL | none open |
+| BLOCKED | hosted CI (no remote); Windows/macOS installers (toolchains, signing identities); Android/iOS; production blockers 2-8 and 11 unchanged |
+| NOT TESTED | any hosted-runner execution; Ubuntu 24.04 desktop install on a real host; keyring session restore; field-level SDK schema parity |
+
+Blocker 9 (Firefox CORS) stays resolved by the `0240ac0` decision; blocker 10 is
+reduced (hosted CI now builds the TS SDK; Docker-image tests still skip there).
+Process note: `scripts/e2e_stack.sh` (and `sdk_reconnect_check.py`, which restarts it)
+bind 8110; the stack is stopped. The one stray `ci_probe` user created while validating
+CI mode was in the disposable `aiagent_e2e` DB.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
@@ -820,4 +986,8 @@ scripts/ci_docker_tests.sh                           # ci.yml docker-tests job
 python scripts/dependency_report.py --fail-on high   # pip-audit + npm audit on the locks
 node extension/scripts/verify_chrome.mjs http://127.0.0.1:8110          # stack up
 .venv/bin/python extension/scripts/verify_firefox.py http://127.0.0.1:8110
+scripts/desktop_release_build.sh HEAD https://app.test:8443 .release/desk
+scripts/frontend_release_build.sh HEAD https://api.test:8444 .release/fe
+scripts/desktop_deb_verify.sh .release/desk/*.deb .release/fe             # disposable container
+PYTHONPATH=sdks/python .venv/bin/python -m pytest sdks/python/tests tests/integration/test_sdk_e2e.py tests/integration/test_ts_sdk_e2e.py -q
 ```
