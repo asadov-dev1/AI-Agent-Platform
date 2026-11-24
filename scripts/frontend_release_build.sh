@@ -18,6 +18,7 @@ cd "$(dirname "$0")/.."
 COMMIT="${1:?usage: $0 <commit> <https-api-origin> [out-dir]}"
 API="${2:?usage: $0 <commit> <https-api-origin> [out-dir]}"
 OUT="${3:-$PWD/.release/frontend-$(git rev-parse --short "$COMMIT")}"
+OUT="$(realpath -m -- "$OUT")"  # absolute: the build cd's into a temporary worktree
 ALLOW_LOOPBACK="${ALLOW_LOOPBACK_API:-0}"   # 1 only for isolated validation builds
 
 API="${API%/}"

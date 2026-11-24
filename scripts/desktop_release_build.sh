@@ -31,6 +31,7 @@ APP="${APP%/}"
 SHA="$(git rev-parse --verify "$COMMIT^{commit}")"
 SHORT="${SHA:0:7}"
 OUT="${3:-$PWD/.release/desktop-$SHORT}"
+OUT="$(realpath -m -- "$OUT")"  # absolute: the build cd's into a temporary worktree
 WT="$(mktemp -d)/desktop-src"
 cleanup() { git worktree remove --force "$WT" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
