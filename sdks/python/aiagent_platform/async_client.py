@@ -242,8 +242,11 @@ class AsyncExecutions(_AsyncResource):
 
 
 class AsyncWorkflows(_AsyncResource):
-    async def list(self) -> list[Workflow]:
-        return [Workflow.from_dict(w) for w in await self._c.request("GET", "/api/v1/workflows")]
+    async def list(self, *, before_id: int | None = None, limit: int | None = None) -> list[Workflow]:
+        """One page, newest first. Pass the last id as ``before_id`` for the next page
+        (``limit`` defaults to the server's, max 100)."""
+        rows = await self._c.request("GET", "/api/v1/workflows", params={"before_id": before_id, "limit": limit})
+        return [Workflow.from_dict(w) for w in rows]
 
     async def get(self, workflow_id: int) -> Workflow:
         return Workflow.from_dict(await self._c.request("GET", f"/api/v1/workflows/{workflow_id}"))
@@ -256,21 +259,31 @@ class AsyncWorkflows(_AsyncResource):
     async def get_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(await self._c.request("GET", f"/api/v1/workflow-runs/{run_id}"))
 
-    async def list_runs(self) -> list[WorkflowRun]:
-        return [WorkflowRun.from_dict(r) for r in await self._c.request("GET", "/api/v1/workflow-runs")]
+    async def list_runs(self, *, workflow_id: int | None = None, trigger: str | None = None,
+                   before_id: int | None = None, limit: int | None = None) -> list[WorkflowRun]:
+        """One page of runs, newest first. ``trigger`` is ``manual``, ``schedule`` or ``goal``."""
+        rows = await self._c.request("GET", "/api/v1/workflow-runs", params={
+            "workflow_id": workflow_id, "trigger": trigger, "before_id": before_id, "limit": limit})
+        return [WorkflowRun.from_dict(r) for r in rows]
 
     async def cancel_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(await self._c.request("POST", f"/api/v1/workflow-runs/{run_id}/cancel"))
 
-    async def run_goal(self, goal: str, *, project_id: int | None = None,
-                       budget: dict[str, Any] | None = None, idempotency_key: str | None = None) -> WorkflowRun:
+    async def run_goal(self, goal: str, *, project_id: int | None = None, budget: dict[str, Any] | None = None,
+                       require_plan_approval: bool | None = None, critic_model: str | None = None,
+                       verify_output: bool | None = None, idempotency_key: str | None = None) -> WorkflowRun:
+        """Starts an autonomous, planned, budget-limited run for a goal."""
         body: dict[str, Any] = {"goal": goal}
         if project_id:
             body["project_id"] = project_id
         if budget:
             body["budget"] = budget
+        for name, value in (("require_plan_approval", require_plan_approval),
+                            ("critic_model", critic_model), ("verify_output", verify_output)):
+            if value is not None:
+                body[name] = value
         return WorkflowRun.from_dict(await self._c.request("POST", "/api/v1/workflow-runs/goal", json_body=body,
-                                                             headers=_idem(idempotency_key)))
+                                                     headers=_idem(idempotency_key)))
 
     async def wait_for_run(self, run_id: int, *, timeout: float = 900.0, poll_interval: float = 2.0) -> WorkflowRun:
         deadline = time.monotonic() + timeout
@@ -284,17 +297,21 @@ class AsyncWorkflows(_AsyncResource):
 
 
 class AsyncGoals(_AsyncResource):
-    async def list(self) -> list[Goal]:
-        return [Goal.from_dict(g) for g in await self._c.request("GET", "/api/v1/proactive/goals")]
+    async def list(self, *, before_id: int | None = None, limit: int | None = None) -> list[Goal]:
+        """One page, newest first; pass the last id as ``before_id`` for the next page."""
+        rows = await self._c.request("GET", "/api/v1/proactive/goals", params={"before_id": before_id, "limit": limit})
+        return [Goal.from_dict(g) for g in rows]
 
     async def get(self, goal_id: int) -> Goal:
         return Goal.from_dict(await self._c.request("GET", f"/api/v1/proactive/goals/{goal_id}"))
 
     async def create(self, title: str, *, description: str = "", run_prompt: str | None = None,
                      importance: int = 3, deadline_at: str | None = None,
-                     interval_minutes: int | None = None) -> Goal:
+                     interval_minutes: int | None = None,
+                     milestones: list[dict[str, Any]] | None = None) -> Goal:
         body = {"title": title, "description": description, "run_prompt": run_prompt,
-                "importance": importance, "deadline_at": deadline_at, "interval_minutes": interval_minutes}
+                "importance": importance, "deadline_at": deadline_at, "interval_minutes": interval_minutes,
+                "milestones": milestones}
         return Goal.from_dict(await self._c.request(
             "POST", "/api/v1/proactive/goals", json_body={k: v for k, v in body.items() if v is not None}))
 

@@ -170,7 +170,7 @@ def _to_error(response: httpx.Response):
         if isinstance(body, dict):
             code = str(body.get("error") or code)
             detail = body.get("message") or body.get("detail")
-            message = detail if isinstance(detail, str) else json.dumps(detail) if detail else message
+            message = detail if isinstance(detail, str) else json.dumps(detail, separators=(",", ":")) if detail else message
     except ValueError:
         pass
     return error_for(response.status_code, code, message, retry_after=_retry_after(response),
@@ -280,8 +280,11 @@ class Executions(_Resource):
 
 
 class Workflows(_Resource):
-    def list(self) -> list[Workflow]:
-        return [Workflow.from_dict(w) for w in self._c.request("GET", "/api/v1/workflows")]
+    def list(self, *, before_id: int | None = None, limit: int | None = None) -> list[Workflow]:
+        """One page, newest first. Pass the last id as ``before_id`` for the next page
+        (``limit`` defaults to the server's, max 100)."""
+        rows = self._c.request("GET", "/api/v1/workflows", params={"before_id": before_id, "limit": limit})
+        return [Workflow.from_dict(w) for w in rows]
 
     def get(self, workflow_id: int) -> Workflow:
         return Workflow.from_dict(self._c.request("GET", f"/api/v1/workflows/{workflow_id}"))
@@ -294,21 +297,31 @@ class Workflows(_Resource):
     def get_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(self._c.request("GET", f"/api/v1/workflow-runs/{run_id}"))
 
-    def list_runs(self) -> list[WorkflowRun]:
-        return [WorkflowRun.from_dict(r) for r in self._c.request("GET", "/api/v1/workflow-runs")]
+    def list_runs(self, *, workflow_id: int | None = None, trigger: str | None = None,
+                   before_id: int | None = None, limit: int | None = None) -> list[WorkflowRun]:
+        """One page of runs, newest first. ``trigger`` is ``manual``, ``schedule`` or ``goal``."""
+        rows = self._c.request("GET", "/api/v1/workflow-runs", params={
+            "workflow_id": workflow_id, "trigger": trigger, "before_id": before_id, "limit": limit})
+        return [WorkflowRun.from_dict(r) for r in rows]
 
     def cancel_run(self, run_id: int) -> WorkflowRun:
         return WorkflowRun.from_dict(self._c.request("POST", f"/api/v1/workflow-runs/{run_id}/cancel"))
 
-    def run_goal(self, goal: str, *, project_id: int | None = None, budget: dict[str, Any] | None = None, idempotency_key: str | None = None) -> WorkflowRun:
+    def run_goal(self, goal: str, *, project_id: int | None = None, budget: dict[str, Any] | None = None,
+                 require_plan_approval: bool | None = None, critic_model: str | None = None,
+                 verify_output: bool | None = None, idempotency_key: str | None = None) -> WorkflowRun:
         """Starts an autonomous, planned, budget-limited run for a goal."""
         body: dict[str, Any] = {"goal": goal}
         if project_id:
             body["project_id"] = project_id
         if budget:
             body["budget"] = budget
+        for name, value in (("require_plan_approval", require_plan_approval),
+                            ("critic_model", critic_model), ("verify_output", verify_output)):
+            if value is not None:
+                body[name] = value
         return WorkflowRun.from_dict(self._c.request("POST", "/api/v1/workflow-runs/goal", json_body=body,
-                                                       headers=_idem(idempotency_key)))
+                                                     headers=_idem(idempotency_key)))
 
     def wait_for_run(self, run_id: int, *, timeout: float = 900.0, poll_interval: float = 2.0) -> WorkflowRun:
         terminal = {"completed", "failed", "cancelled"}
@@ -323,17 +336,21 @@ class Workflows(_Resource):
 
 
 class Goals(_Resource):
-    def list(self) -> list[Goal]:
-        return [Goal.from_dict(g) for g in self._c.request("GET", "/api/v1/proactive/goals")]
+    def list(self, *, before_id: int | None = None, limit: int | None = None) -> list[Goal]:
+        """One page, newest first; pass the last id as ``before_id`` for the next page."""
+        rows = self._c.request("GET", "/api/v1/proactive/goals", params={"before_id": before_id, "limit": limit})
+        return [Goal.from_dict(g) for g in rows]
 
     def get(self, goal_id: int) -> Goal:
         return Goal.from_dict(self._c.request("GET", f"/api/v1/proactive/goals/{goal_id}"))
 
     def create(self, title: str, *, description: str = "", run_prompt: str | None = None,
                importance: int = 3, deadline_at: str | None = None,
-               interval_minutes: int | None = None) -> Goal:
+               interval_minutes: int | None = None,
+               milestones: list[dict[str, Any]] | None = None) -> Goal:
         body = {"title": title, "description": description, "run_prompt": run_prompt,
-                "importance": importance, "deadline_at": deadline_at, "interval_minutes": interval_minutes}
+                "importance": importance, "deadline_at": deadline_at, "interval_minutes": interval_minutes,
+                "milestones": milestones}
         return Goal.from_dict(self._c.request(
             "POST", "/api/v1/proactive/goals", json_body={k: v for k, v in body.items() if v is not None}))
 

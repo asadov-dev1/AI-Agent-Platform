@@ -98,6 +98,15 @@ class Workflow(Model):
     project_id: int | None = None
     schedule_interval_minutes: int | None = None
     next_run_at: str | None = None
+    owner_id: int = 0
+    schedule_input: str | None = None
+    is_template: bool = False
+    trigger_event: str | None = None
+    chain_source_id: int | None = None
+    chain_on: str | None = None
+    has_webhook: bool = False
+    created_at: str = ""
+    updated_at: str = ""
 
 
 @dataclass
@@ -106,6 +115,24 @@ class WorkflowRun(Model):
     status: str
     workflow_id: int | None = None
     goal: str | None = None
+    project_id: int | None = None
+    budget: dict[str, Any] | None = None
+    deadline_at: str | None = None
+    decisions: list[Any] = field(default_factory=list)
+    config: dict[str, Any] | None = None
+    attempt: int = 0
+    pause_requested: bool = False
+    definition: dict[str, Any] | None = None
+    trigger: str = ""
+    input: str = ""
+    step_results: list[Any] = field(default_factory=list)
+    output: str | None = None  # the run's final result once status is "completed"
+    error: str | None = None
+    total_tokens: int = 0
+    cost_usd: str = "0"  # decimal string, as the API returns it
+    created_at: str = ""
+    started_at: str | None = None
+    completed_at: str | None = None
 
 
 @dataclass
@@ -122,6 +149,10 @@ class Goal(Model):
     deadline_at: str | None = None
     next_run_at: str | None = None
     run_count: int = 0
+    milestones: list[Any] = field(default_factory=list)
+    last_run_at: str | None = None
+    last_run_id: int | None = None
+    updated_at: str = ""
 
 
 @dataclass
@@ -136,6 +167,8 @@ class File(Model):
     has_text: bool = False
     sha256: str = ""
     error: str | None = None
+    user_id: int = 0
+    processed_at: str | None = None
 
 
 @dataclass

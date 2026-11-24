@@ -1,7 +1,8 @@
 import { ConnectionFailed, errorFor, APIError } from "./errors.js";
 import type {
-  Agent, Conversation, Execution, ExecutionEvent, Goal, GoalCreate, Me, Message, PlatformFile,
-  SendOptions, StreamEvent, Workflow, WorkflowRun,
+  Agent, Conversation, Execution, ExecutionEvent, FileText, Goal, GoalBudget, GoalCreate, Me, Message,
+  ModelCatalogEntry, PlatformFile, Quota, SendOptions, StreamEvent, ToolCatalogEntry, UsageSummary,
+  Workflow, WorkflowRun,
 } from "./types.js";
 
 export const SDK_VERSION = "1.0.0";
@@ -200,8 +201,8 @@ class Resource {
 }
 
 class Catalog extends Resource {
-  models() { return this.c.request<Record<string, unknown>[]>("GET", "/api/v1/models"); }
-  tools() { return this.c.request<Record<string, unknown>[]>("GET", "/api/v1/tools"); }
+  models() { return this.c.request<ModelCatalogEntry[]>("GET", "/api/v1/models"); }
+  tools() { return this.c.request<ToolCatalogEntry[]>("GET", "/api/v1/tools"); }
 }
 
 class Agents extends Resource {
@@ -290,18 +291,36 @@ class Executions extends Resource {
 const TERMINAL_RUN = new Set(["completed", "failed", "cancelled"]);
 
 class Workflows extends Resource {
-  list() { return this.c.request<Workflow[]>("GET", "/api/v1/workflows"); }
+  /** One page, newest first; pass the last id as `beforeId` for the next page (`limit` max 100). */
+  list(opts: { beforeId?: number; limit?: number } = {}) {
+    return this.c.request<Workflow[]>("GET", "/api/v1/workflows", { params: { before_id: opts.beforeId, limit: opts.limit } });
+  }
   get(id: number) { return this.c.request<Workflow>("GET", `/api/v1/workflows/${id}`); }
   run(id: number, input = "", opts: { idempotencyKey?: string } = {}) {
     return this.c.request<WorkflowRun>("POST", `/api/v1/workflows/${id}/runs`, { json: { input }, headers: idem(opts.idempotencyKey) });
   }
   getRun(id: number) { return this.c.request<WorkflowRun>("GET", `/api/v1/workflow-runs/${id}`); }
-  listRuns() { return this.c.request<WorkflowRun[]>("GET", "/api/v1/workflow-runs"); }
+  /** One page of runs, newest first. `trigger` is `manual`, `schedule` or `goal`. */
+  listRuns(opts: { workflowId?: number; trigger?: "manual" | "schedule" | "goal"; beforeId?: number; limit?: number } = {}) {
+    return this.c.request<WorkflowRun[]>("GET", "/api/v1/workflow-runs", {
+      params: { workflow_id: opts.workflowId, trigger: opts.trigger, before_id: opts.beforeId, limit: opts.limit },
+    });
+  }
   cancelRun(id: number) { return this.c.request<WorkflowRun>("POST", `/api/v1/workflow-runs/${id}/cancel`); }
-  runGoal(goal: string, opts: { projectId?: number; budget?: Record<string, number>; idempotencyKey?: string } = {}) {
+  runGoal(goal: string, opts: {
+    projectId?: number; budget?: GoalBudget; requirePlanApproval?: boolean; criticModel?: string;
+    verifyOutput?: boolean; idempotencyKey?: string;
+  } = {}) {
     return this.c.request<WorkflowRun>("POST", "/api/v1/workflow-runs/goal", {
       headers: idem(opts.idempotencyKey),
-      json: { goal, ...(opts.projectId ? { project_id: opts.projectId } : {}), ...(opts.budget ? { budget: opts.budget } : {}) },
+      json: {
+        goal,
+        ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        ...(opts.budget ? { budget: opts.budget } : {}),
+        ...(opts.requirePlanApproval !== undefined ? { require_plan_approval: opts.requirePlanApproval } : {}),
+        ...(opts.criticModel !== undefined ? { critic_model: opts.criticModel } : {}),
+        ...(opts.verifyOutput !== undefined ? { verify_output: opts.verifyOutput } : {}),
+      },
     });
   }
   async waitForRun(id: number, opts: { timeoutMs?: number; pollMs?: number } = {}): Promise<WorkflowRun> {
@@ -316,7 +335,10 @@ class Workflows extends Resource {
 }
 
 class Goals extends Resource {
-  list() { return this.c.request<Goal[]>("GET", "/api/v1/proactive/goals"); }
+  /** One page, newest first; pass the last id as `beforeId` for the next page. */
+  list(opts: { beforeId?: number; limit?: number } = {}) {
+    return this.c.request<Goal[]>("GET", "/api/v1/proactive/goals", { params: { before_id: opts.beforeId, limit: opts.limit } });
+  }
   get(id: number) { return this.c.request<Goal>("GET", `/api/v1/proactive/goals/${id}`); }
   create(goal: GoalCreate) { return this.c.request<Goal>("POST", "/api/v1/proactive/goals", { json: goal }); }
   /** `pause`, `resume` or `cancel`. */
@@ -341,7 +363,7 @@ class Files extends Resource {
     });
   }
   get(id: number) { return this.c.request<PlatformFile>("GET", `/api/v1/files/${id}`); }
-  text(id: number) { return this.c.request<{ id: number; filename: string; status: string; text: string; truncated: boolean }>("GET", `/api/v1/files/${id}/text`); }
+  text(id: number) { return this.c.request<FileText>("GET", `/api/v1/files/${id}/text`); }
   async download(id: number): Promise<Uint8Array> {
     const res = await this.c.request<Response>("GET", `/api/v1/files/${id}/content`, { raw: true });
     return new Uint8Array(await res.arrayBuffer());
@@ -350,6 +372,6 @@ class Files extends Resource {
 }
 
 class Usage extends Resource {
-  summary() { return this.c.request<Record<string, unknown>>("GET", "/api/v1/usage/summary"); }
-  quota() { return this.c.request<Record<string, unknown>>("GET", "/api/v1/usage/quota"); }
+  summary() { return this.c.request<UsageSummary>("GET", "/api/v1/usage/summary"); }
+  quota() { return this.c.request<Quota>("GET", "/api/v1/usage/quota"); }
 }
