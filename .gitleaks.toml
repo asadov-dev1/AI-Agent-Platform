@@ -1,0 +1,29 @@
+# gitleaks configuration (used by the `secrets-scan` job in .github/workflows/ci.yml,
+# and by `gitleaks detect` run locally from the repository root).
+#
+# Everything below was reviewed by hand: the default rules flag only synthetic test
+# fixtures (redaction/sanitiser tests need secret-SHAPED strings, and the SDK
+# contract tests use a placeholder idempotency key) plus one commented-out, empty
+# template line. Nothing here allows a real credential. Allowlisting is by exact
+# literal, so a different secret in the same files is still detected.
+title = "AI-Agent-Platform"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Reviewed synthetic fixtures"
+# .env.example at the commit that introduced '# STRIPE_WEBHOOK_SECRET=' (empty value; the rule
+# matched the following line). Current .env.example has no finding.
+commits = ["851706ea04c7c6afd8be3ca8f54ffdbb088d8588"]
+regexes = [
+  '''idem_key_0123456789''',                                   # SDK contract tests: placeholder Idempotency-Key
+  '''sk-live-ABCDEFGHIJKLMNOPQRSTUVWX1234''',                   # extension verification: fake key that must be redacted
+  '''AKIAABCDEFGHIJKLMNOP''',                                   # redaction tests: AWS-shaped, not a key
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.abcdefghijklmnop''',                         # redaction tests: dummy JWT
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c''', # the public jwt.io example token
+  '''sk-or-v1-0123456789abcdef0123456789abcdef''',               # sanitiser test argument
+  '''sk-secret-123456''',                                        # tool-approval test argument
+  '''at-123456789''',                                           # marketplace test: fake OAuth response
+  '''k3Jx9mQ2vL8nR5tY7wZ1aB4cD6eF0gH3iJ5kL7mN9pQ''',            # production-config test: fake strong secret
+]
