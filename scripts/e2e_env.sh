@@ -12,15 +12,24 @@
 #
 # Used by scripts/e2e_stack.sh; see docs in that file.
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-_PGIP=$(docker inspect ai-agent-platform-postgres-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
-_RDIP=$(docker inspect ai-agent-platform-redis-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
-_PGUSER=$(grep '^POSTGRES_USER=' "$_ROOT/.env" | cut -d= -f2-)
-_PW=$(grep '^POSTGRES_PASSWORD=' "$_ROOT/.env" | cut -d= -f2-)
-_PWQ=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$_PW")
-export E2E_DB_NAME="aiagent_e2e"
-export DATABASE_URL="postgresql+asyncpg://${_PGUSER}:${_PWQ}@${_PGIP}:5432/${E2E_DB_NAME}"
-export REDIS_URL="redis://${_RDIP}:6379/12"
-export CELERY_BROKER_URL="redis://${_RDIP}:6379/13"
+if [[ "${E2E_EXTERNAL_SERVICES:-0}" == "1" ]]; then
+  # Hosted CI (or any caller with its own throwaway Postgres/Redis): the
+  # caller supplies DATABASE_URL, REDIS_URL and CELERY_BROKER_URL. The
+  # database must be named aiagent_e2e (checked below and in e2e_stack.sh).
+  : "${DATABASE_URL:?E2E_EXTERNAL_SERVICES=1 needs DATABASE_URL}" "${REDIS_URL:?needs REDIS_URL}" "${CELERY_BROKER_URL:?needs CELERY_BROKER_URL}"
+  case "${DATABASE_URL##*/}" in aiagent_e2e) ;; *) echo "refusing: DATABASE_URL must end in /aiagent_e2e" >&2; return 2 2>/dev/null || exit 2;; esac
+  export E2E_DB_NAME="aiagent_e2e"
+else
+  _PGIP=$(docker inspect ai-agent-platform-postgres-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+  _RDIP=$(docker inspect ai-agent-platform-redis-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+  _PGUSER=$(grep '^POSTGRES_USER=' "$_ROOT/.env" | cut -d= -f2-)
+  _PW=$(grep '^POSTGRES_PASSWORD=' "$_ROOT/.env" | cut -d= -f2-)
+  _PWQ=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$_PW")
+  export E2E_DB_NAME="aiagent_e2e"
+  export DATABASE_URL="postgresql+asyncpg://${_PGUSER}:${_PWQ}@${_PGIP}:5432/${E2E_DB_NAME}"
+  export REDIS_URL="redis://${_RDIP}:6379/12"
+  export CELERY_BROKER_URL="redis://${_RDIP}:6379/13"
+fi
 export FILE_STORAGE_BACKEND="local"
 export FILE_STORAGE_ROOT="$_ROOT/.e2e/files"
 export E2E_API_PORT="${E2E_API_PORT:-8110}"
@@ -42,4 +51,4 @@ if [[ "${E2E_REAL_LLM:-0}" != "1" ]]; then
   export OPENROUTER_API_KEY="e2e-stub-not-a-real-key"
   export EMBEDDING_API_KEY="e2e-stub-not-a-real-key"
 fi
-unset _ROOT _PGIP _RDIP _PGUSER _PW _PWQ
+unset _ROOT _PGIP _RDIP _PGUSER _PW _PWQ 2>/dev/null || true

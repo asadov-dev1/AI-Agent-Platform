@@ -34,7 +34,7 @@ cleanup() { docker logs desk-verify >"$W/container.log" 2>&1 || true; for p in "
 trap cleanup EXIT
 # isolated API + frontend
 ( . scripts/e2e_env.sh; export CORS_ALLOWED_ORIGINS=https://app.test:8443
-  exec .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8111 ) >"$W/api.log" 2>&1 & PIDS+=($!)
+  exec "${PYTHON:-.venv/bin/python}" -m uvicorn app.main:app --host 127.0.0.1 --port 8111 ) >"$W/api.log" 2>&1 & PIDS+=($!)
 [ -d "$FE/node_modules" ] || (cd "$FE" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1)
 ( cd "$FE" && exec node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3101 ) >"$W/fe.log" 2>&1 & PIDS+=($!)
 for _ in $(seq 90); do curl -fsS http://127.0.0.1:8111/health >/dev/null 2>&1 && curl -fsS http://127.0.0.1:3101/login -o /dev/null 2>&1 && break; sleep 1; done
@@ -54,7 +54,7 @@ socat OPENSSL-LISTEN:8444,cert=/w/tls/bundle.pem,verify=0,fork,reuseaddr TCP:127
 sleep 1
 hashes() { (cd /home/tester/.config && find . -type f \( -name Cookies -o -path '*Local Storage*' -o -name marker \) -exec sha256sum {} + | sort -k2); }
 launch() {
-  su tester -c "cd /tmp && xvfb-run -a -s '-screen 0 1280x800x24' ai-agent-platform-desktop --remote-debugging-port=9333 >/w/app.log 2>&1" &
+  su tester -c "cd /tmp && xvfb-run -a -s '-screen 0 1280x800x24' ai-agent-platform-desktop --remote-debugging-port=9333" >/w/app.log 2>&1 &
   APP=$!; sleep 1
 }
 stop() { pkill -TERM -u tester -f ai-agent-platform-desktop; for _ in $(seq 20); do pgrep -u tester -f ai-agent-platform-desktop >/dev/null || break; sleep 0.5; done; }
@@ -88,7 +88,7 @@ docker rm -f desk-verify >/dev/null 2>&1 || true
 # CAP_SYS_ADMIN and unconfined seccomp. The app itself still runs sandboxed
 # (nothing passes --no-sandbox; the result lines below check the cmdlines).
 docker run -d --name desk-verify --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --add-host app.test:127.0.0.1 --add-host api.test:127.0.0.1 \
-  -v "$W:/w" aiagent-desktop-verify:22.04-libs bash /w/inner.sh >/dev/null
+  -v "$W:/w" "${DESK_VERIFY_IMAGE:-ubuntu:22.04}" bash /w/inner.sh >/dev/null
 signin() { local n=$1; for _ in $(seq 120); do [ -f "$W/ready$n" ] && break; sleep 1; done
   node scripts/desktop_cdp_signin.mjs 9333 "$W/cred" | tee -a "$W/signin.log" | sed "s/^/SIGNIN$n /"; touch "$W/done$n"; }
 signin 1; signin 2
