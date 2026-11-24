@@ -51,7 +51,12 @@ test('deb postinst always makes chrome-sandbox setuid root', () => {
 // ---------------------------------------------------------------------------
 const { getConfig, validateConfiguration } = require('app-builder-lib/out/util/config/config');
 const { sanitizeFileName } = require('app-builder-lib/out/util/filename');
-const { DebugLogger } = require('builder-util');
+const { DebugLogger, log } = require('builder-util');
+
+// electron-builder logs to process.stdout ("• loaded configuration ..."). node:test children
+// speak to the runner over that same stdout, so stray writes intermittently corrupt its framing
+// ("Unable to deserialize cloned data"; seen in 1 of 6 runs). Send the logger to a null sink.
+log.stream = { write() { return true; } };
 
 const DISPLAY = 'AI Agent Platform';
 const LINUX_INSTALL_NAME = 'AI-Agent-Platform';

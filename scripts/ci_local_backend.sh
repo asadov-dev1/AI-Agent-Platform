@@ -37,6 +37,7 @@ done
 in_ci() {
   docker run --rm --network "$NET" -v "$PWD:/app:ro" -w /app \
     -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/app \
     -e ENVIRONMENT=development \
     -e APP_SECRET_KEY=ci-only-secret-not-used-anywhere-else-0123456789 \
     -e JWT_ALGORITHM=HS256 \
@@ -52,6 +53,9 @@ in_ci() {
 step "lint: ruff E9,F63,F7 (host ruff $(ruff --version))"
 ruff check --isolated --select E9,F63,F7 app tests scripts
 
+step "workflow files are consistent with the repository"
+in_ci python scripts/ci_verify_workflows.py
+
 step "shell scripts parse"
 for f in scripts/*.sh deploy/*.sh; do bash -n "$f"; done
 
@@ -64,5 +68,8 @@ in_ci sh -c 'alembic upgrade head && alembic check && alembic downgrade -4 && al
 
 step "tests"
 in_ci python -m pytest tests migration_tests -q -p no:cacheprovider -rs
+
+step "Python SDK, CLI and MCP tests"
+in_ci env PYTHONPATH=/app/sdks/python python -m pytest sdks/python/tests -q -p no:cacheprovider
 
 step "backend CI job reproduced: all steps exited 0"
