@@ -109,6 +109,17 @@ async def new_worker_session_context() -> AsyncIterator[AsyncSession]:
     engine construction path from init_engine()/get_session_factory(),
     which remain correct and unchanged for the FastAPI process.
     """
+    async with worker_session_factory() as factory:
+        async with factory() as session:
+            yield session
+
+
+@asynccontextmanager
+async def worker_session_factory() -> AsyncIterator[async_sessionmaker]:
+    """A session factory on a NullPool engine owned by the current
+    run_async() loop, for worker code that opens several sessions (e.g.
+    concurrently). Same loop-safety reasoning as
+    new_worker_session_context(); the engine is disposed on exit."""
     from sqlalchemy.pool import NullPool
 
     settings = get_settings()
@@ -116,9 +127,7 @@ async def new_worker_session_context() -> AsyncIterator[AsyncSession]:
     from app.database.query_monitor import install_query_monitor
 
     install_query_monitor(engine, settings.db_slow_query_ms)
-    factory = async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
     try:
-        async with factory() as session:
-            yield session
+        yield async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
     finally:
         await engine.dispose()

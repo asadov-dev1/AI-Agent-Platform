@@ -504,11 +504,22 @@ async def _attempt(session_factory, delivery_id: int, attempt: int, sender: Send
 
 
 async def deliver_due(sender: Sender | None = None, *, session_factory=None) -> int:
-    """Sends every due delivery once. Returns how many were attempted."""
-    from app.database.session import get_session_factory
+    """Sends every due delivery once. Returns how many were attempted.
 
+    Runs in a Celery run_async() loop: by default it uses a NullPool engine
+    owned by that loop, never the process-wide pooled engine (a pooled
+    asyncpg connection from an earlier task's loop fails with "attached to
+    a different loop")."""
+    if session_factory is None:
+        from app.database.session import worker_session_factory
+
+        async with worker_session_factory() as factory:
+            return await _deliver_due(sender, factory)
+    return await _deliver_due(sender, session_factory)
+
+
+async def _deliver_due(sender: Sender | None, factory) -> int:
     settings = get_settings()
-    factory = session_factory or get_session_factory()
     sender = sender or http_send
     async with factory() as session:
         claimed = await _claim_due(
@@ -528,10 +539,14 @@ async def deliver_due(sender: Sender | None = None, *, session_factory=None) -> 
 
 
 async def purge_old_deliveries(session_factory=None) -> int:
-    from app.database.session import get_session_factory
+    """Celery task body; defaults to a loop-owned NullPool engine (see deliver_due)."""
+    if session_factory is None:
+        from app.database.session import worker_session_factory
 
+        async with worker_session_factory() as factory:
+            return await purge_old_deliveries(factory)
     cutoff = datetime.now(timezone.utc) - timedelta(days=get_settings().webhook_delivery_retention_days)
-    async with (session_factory or get_session_factory())() as session:
+    async with session_factory() as session:
         result = await session.execute(
             delete(WebhookDelivery).where(
                 WebhookDelivery.status != "pending", WebhookDelivery.created_at < cutoff
