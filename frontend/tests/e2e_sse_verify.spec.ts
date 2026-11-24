@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { watchPage } from './e2e-diagnostics';
 
 test.describe('SSE E2E verification', () => {
   const TEST_USERNAME = `e2e_verify_${Date.now()}`;
@@ -27,6 +28,7 @@ test.describe('SSE E2E verification', () => {
   }
 
   test('SSE message_update delivery and reload dedup', async ({ page }) => {
+    const watch = watchPage(page);
     const errors: string[] = [];
     page.on('console', msg => {
       if (msg.type() === 'error') errors.push(`CONSOLE: ${msg.text()}`);
@@ -98,5 +100,6 @@ test.describe('SSE E2E verification', () => {
     // 12. No duplicate errors
     const duplicateErrors = errors.filter(e => e.toLowerCase().includes('duplicate'));
     expect(duplicateErrors.length).toBe(0);
+    watch.assertClean();
   });
 });

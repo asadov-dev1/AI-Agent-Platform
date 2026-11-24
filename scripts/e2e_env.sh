@@ -31,4 +31,15 @@ export CORS_ALLOWED_ORIGINS="http://localhost:${PLAYWRIGHT_PORT}"
 # higher ceiling; the live/production value is untouched.
 export RATE_LIMIT_LOGIN_PER_MINUTE=60
 export E2E_API_URL="http://127.0.0.1:${E2E_API_PORT}"
+# LLM provider: a deterministic loopback stub (scripts/e2e_llm_stub.py) by
+# default, so no prompt and no real API key leaves the host and the run
+# needs no secrets (hosted CI). E2E_REAL_LLM=1 keeps the provider and key
+# from .env for an explicit, paid provider check.
+export E2E_LLM_STUB_PORT="${E2E_LLM_STUB_PORT:-8119}"
+if [[ "${E2E_REAL_LLM:-0}" != "1" ]]; then
+  export OPENROUTER_BASE_URL="http://127.0.0.1:${E2E_LLM_STUB_PORT}/v1/chat/completions"
+  export EMBEDDING_BASE_URL="http://127.0.0.1:${E2E_LLM_STUB_PORT}/v1/embeddings"
+  export OPENROUTER_API_KEY="e2e-stub-not-a-real-key"
+  export EMBEDDING_API_KEY="e2e-stub-not-a-real-key"
+fi
 unset _ROOT _PGIP _RDIP _PGUSER _PW _PWQ

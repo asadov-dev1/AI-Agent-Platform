@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { watchPage } from './e2e-diagnostics';
 
 /**
  * Live end-to-end check of durable execution history and live progress.
@@ -16,6 +17,7 @@ test.describe('Execution progress E2E', () => {
   const labels = (page: Page) => page.locator('.execution-timeline .execution-step-label').allTextContents();
 
   test('timeline shows live tool progress, survives a dropped connection, and reloads from history', async ({ page, context }) => {
+    const watch = watchPage(page);
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
 
@@ -69,5 +71,6 @@ test.describe('Execution progress E2E', () => {
 
     await page.screenshot({ path: 'test-results/execution-progress-timeline.png', fullPage: true });
     expect(pageErrors).toEqual([]);
+    watch.assertClean();
   });
 });

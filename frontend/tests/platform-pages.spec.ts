@@ -1,10 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { watchPage } from './e2e-diagnostics';
 
 // Real-browser verification of the platform pages against the running API
 // (NEXT_PUBLIC_API_URL): hydration is clean, every page renders for a
 // signed-in user, the admin page is withheld from non-admins, and a file
 // can be uploaded and its extracted text read back.
 test('platform pages render without hydration errors; upload round-trip works', async ({ page }) => {
+  const watch = watchPage(page);
   const problems: string[] = [];
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(e.message));
@@ -59,4 +61,5 @@ test('platform pages render without hydration errors; upload round-trip works', 
 
   const hydration = problems.filter((p) => /hydrat/i.test(p));
   expect(hydration).toEqual([]);
+  watch.assertClean();
 });

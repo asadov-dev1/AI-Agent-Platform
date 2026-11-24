@@ -36,6 +36,15 @@ up() {
     "psql -U \"\$POSTGRES_USER\" -d postgres -Atc \"select 1 from pg_database where datname='$E2E_DB_NAME'\" | grep -q 1 \
      || createdb -U \"\$POSTGRES_USER\" $E2E_DB_NAME"
   .venv/bin/alembic upgrade head
+  if [[ "${E2E_REAL_LLM:-0}" != "1" ]]; then
+    if ss -ltn "( sport = :$E2E_LLM_STUB_PORT )" | grep -q LISTEN && ! _alive llmstub; then
+      echo "port $E2E_LLM_STUB_PORT is in use by another process; set E2E_LLM_STUB_PORT" >&2; exit 1
+    fi
+    _alive llmstub || { E2E_LLM_STUB_TOOL_DELAY="${E2E_LLM_STUB_TOOL_DELAY:-15}" nohup .venv/bin/python scripts/e2e_llm_stub.py --port "$E2E_LLM_STUB_PORT" \
+        >"$RUN/llmstub.log" 2>&1 & echo $! >"$RUN/llmstub.pid"; }
+    for _ in $(seq 20); do curl -fsS "http://127.0.0.1:$E2E_LLM_STUB_PORT/health" >/dev/null 2>&1 && break; sleep 0.5; done
+    curl -fsS "http://127.0.0.1:$E2E_LLM_STUB_PORT/health" >/dev/null || { echo "LLM stub did not start; see $RUN/llmstub.log" >&2; exit 1; }
+  fi
   _alive api || { nohup .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port "$E2E_API_PORT" \
       >"$RUN/api.log" 2>&1 & echo $! >"$RUN/api.pid"; }
   _alive worker || { nohup .venv/bin/python -m celery -A app.workers.celery_app.celery_app worker \
@@ -50,7 +59,7 @@ up() {
 }
 
 down() {
-  for p in beat worker api; do
+  for p in beat worker api llmstub; do
     if _alive "$p"; then kill "$(cat "$RUN/$p.pid")"; echo "stopped $p"; fi
     rm -f "$RUN/$p.pid"
   done
@@ -58,6 +67,6 @@ down() {
 
 seed() { .venv/bin/python scripts/e2e_seed_marketplace.py; }
 
-status() { for p in api worker beat; do _alive "$p" && echo "$p running" || echo "$p stopped"; done; }
+status() { for p in api worker beat llmstub; do _alive "$p" && echo "$p running" || echo "$p stopped"; done; }
 
 "${1:-status}"
