@@ -68,3 +68,23 @@ SECURITY_EVENTS = Counter(
     "aiagent_security_events_total", "Security-relevant events observed in this process", ["event"],
     registry=OPS_REGISTRY,
 )
+# Execution-event retention (app/services/execution_event_retention.py).
+EVENT_RETENTION_ROWS = Counter(
+    "aiagent_execution_event_retention_rows_total",
+    "Execution-event rows processed by retention", ["action"],  # archived | compacted
+    registry=OPS_REGISTRY,
+)
+EVENT_RETENTION_FAILURES = Counter(
+    "aiagent_execution_event_retention_failures_total",
+    "Retention batches (or backlog probes) that failed and were rolled back", ["phase"],
+    registry=OPS_REGISTRY,
+)
+EVENT_RETENTION_DURATION = Histogram(
+    "aiagent_execution_event_retention_pass_duration_seconds", "Retention pass runtime",
+    buckets=_LATENCY, registry=OPS_REGISTRY,
+)
+EVENT_RETENTION_BACKLOG = Gauge(
+    "aiagent_execution_event_retention_backlog",
+    "Terminal executions due for retention at the end of the last pass", ["phase"],
+    registry=OPS_REGISTRY,
+)

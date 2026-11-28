@@ -54,3 +54,8 @@ def test_explicit_approval_marker_downgrades_to_warning(tmp_path):
 def test_current_head_migration_is_clean():
     head = sorted(gate.VERSIONS.glob("c2a4e6f8b1d3*.py"))
     assert head and gate.screen(head[0])[0] == []
+
+
+def test_event_retention_migration_is_clean():
+    head = sorted(gate.VERSIONS.glob("b3d5f7a9c1e4*.py"))
+    assert head and gate.screen(head[0])[0] == []

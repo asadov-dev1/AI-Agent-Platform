@@ -280,6 +280,46 @@ failure handling, so its execution would stay `running` and its message
   not run (same dependency as the outbox poller).
 - Sandbox executions are NOT covered by this mechanism.
 
+### Execution-event retention and archive
+
+`execution_events` (the durable log behind SSE, stream resume, history and
+orchestration resume) is bounded by `app.workers.tasks.retain_execution_events`
+(Beat entry `retain-execution-events`, `control` queue, every
+`EXECUTION_EVENT_RETENTION_INTERVAL_SECONDS`, default 300).
+Logic: `app/services/execution_event_retention.py`.
+
+- **Eligible:** only executions in `completed`/`failed`/`cancelled` (no code
+  path reopens one; recovery acts on open executions only), judged by
+  `completed_at`. Pending/running executions are never touched at any age.
+- **Compaction:** after `EXECUTION_EVENT_DELTA_RETENTION_HOURS` (24) the
+  `reply_delta` rows are deleted. Measured as the dominant event type (one
+  row per 100 ms streaming flush); fully superseded by the message row and
+  `message_update`. Marker: `executions.events_compacted_at`.
+- **Archive:** after `EXECUTION_EVENT_ARCHIVE_AFTER_DAYS` (30, must be >= the
+  delta window) every remaining event moves to `execution_events_archive`
+  (event_id, sequence, created_at unchanged). Marker:
+  `executions.events_archived_at`. `ExecutionEventRepository` reads the
+  union of both tables, so `GET /api/v1/executions/{id}/events`, SSE replay
+  and resume return archived history unchanged. Archived rows are kept until
+  the conversation/user is deleted (FK cascade); there is no archive purge.
+- **Safety:** one transaction per batch of `EXECUTION_EVENT_RETENTION_BATCH_SIZE`
+  (200) executions, locked `FOR UPDATE SKIP LOCKED` (conflicts with the
+  event-append lock, so concurrent writers are never lost; busy rows wait for
+  the next pass; concurrent passes take disjoint batches). At most
+  `EXECUTION_EVENT_RETENTION_MAX_BATCHES` (20) per tick. Interrupted batches
+  roll back whole; the markers make re-runs idempotent.
+- **Monitoring:** worker metrics
+  `aiagent_execution_event_retention_rows_total{action=archived|compacted}`,
+  `..._failures_total{phase}`, `..._pass_duration_seconds`,
+  `..._backlog{phase=compact|archive}` (a backlog that keeps growing means
+  the task is not keeping up or not running); log `execution_event_retention_pass`
+  per pass, `execution_event_retention_batch_failed` on errors.
+- **Disk:** deleted rows free space for reuse by autovacuum; the hot table's
+  file does not shrink without `VACUUM FULL`/`pg_repack` (operator decision).
+- **First run after deploy** works through the existing history at
+  20 x 200 executions per tick (bench: ~19 ms per batch).
+- `EXECUTION_EVENT_RETENTION_ENABLED=false` disables it.
+
 ### Usage cost and `MODEL_PRICING`
 
 `usage_records.cost_usd` is computed in the worker from `MODEL_PRICING`, a

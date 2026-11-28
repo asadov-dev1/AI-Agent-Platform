@@ -55,6 +55,17 @@ celery_app.conf.update(
                 "expires": settings.execution_recovery_interval_seconds * 2,
             },
         },
+        # Execution-event compaction + archiving
+        # (app/services/execution_event_retention.py). Bounded per tick and
+        # resumable; stale ticks are dropped, the next does the same work.
+        "retain-execution-events": {
+            "task": "app.workers.tasks.retain_execution_events",
+            "schedule": settings.execution_event_retention_interval_seconds,
+            "options": {
+                "queue": settings.queue_control,
+                "expires": settings.execution_event_retention_interval_seconds * 2,
+            },
+        },
         # Stale background-job reaper (app/workers/jobs.py).
         "recover-stale-jobs": {
             "task": "app.workers.tasks.recover_stale_jobs",

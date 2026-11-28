@@ -1,18 +1,39 @@
 from typing import Mapping, Optional
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.cache.event_notifier import note_conversation
 from app.core.event_payload_sanitizer import sanitize_event_payload
-from app.domain.conversations.models import Execution, ExecutionEvent
+from app.domain.conversations.models import (
+    Execution,
+    ExecutionEvent,
+    ExecutionEventArchive,
+)
 
 # append() serializes on the execution row, so it only ever loses the race
 # for a sequence to a writer that does not go through append() (an
 # explicit-sequence add_idempotent). This bounds how often it re-reads
 # the next sequence in that case.
 _APPEND_MAX_ATTEMPTS = 5
+
+_EVENT_COLUMNS = ("event_id", "execution_id", "sequence", "event_type", "payload", "created_at")
+
+
+def _event_log():
+    """The complete event log: live rows UNION ALL archived rows, mapped
+    onto ExecutionEvent so callers cannot tell them apart. Archiving moves
+    an execution's rows atomically and keeps event_id/sequence, so the two
+    halves never overlap. PostgreSQL pushes each WHERE down into both
+    branches, so an unarchived execution costs one extra (empty) index
+    probe on the archive's (execution_id, sequence) key."""
+    log = union_all(
+        select(*(getattr(ExecutionEvent, c) for c in _EVENT_COLUMNS)),
+        select(*(getattr(ExecutionEventArchive, c) for c in _EVENT_COLUMNS)),
+    ).subquery("execution_event_log")
+    return aliased(ExecutionEvent, log, adapt_on_names=True)
 
 class ExecutionEventRepository:
     """Persistence for the ordered, durable event log of an execution.
@@ -44,18 +65,28 @@ class ExecutionEventRepository:
         same row the worker's claim / the reaper already lock in the
         same transaction, so it adds no new lock ordering.
         """
-        conversation_id = (
+        locked = (
             await self._session.execute(
-                select(Execution.conversation_id)
+                select(Execution.conversation_id, Execution.events_archived_at)
                 .where(Execution.id == execution_id)
                 .with_for_update(key_share=True)
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
+        conversation_id = locked.conversation_id if locked else None
         next_sequence = (
             select(func.coalesce(func.max(ExecutionEvent.sequence), 0) + 1)
             .where(ExecutionEvent.execution_id == execution_id)
             .scalar_subquery()
         )
+        if locked is not None and locked.events_archived_at is not None:
+            # A (very) late write to an archived execution continues after
+            # the archived sequences instead of reusing number 1.
+            log = _event_log()
+            next_sequence = (
+                select(func.coalesce(func.max(log.sequence), 0) + 1)
+                .where(log.execution_id == execution_id)
+                .scalar_subquery()
+            )
         stmt = (
             pg_insert(ExecutionEvent)
             .values(
@@ -137,18 +168,20 @@ class ExecutionEventRepository:
     async def get_by_execution_and_sequence(
         self, execution_id: int, sequence: int
     ) -> Optional[ExecutionEvent]:
+        ev = _event_log()
         result = await self._session.execute(
-            select(ExecutionEvent).where(
-                ExecutionEvent.execution_id == execution_id,
-                ExecutionEvent.sequence == sequence,
+            select(ev).where(
+                ev.execution_id == execution_id,
+                ev.sequence == sequence,
             )
         )
         return result.scalar_one_or_none()
 
     async def get_max_sequence(self, execution_id: int) -> int:
+        ev = _event_log()
         result = await self._session.execute(
-            select(func.coalesce(func.max(ExecutionEvent.sequence), 0)).where(
-                ExecutionEvent.execution_id == execution_id
+            select(func.coalesce(func.max(ev.sequence), 0)).where(
+                ev.execution_id == execution_id
             )
         )
         return result.scalar_one()
@@ -156,42 +189,46 @@ class ExecutionEventRepository:
     async def get_events_after_sequence(
         self, execution_id: int, sequence: int, limit: int = 100
     ) -> list[ExecutionEvent]:
+        ev = _event_log()
         result = await self._session.execute(
-            select(ExecutionEvent)
+            select(ev)
             .where(
-                ExecutionEvent.execution_id == execution_id,
-                ExecutionEvent.sequence > sequence,
+                ev.execution_id == execution_id,
+                ev.sequence > sequence,
             )
-            .order_by(ExecutionEvent.sequence.asc())
+            .order_by(ev.sequence.asc())
             .limit(limit)
         )
         return list(result.scalars().all())
 
     async def get_all_events(self, execution_id: int) -> list[ExecutionEvent]:
+        ev = _event_log()
         result = await self._session.execute(
-            select(ExecutionEvent)
-            .where(ExecutionEvent.execution_id == execution_id)
-            .order_by(ExecutionEvent.sequence.asc())
+            select(ev)
+            .where(ev.execution_id == execution_id)
+            .order_by(ev.sequence.asc())
         )
         return list(result.scalars().all())
 
     async def get_events_by_type(
         self, execution_id: int, event_type: str
     ) -> list[ExecutionEvent]:
+        ev = _event_log()
         result = await self._session.execute(
-            select(ExecutionEvent)
+            select(ev)
             .where(
-                ExecutionEvent.execution_id == execution_id,
-                ExecutionEvent.event_type == event_type,
+                ev.execution_id == execution_id,
+                ev.event_type == event_type,
             )
-            .order_by(ExecutionEvent.sequence.asc())
+            .order_by(ev.sequence.asc())
         )
         return list(result.scalars().all())
 
     async def count_events(self, execution_id: int) -> int:
+        ev = _event_log()
         result = await self._session.execute(
-            select(func.count(ExecutionEvent.event_id)).where(
-                ExecutionEvent.execution_id == execution_id
+            select(func.count(ev.event_id)).where(
+                ev.execution_id == execution_id
             )
         )
         return result.scalar_one()
@@ -203,15 +240,16 @@ class ExecutionEventRepository:
         the execution belongs to user_id. Ownership is part of the query
         (IDOR guard), so there is no way to read another user's events
         through this method even if a caller skips its own check."""
+        ev = _event_log()
         result = await self._session.execute(
-            select(ExecutionEvent)
-            .join(Execution, Execution.id == ExecutionEvent.execution_id)
+            select(ev)
+            .join(Execution, Execution.id == ev.execution_id)
             .where(
-                ExecutionEvent.execution_id == execution_id,
+                ev.execution_id == execution_id,
                 Execution.user_id == user_id,
-                ExecutionEvent.sequence > after_sequence,
+                ev.sequence > after_sequence,
             )
-            .order_by(ExecutionEvent.sequence.asc())
+            .order_by(ev.sequence.asc())
             .limit(limit)
         )
         return list(result.scalars().all())
@@ -224,22 +262,23 @@ class ExecutionEventRepository:
         ``limit``. The caller is responsible for only passing execution
         ids it has already authorized (see
         ExecutionRepository.list_for_stream)."""
+        ev = _event_log()
         if not cursors:
             return []
         result = await self._session.execute(
-            select(ExecutionEvent)
+            select(ev)
             .where(
                 or_(
                     *(
                         and_(
-                            ExecutionEvent.execution_id == execution_id,
-                            ExecutionEvent.sequence > sequence,
+                            ev.execution_id == execution_id,
+                            ev.sequence > sequence,
                         )
                         for execution_id, sequence in cursors.items()
                     )
                 )
             )
-            .order_by(ExecutionEvent.execution_id.asc(), ExecutionEvent.sequence.asc())
+            .order_by(ev.execution_id.asc(), ev.sequence.asc())
             .limit(limit)
         )
         return list(result.scalars().all())

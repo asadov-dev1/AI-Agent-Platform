@@ -313,6 +313,34 @@ class Settings(BaseSettings):
     execution_recovery_interval_seconds: float = Field(default=30.0, gt=0)
     execution_recovery_batch_size: int = Field(default=50, gt=0)
 
+    # Execution-event retention (app/services/execution_event_retention.py).
+    # Only TERMINAL executions (completed/failed/cancelled; never reopened)
+    # whose completed_at is older than the window are touched, and each
+    # execution is processed atomically under its row lock.
+    #   * compaction: after execution_event_delta_retention_hours the
+    #     ``reply_delta`` rows are deleted -- the reply is stored on the
+    #     message and in ``message_update``, which always supersede them.
+    #   * archiving: after execution_event_archive_after_days the remaining
+    #     events move to execution_events_archive (read back transparently).
+    # Archived events are kept until their conversation/user is deleted.
+    execution_event_retention_enabled: bool = True
+    execution_event_delta_retention_hours: float = Field(default=24.0, ge=1)
+    execution_event_archive_after_days: float = Field(default=30.0, ge=1)
+    execution_event_retention_interval_seconds: float = Field(default=300.0, gt=0)
+    # Executions per transaction, and at most this many batches per tick
+    # (the next tick resumes; nothing is lost by stopping early).
+    execution_event_retention_batch_size: int = Field(default=200, ge=1, le=5000)
+    execution_event_retention_max_batches: int = Field(default=20, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def _event_archive_after_compaction(self) -> "Settings":
+        if self.execution_event_archive_after_days * 24 < self.execution_event_delta_retention_hours:
+            raise ValueError(
+                "EXECUTION_EVENT_ARCHIVE_AFTER_DAYS must not be shorter than "
+                "EXECUTION_EVENT_DELTA_RETENTION_HOURS"
+            )
+        return self
+
     # Transactional outbox poller. A dedicated Celery Beat process runs
     # process_outbox on this interval; the batch bounds how many rows one
     # tick can lock/publish so a backlog never blocks a single cycle.

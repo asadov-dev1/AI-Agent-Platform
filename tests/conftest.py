@@ -114,6 +114,7 @@ _TEST_TABLES = (
     "sandbox_events",
     "sandboxes",
     "outbox",
+    "execution_events_archive",
     "execution_events",
     "execution_metrics",
     "task_analyses",

@@ -1100,6 +1100,109 @@ Gates (this checkpoint):
 - `scripts/ci_local_backend.sh` (3.12): 1815 passed, 40 skipped (Docker-CLI tests), exit 0
 - `cd frontend && npx vitest run`: 187 passed; `npx tsc --noEmit`: exit 0
 
+## 21. Execution-event retention and archive (2026-11-28)
+
+Scope: bound `execution_events` without weakening live progress, stream
+resume, history or orchestration resume. Code:
+`app/services/execution_event_retention.py`, union reads in
+`app/repositories/execution_event_repository.py`, Celery task
+`retain_execution_events` (Beat `retain-execution-events`), migration
+`b3d5f7a9c1e4`. Operator docs: DEPLOYMENT.md, "Execution-event retention
+and archive".
+
+Measurement (before deciding policy):
+- `aiagent_e2e` (stub LLM, 374 completed executions, read-only queries):
+  3,785 events; `reply_delta` 1,127 (30%), each lifecycle type 374, tool
+  events 10. Avg 8.1 events/execution, max 13. The live DB was not queried.
+- With real replies the share is far higher: one `reply_delta` per
+  100 ms flush (`LLM_STREAM_FLUSH_INTERVAL_MS`), i.e. ~10 rows/s while a
+  reply streams, against ~6 lifecycle rows per execution. This is an
+  estimate from the code path, not a production measurement.
+- Terminal `reply_delta` rows are redundant: the reply is on the message
+  row and in `message_update`, which the frontend uses in place of streamed
+  text (`frontend/src/lib/sse/reply-stream.ts`).
+
+Policy: (1) after 24 h, delete `reply_delta` rows of terminal executions;
+(2) after 30 days, move every remaining event of terminal executions into
+`execution_events_archive`, keeping event_id, sequence and created_at. Only
+`completed/failed/cancelled` executions qualify. No code path reopens one,
+and recovery acts only on open executions. Pending/running executions are
+never touched at any age. Archived rows are kept until conversation/user
+deletion (FK cascade).
+
+Guarantees and how they are kept:
+- Readers (history API, SSE poll/replay, `get_max_sequence`,
+  orchestration `_persisted_contributions`) read `execution_events UNION
+  ALL execution_events_archive`. An execution moves atomically, so the two
+  halves never overlap.
+- Each batch is one transaction. Rows are locked `FOR UPDATE SKIP LOCKED`
+  with eligibility re-checked under the lock. Events are moved with
+  `DELETE ... RETURNING` feeding `INSERT` in a single statement, then the
+  marker is set. This lock conflicts with the append lock and with the FK
+  check of event inserts, so a writer is never lost. A busy execution
+  waits for the next pass, and concurrent passes take disjoint batches.
+- `append()` on an archived execution continues after the archived max
+  sequence, so there are no duplicate sequences.
+- Interruption rolls back the whole batch. Markers make every pass
+  idempotent and resumable.
+
+Migration `b3d5f7a9c1e4` (revises `a7c3e9d1f5b2`): new table (PK event_id,
+UNIQUE (execution_id, sequence), FK to executions ON DELETE CASCADE),
+two nullable columns on executions (metadata-only), and two partial indexes
+on `executions.completed_at` built CONCURRENTLY. No data is moved by the
+migration. Downgrade first moves archived rows back into `execution_events`,
+then drops the new objects. Compacted deltas are not restored, by policy.
+`scripts/migration_gate.py`: ok. Compatibility: until something is archived,
+old and new versions see identical logs. After that, roll back with
+`alembic downgrade`, not by running the old image against the upgraded
+schema. The migration was applied only to `aiagent_test` and to throwaway
+databases, never to the live database.
+
+Bench (`scripts/bench_event_retention.py`, throwaway DB, 5,000 finished
+executions over 90 days × 56 events + 200 running; 291,200 rows):
+- one pass: 247,200 deltas compacted, 19,998 rows archived (3,333
+  executions), 26 batches, 0.49 s (~550k rows/s, ~19 ms per 200-execution
+  batch); second pass: 0 batches.
+- hot table 291,200 → 24,002 rows (file size unchanged until autovacuum
+  reuse / `VACUUM FULL`); archive 4.9 MB.
+- SSE poll (10 open executions), raw SQL p50/p95: live-only 0.20/0.52 ms,
+  union 0.21/0.49 ms; the plan adds one empty index probe on the archive.
+  History page of an archived execution after archiving: p50 0.96 ms
+  (repository call).
+
+Tests: `tests/integration/test_execution_event_retention.py` (15, real
+PostgreSQL): open/recent untouched, compaction + idempotence, verbatim
+archive + every repository read, history API + IDOR 404, SSE reconnect
+replay of archived executions, orchestration resume from archived
+contributions, late append sequence, cascade, batch limits/resume, 4
+concurrent passes, mid-batch crash rollback, concurrent uncommitted writer
+(skipped, not blocked, event survives), disabled no-op, Celery task, config
+validation. Mutation check: with the archive half of the union disabled,
+8 of them fail. `migration_tests/test_execution_event_archive_migration.py`:
+real upgrade/downgrade/upgrade on a throwaway DB, checking columns, index
+validity/predicates, constraints, untouched existing rows and verbatim
+restore on downgrade.
+
+Gates:
+- `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider` (3.14): 1872 passed, exit 0
+- `scripts/ci_local_backend.sh` (3.12): 1832 passed, 40 skipped (Docker-CLI tests), lint + migration gate ok, exit 0
+- `cd frontend && npx vitest run`: 187 passed, exit 0; `npx tsc --noEmit`: exit 0
+- Playwright not run: no frontend change, and the API responses are
+  unchanged (only `reply_delta` rows, which the timeline never shows,
+  disappear from executions finished more than 24 h ago).
+
+Limitations:
+- No archive purge: archived events grow until the conversation/user is
+  deleted. A time-based archive expiry needs an audit/legal decision.
+- Disk is not returned to the OS without `VACUUM FULL`/`pg_repack`
+  (operator decision, takes locks).
+- Volume share in production is estimated from the code path, not measured
+  on live data.
+- Not deployed. The first run after deploy works through existing history
+  at most 4,000 executions per 5-minute tick (defaults).
+- An OLD image running against an upgraded DB will not see archived
+  events.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
@@ -1113,6 +1216,7 @@ scripts/e2e_stack.sh up && scripts/e2e_stack.sh seed
   .venv/bin/python scripts/sdk_reconnect_check.py http://127.0.0.1:8110
 scripts/e2e_stack.sh down
 scripts/ci_local_backend.sh                          # ci.yml backend job on 3.12
+.venv/bin/python scripts/bench_event_retention.py    # with scripts/testenv.sh; throwaway DB
 scripts/ci_docker_tests.sh                           # ci.yml docker-tests job
 python scripts/dependency_report.py --fail-on high   # pip-audit + npm audit on the locks
 node extension/scripts/verify_chrome.mjs http://127.0.0.1:8110          # stack up

@@ -1742,6 +1742,27 @@ def recover_stale_executions(self: Task, limit: int | None = None) -> dict[str, 
 
 
 @celery_app.task(
+    name="app.workers.tasks.retain_execution_events",
+    bind=True,
+)
+def retain_execution_events(self: Task, max_batches: int | None = None) -> dict:
+    """Periodic execution-event compaction and archiving (Celery Beat).
+    All logic lives in app/services/execution_event_retention.py."""
+    from app.database.session import worker_session_factory
+    from app.services.execution_event_retention import run_retention_pass
+
+    async def run():
+        async with worker_session_factory() as factory:
+            return await run_retention_pass(factory, get_settings(), max_batches=max_batches)
+
+    token = request_id_var.set("execution-event-retention")
+    try:
+        return run_async(run).as_dict()
+    finally:
+        request_id_var.reset(token)
+
+
+@celery_app.task(
     name="app.workers.tasks.reap_orphan_sandboxes",
     bind=True,
 )

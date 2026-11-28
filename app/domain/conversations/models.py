@@ -155,6 +155,24 @@ class Execution(Base):
         # range scans on id with no sort.
         Index("ix_executions_user_id_id", "user_id", "id"),
         Index("ix_executions_conversation_id_id", "conversation_id", "id"),
+        # Event-retention work queues (app/services/execution_event_retention.py):
+        # terminal executions whose events were not yet compacted / archived,
+        # oldest first. Rows leave each index once processed, so both stay
+        # proportional to the retention backlog, not to all history.
+        Index(
+            "ix_executions_events_compaction_due",
+            "completed_at",
+            postgresql_where=text(
+                "status IN ('completed','failed','cancelled') AND events_compacted_at IS NULL"
+            ),
+        ),
+        Index(
+            "ix_executions_events_archive_due",
+            "completed_at",
+            postgresql_where=text(
+                "status IN ('completed','failed','cancelled') AND events_archived_at IS NULL"
+            ),
+        ),
     )
 
     id: Mapped[int] = mapped_column(
@@ -197,6 +215,17 @@ class Execution(Base):
         nullable=False, default=0, server_default="0"
     )
 
+    # Event retention markers (app/services/execution_event_retention.py),
+    # set in the same transaction that compacted / archived the events.
+    # events_archived_at set means the execution's events were moved to
+    # execution_events_archive; readers union both tables either way.
+    events_compacted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    events_archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     message = relationship("Message", back_populates="execution", uselist=False)
 
 
@@ -219,6 +248,42 @@ class ExecutionEvent(Base):
     event_type: Mapped[str] = mapped_column(String(32), nullable=False)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class ExecutionEventArchive(Base):
+    """Cold storage for the events of long-finished executions.
+
+    Same rows as ``execution_events`` (event_id, sequence and created_at
+    are kept verbatim), moved here one whole execution at a time by
+    app/services/execution_event_retention.py. It is not a second event
+    system: nothing writes here except that move, and every reader of an
+    execution's event log (ExecutionEventRepository) reads the union of
+    both tables, so archived history looks exactly as it did before.
+
+    No event_type CHECK: rows only arrive from execution_events, which
+    enforces it, and repeating it would make every new event type a
+    two-table migration.
+    """
+
+    __tablename__ = "execution_events_archive"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_id", "sequence", name="uq_execution_events_archive_execution_id_sequence"
+        ),
+    )
+
+    event_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    execution_id: Mapped[int] = mapped_column(
+        ForeignKey("executions.id", ondelete="CASCADE"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    archived_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
