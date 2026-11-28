@@ -24,6 +24,18 @@ class OutboxRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
+    def _hint_dispatch(self, task_type: str) -> None:
+        """Dispatch the new row right after commit instead of at the next
+        Beat tick (app/workers/queue.py, schedule_dispatch_after_commit).
+        Chat rows are skipped: ChatService sends the same hint itself
+        after its commit (one hint per send, see ee58115). The row stays
+        the durable hand-off; Beat still dispatches it if the hint fails."""
+        if task_type == "chat":
+            return
+        from app.workers.queue import schedule_dispatch_after_commit
+
+        schedule_dispatch_after_commit(self._session)
+
     async def add(
         self,
         task_type: str,
@@ -46,6 +58,7 @@ class OutboxRepository:
         )
         self._session.add(outbox)
         await self._session.flush()
+        self._hint_dispatch(task_type)
         return outbox
 
     async def add_idempotent(
@@ -84,7 +97,10 @@ class OutboxRepository:
             )
         )
         result = await self._session.execute(stmt)
-        return result.rowcount == 1
+        if result.rowcount == 1:
+            self._hint_dispatch(task_type)
+            return True
+        return False
 
     async def get_pending(self, limit: int = 100) -> list[Outbox]:
         result = await self._session.execute(

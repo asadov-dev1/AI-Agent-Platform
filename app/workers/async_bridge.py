@@ -52,4 +52,9 @@ async def _with_delivery_drain(coro_factory: Callable[[], Awaitable[T]]) -> T:
             finally:
                 from app.cache import event_notifier
 
-                await event_notifier.drain()
+                from app.workers import queue as dispatch_queue
+
+                try:
+                    await event_notifier.drain()
+                finally:
+                    await dispatch_queue.drain()

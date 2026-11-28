@@ -6,6 +6,8 @@ would need to change -- ChatService is untouched.
 """
 import asyncio
 
+from sqlalchemy import event
+
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.workers.celery_app import celery_app
@@ -56,6 +58,61 @@ async def request_outbox_dispatch() -> bool:
             extra={"error_type": type(exc).__name__},
         )
         return False
+
+
+_HINT_PENDING_KEY = "outbox_dispatch_hint_pending"
+_HINT_HOOKED_KEY = "outbox_dispatch_hint_hooked"
+_hint_tasks: set[asyncio.Task] = set()
+
+
+def schedule_dispatch_after_commit(session) -> None:
+    """Sends request_outbox_dispatch() once the session's current
+    transaction commits (never on rollback): the same hint ChatService
+    sends explicitly, for every other producer of outbox rows (sandbox,
+    code execution, browser, marketplace tools, background jobs).
+
+    Called by OutboxRepository when it adds a row, so no producer can
+    forget it, and a hint can never run before its row is durable. One
+    hint per commit, however many rows it added. Fire-and-forget: the
+    commit never waits for the broker (the hint is also capped at
+    DISPATCH_HINT_TIMEOUT_SECONDS and never raises). ``drain`` gives a
+    worker loop's hints a bounded chance to finish before teardown.
+    """
+    sync_session = getattr(session, "sync_session", session)
+    if not sync_session.info.get(_HINT_HOOKED_KEY):
+        sync_session.info[_HINT_HOOKED_KEY] = True
+        event.listen(sync_session, "after_commit", _hint_after_commit)
+        event.listen(sync_session, "after_rollback", _hint_after_rollback)
+    sync_session.info[_HINT_PENDING_KEY] = True
+
+
+def _hint_after_rollback(sync_session) -> None:
+    sync_session.info.pop(_HINT_PENDING_KEY, None)
+
+
+def _hint_after_commit(sync_session) -> None:
+    if not sync_session.info.pop(_HINT_PENDING_KEY, None):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return  # no loop to run the hint on; Beat dispatches as before
+    task = loop.create_task(request_outbox_dispatch())
+    _hint_tasks.add(task)
+    task.add_done_callback(_hint_tasks.discard)
+
+
+async def drain(timeout: float = DISPATCH_HINT_TIMEOUT_SECONDS * 2) -> None:
+    """Bounded wait for this loop's pending hints (run_async teardown)."""
+    loop = asyncio.get_running_loop()
+    pending = [t for t in list(_hint_tasks) if not t.done() and t.get_loop() is loop]
+    if not pending:
+        return
+    _done, still = await asyncio.wait(pending, timeout=timeout)
+    for task in still:
+        task.cancel()
+    if still:
+        await asyncio.gather(*still, return_exceptions=True)
 
 
 class CeleryTaskQueue:

@@ -1,6 +1,6 @@
 """Background job lifecycle and outbox dispatch (app/workers/jobs.py)."""
 import asyncio
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 from sqlalchemy import select, text
@@ -157,7 +157,14 @@ async def test_outbox_poller_publishes_job_rows(independent_session, handler):
     with patch.object(tasks_module.celery_app, "send_task") as send_task:
         assert await tasks_module._process_outbox_async() == 1
         assert await tasks_module._process_outbox_async() == 0  # delivered exactly once
-    send_task.assert_called_once_with("app.workers.tasks.process_job", args=[job_id])
+    # The enqueue commit's dispatch hint (process_outbox on the control
+    # queue, app/workers/queue.py) may land inside this patch; the job
+    # itself must be published exactly once.
+    job_calls = [c for c in send_task.call_args_list if c.args[0] == "app.workers.tasks.process_job"]
+    assert job_calls == [call("app.workers.tasks.process_job", args=[job_id])]
+    assert {c.args[0] for c in send_task.call_args_list} <= {
+        "app.workers.tasks.process_job", "app.workers.tasks.process_outbox"
+    }
     row = (await independent_session.execute(select(Outbox).where(Outbox.job_id == job_id))).scalar_one()
     assert row.status == "delivered"
 
