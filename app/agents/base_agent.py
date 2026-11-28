@@ -25,6 +25,7 @@ class BaseAgent:
         allowed_tool_ids: frozenset[str] | None = None,
         tool_context=None,
         approval_gate=None,
+        reply_stream=None,
     ):
         self._llm_client = llm_client
         self._system_prompt = system_prompt or DEFAULT_AGENT.system_prompt
@@ -36,6 +37,22 @@ class BaseAgent:
         # approval-gated tools are denied.
         self._tool_context = tool_context
         self._approval_gate = approval_gate
+        # Optional TextStream (app/clients/llm/base.py) that receives this
+        # agent's answer text while it is generated. Every LLM round of
+        # respond()/respond_with_tools() is its own segment: a round that
+        # ends in tool calls is superseded by the next round. Only this
+        # agent's own completions are streamed; reviewers, planners and
+        # mergers that share the LLM client never receive it.
+        self._reply_stream = reply_stream
+
+    def _stream_kwargs(self) -> dict:
+        # A client without streaming support is called exactly as before
+        # (the non-streaming fallback): the reply then arrives whole.
+        if self._reply_stream is None or not getattr(
+            self._llm_client, "supports_streaming", False
+        ):
+            return {}
+        return {"on_text": self._reply_stream}
 
     async def respond(
         self, history: list[ChatMessage], model: str | None = None
@@ -46,7 +63,7 @@ class BaseAgent:
             {"role": "system", "content": self._system_prompt},
             *history,
         ]
-        return await self._llm_client.complete(messages, model=model)
+        return await self._llm_client.complete(messages, model=model, **self._stream_kwargs())
 
     async def respond_with_tools(
         self,
@@ -97,7 +114,7 @@ class BaseAgent:
 
         for _ in range(_MAX_TOOL_ITERATIONS):
             response, usage = await self._llm_client.complete_with_tools(
-                messages, tools=tool_schemas, model=model
+                messages, tools=tool_schemas, model=model, **self._stream_kwargs()
             )
             total_usage.input_tokens += usage.input_tokens
             total_usage.output_tokens += usage.output_tokens
@@ -162,7 +179,9 @@ class BaseAgent:
         # Exceeded the iteration bound without a final answer -- force
         # one last tools-disabled call so the user still gets a reply
         # rather than an uncontrolled loop or a hard failure.
-        final, usage = await self._llm_client.complete(messages, model=model)
+        final, usage = await self._llm_client.complete(
+            messages, model=model, **self._stream_kwargs()
+        )
         total_usage.input_tokens += usage.input_tokens
         total_usage.output_tokens += usage.output_tokens
         total_usage.total_tokens += usage.total_tokens

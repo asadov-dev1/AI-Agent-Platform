@@ -8,6 +8,7 @@ import { useAuth } from '@/components/providers/auth-provider';
 import { createConversation, listConversations } from '@/lib/api/conversations';
 import { listMessages, sendMessage } from '@/lib/api/messages';
 import { subscribeToMessageStream } from '@/lib/sse/message-stream';
+import { mergeStreamingReplies, type StreamingReply } from '@/lib/sse/reply-stream';
 import { useChatCatalogs } from '@/lib/use-chat-catalogs';
 import { createSandbox, listSandboxes, getSandboxEvents, terminateSandbox } from '@/lib/api/sandbox';
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
@@ -61,6 +62,8 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [preferredAgentId, setPreferredAgentId] = useState('');
   const [messageMap, setMessageMap] = useState<Record<number, MessageItem>>({});
   const [executionEvents, setExecutionEvents] = useState<ExecutionEventItem[]>([]);
+  // Reply text streamed so far, by execution id (== assistant message id).
+  const [streamingReplies, setStreamingReplies] = useState<Record<number, StreamingReply>>({});
   const [activeExecutionId, setActiveExecutionId] = useState<number | null>(null);
   const [projectFiles, setProjectFiles] = useState<FileItem[]>([]);
   const [attachedFileIds, setAttachedFileIds] = useState<number[]>([]);
@@ -253,14 +256,22 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     }
     const timer = window.setTimeout(() => { 
       setMessageMap({}); 
-      setExecutionEvents([]); 
+      setExecutionEvents([]);
+      setStreamingReplies({}); 
       void loadMessages(activeConversationId); 
     }, 0);
     const stopStream = subscribeToMessageStream({
       conversationId: activeConversationId, getAccessToken, refreshSession,
       executionId: executionIdRef.current ?? undefined,
       lastSequence: lastSequenceRef.current,
-      onMessage: (msg) => setMessageMap(cur => mergeMessageMap(cur, [msg])),
+      onMessage: (msg) => {
+        setMessageMap(cur => mergeMessageMap(cur, [msg]));
+        // The persisted message is authoritative once it leaves pending.
+        if (msg.status !== 'pending') {
+          setStreamingReplies(cur => { if (!(msg.id in cur)) return cur; const next = { ...cur }; delete next[msg.id]; return next; });
+        }
+      },
+      onReplyDelta: (delta) => setStreamingReplies(cur => mergeStreamingReplies(cur, delta)),
       onExecutionEvent: (evt) => { 
         setExecutionEvents(cur => mergeExecutionEvents(cur, [evt])); 
         setActiveExecutionId(evt.execution_id);
@@ -527,7 +538,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                   activeMessages.map((m) => (
                     <MessageItemComponent
                       key={m.id}
-                      message={m}
+                      message={m.status === 'pending' && m.role === 'assistant' && streamingReplies[m.id] ? { ...m, content: streamingReplies[m.id].text } : m}
                       getModelDisplayName={getModelDisplayName}
                       getAgentDisplayName={getAgentDisplayName}
                       onSpeak={mediaCaps?.text_to_speech && m.role === 'assistant' && m.status === 'completed' ? (text: string) => void speech.play(text) : undefined}

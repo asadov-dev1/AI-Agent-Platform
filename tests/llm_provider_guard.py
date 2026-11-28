@@ -1,7 +1,7 @@
 """Strict LLM-provider isolation for the test suite.
 
-``OpenRouterClient._post`` is the single HTTP exit point to the live
-provider. ``tests/conftest.py`` installs :class:`ProviderCallRecorder`
+``OpenRouterClient._post`` and ``OpenRouterClient._stream`` (streaming
+requests) are the only HTTP exit points to the live provider. ``tests/conftest.py`` installs :class:`ProviderCallRecorder`
 over it for every test, so that a test which reaches the provider
 without scripting it
 
@@ -33,6 +33,7 @@ REAL_POST_ALLOWED_MODULES = frozenset(
     {
         "tests/unit/test_openrouter_client_usage_logging.py",
         "tests/unit/test_goal_provider_wire.py",
+        "tests/unit/test_openrouter_streaming.py",
     }
 )
 
@@ -68,6 +69,18 @@ class ProviderCallRecorder:
             )
 
         return _blocked_post
+
+    def make_blocked_stream(self):
+        recorder = self
+
+        async def _blocked_stream(self, payload: dict, on_text) -> dict:
+            recorder.calls.append("stream " + recorder.describe(payload))
+            raise ProviderError(
+                "live LLM provider calls are disabled in tests "
+                "(tests/llm_provider_guard.py)"
+            )
+
+        return _blocked_stream
 
     def assert_no_unexpected_calls(self, nodeid: str) -> None:
         if not self.calls:

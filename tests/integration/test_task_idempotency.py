@@ -186,10 +186,10 @@ async def test_worker_self_review_corrects_a_failing_draft_end_to_end(independen
         json.dumps({"passed": True, "feedback": ""}),
     ])
 
-    async def fake_complete_with_tools(self, messages, tools, temperature=None, model=None):
+    async def fake_complete_with_tools(self, messages, tools, temperature=None, model=None, on_text=None):
         return LLMToolResponse(content=next(draft_responses)), LLMUsage()
 
-    async def fake_complete(self, messages, temperature=None, model=None):
+    async def fake_complete(self, messages, temperature=None, model=None, on_text=None):
         return next(review_responses), LLMUsage()
 
     with patch.object(
@@ -250,10 +250,10 @@ async def test_worker_activates_multi_agent_orchestration_for_high_complexity_mu
         "final unified answer using X",
     ])
 
-    async def fake_complete_with_tools(self, messages, tools, temperature=None, model=None):
+    async def fake_complete_with_tools(self, messages, tools, temperature=None, model=None, on_text=None):
         return LLMToolResponse(content=next(scripted_responses)), LLMUsage()
 
-    async def fake_complete(self, messages, temperature=None, model=None):
+    async def fake_complete(self, messages, temperature=None, model=None, on_text=None):
         return json.dumps({
             "passed": True,
             "feedback": "",

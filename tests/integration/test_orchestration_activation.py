@@ -44,12 +44,12 @@ class _ScriptedProvider:
     def patches(self):
         provider = self
 
-        async def complete_with_tools(self, messages, tools, temperature=None, model=None):
+        async def complete_with_tools(self, messages, tools, temperature=None, model=None, on_text=None):
             provider.tool_calls_system_prompts.append(messages[0]["content"])
             n = len(provider.tool_calls_system_prompts)
             return LLMToolResponse(content=f"generation {n}"), _CALL_USAGE
 
-        async def complete(self, messages, temperature=None, model=None, max_tokens=None):
+        async def complete(self, messages, temperature=None, model=None, max_tokens=None, on_text=None):
             provider.review_calls += 1
             return json.dumps({"passed": True, "feedback": ""}), _CALL_USAGE
 

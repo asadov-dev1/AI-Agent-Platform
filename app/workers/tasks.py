@@ -71,7 +71,7 @@ from app.workers.approval_gate import ExecutionApprovalGate
 from app.tools.registry import ToolRegistry
 from app.workers.async_bridge import run_async
 from app.workers.celery_app import celery_app
-from app.workers.execution_progress import ExecutionProgress, ToolCallRecorder
+from app.workers.execution_progress import ExecutionProgress, ReplyStreamRecorder, ToolCallRecorder
 from app.workers.sandbox_reaper import reap_orphan_sandboxes as _reap_orphan_sandboxes
 from app.workers.execution_recovery import (
     ExecutionLeaseLost,
@@ -336,12 +336,24 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 )
         else:
             selected_agent = get_agent_by_id(message.selected_agent_id)
+        # Token streaming: the selected agent's own completions are
+        # requested incrementally and persisted as reply_delta events as
+        # they arrive (see ReplyStreamRecorder). The orchestration path
+        # streams nothing extra: its specialists report through
+        # execution_contribution events and the merged reply arrives in
+        # message_update, as before.
+        reply_stream = (
+            ReplyStreamRecorder(progress, recovery_count, settings.llm_stream_flush_interval_ms)
+            if settings.llm_streaming_enabled
+            else None
+        )
         agent = BaseAgent(
             llm_client,
             system_prompt=selected_agent.system_prompt,
             allowed_tool_ids=selected_agent.allowed_tool_ids,
             tool_context=tool_context,
             approval_gate=approval_gate,
+            reply_stream=reply_stream,
         )
 
         orchestration_agent_ids = []

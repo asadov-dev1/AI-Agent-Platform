@@ -478,6 +478,12 @@ Three independent wall-clock bounds apply; all are configured in `.env`
 | `TASK_ANALYSIS_TIMEOUT_SECONDS` | 30 | the Task Analyzer's provider request (inside `POST .../messages`) | HTTP 502 `task_analysis_failed`, nothing persisted |
 | `CHAT_EXECUTION_TIMEOUT_SECONDS` | 300 | one attempt of a whole chat execution in the worker | attempt cancelled; message + execution marked `failed`, `execution_failed` event, **no retry** |
 
+Token streaming: `LLM_STREAMING_ENABLED` (default `true`) makes the worker
+request the chat reply with `stream: true` and persist it as `reply_delta`
+execution events, coalesced per `LLM_STREAM_FLUSH_INTERVAL_MS` (default
+100). Both timeouts above apply to a streaming request unchanged; a stream
+that ends without the provider's finish marker is a `ProviderError`.
+
 The per-operation timeout alone does not bound a request: OpenRouter keeps
 a non-streaming connection alive with whitespace while a model is queued,
 which resets a per-read timeout indefinitely.

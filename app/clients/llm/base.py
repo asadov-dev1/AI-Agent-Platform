@@ -47,6 +47,29 @@ class LLMToolResponse:
     usage: LLMUsage = field(default_factory=LLMUsage)
 
 
+class TextStream(Protocol):
+    """Receives the text of ONE streaming completion as it is generated.
+
+    The provider client calls ``begin()`` once the provider has accepted a
+    streaming request, ``delta(text)`` for every fragment of generated
+    answer text, in order, and ``end()`` after the stream finished
+    successfully. On failure ``end()`` is not called: the segment is
+    abandoned, and whatever the caller does next (a fallback model, a
+    retry, a tool round) starts a new segment with ``begin()``.
+
+    Only answer text is delivered. Tool-call fragments are assembled by
+    the client and returned in the normal LLMToolResponse; they are never
+    passed here. An exception raised by a TextStream method propagates
+    out of the call unchanged (it is not a provider failure).
+    """
+
+    async def begin(self) -> None: ...
+
+    async def delta(self, text: str) -> None: ...
+
+    async def end(self) -> None: ...
+
+
 class LLMClient(Protocol):
     async def complete(
         self,
@@ -98,5 +121,15 @@ class LLMClient(Protocol):
         replies without tool access) -- changing its contract would
         ripple through every caller for a capability most of them
         don't need.
+
+        Streaming (both methods): a client whose class sets
+        ``supports_streaming = True`` also accepts an ``on_text:
+        TextStream | None`` keyword argument. Given one, the client makes
+        a genuinely incremental provider request and reports the answer
+        text through it as it arrives; the return value is identical to
+        the non-streaming call (assembled text / tool calls, usage).
+        Clients without that attribute are called without ``on_text``:
+        the defined fallback is a single non-streaming request, whose
+        text the caller receives only in the return value.
         """
         ...

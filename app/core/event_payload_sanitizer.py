@@ -32,6 +32,15 @@ API -- and the chat UI renders the reply from it, so altering or
 truncating it would corrupt the reply rather than protect anything. It
 is reduced to its known fields, and configured platform secrets are
 still removed from it.
+
+``reply_delta`` (a fragment of that same reply while it streams) follows
+the same policy for the same reason: substring scrubbing or truncating a
+fragment would corrupt the reply being assembled. The worker removes
+configured secrets from the cumulative reply text before it cuts
+fragments, holding back any tail that could still become one
+(app/workers/execution_progress.py, ReplyStreamRecorder), so a secret
+split across two fragments is never written; this module removes
+literals once more per fragment.
 """
 import re
 from datetime import date, datetime
@@ -50,6 +59,9 @@ MAX_KEY_CHARS = 128
 MAX_DEPTH = 6
 MAX_CONTAINER_ITEMS = 50
 MAX_TOTAL_NODES = 500
+
+_REPLY_DELTA_EVENT = "reply_delta"
+_REPLY_DELTA_FIELDS = ("execution_id", "segment", "offset", "text")
 
 # A configured secret shorter than this is not scrubbed as a literal: a
 # trivially short value would match unrelated text everywhere.
@@ -325,6 +337,33 @@ def _sanitize_message_update(payload: Mapping, literals: tuple[str, ...]) -> dic
     return sanitized
 
 
+def _sanitize_reply_delta(payload: Mapping, literals: tuple[str, ...]) -> dict[str, Any]:
+    sanitized: dict[str, Any] = {}
+    for field in _REPLY_DELTA_FIELDS:
+        value = payload.get(field)
+        if field == "text":
+            sanitized[field] = _scrub_configured_secrets(value, literals) if isinstance(
+                value, str
+            ) else ""
+        elif field == "segment":
+            sanitized[field] = str(value)[:64] if value is not None else ""
+        else:
+            sanitized[field] = value if isinstance(value, int) and not isinstance(
+                value, bool
+            ) else 0
+    return sanitized
+
+
+def scrub_configured_secrets(value: str) -> str:
+    """Removes the literal values of this deployment's configured secrets
+    from ``value`` (no pattern scrubbing, no truncation)."""
+    return _scrub_configured_secrets(value, _configured_secret_literals())
+
+
+def configured_secret_literals() -> tuple[str, ...]:
+    return _configured_secret_literals()
+
+
 def sanitize_text(value: str | None) -> str | None:
     """Scrubs credential-shaped substrings and configured secrets from a
     single free-text value (for example an error string) and bounds its
@@ -345,4 +384,6 @@ def sanitize_event_payload(event_type: str, payload: Any) -> dict[str, Any]:
     literals = _configured_secret_literals()
     if event_type == _MESSAGE_UPDATE_EVENT:
         return _sanitize_message_update(payload, literals)
+    if event_type == _REPLY_DELTA_EVENT:
+        return _sanitize_reply_delta(payload, literals)
     return _sanitize_mapping(payload, 1, _Budget(MAX_TOTAL_NODES), literals)

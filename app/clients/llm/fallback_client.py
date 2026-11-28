@@ -20,7 +20,7 @@ price, not at the price of the model that was originally selected.
 import time
 from collections.abc import Awaitable, Callable
 
-from app.clients.llm.base import ChatMessage, LLMClient, LLMToolResponse, LLMUsage
+from app.clients.llm.base import ChatMessage, LLMClient, LLMToolResponse, LLMUsage, TextStream
 from app.clients.llm.exceptions import ProviderCircuitOpenError
 from app.clients.llm.model_health import model_health
 from app.core.config import Settings
@@ -51,6 +51,18 @@ class FallbackLLMClient:
         self._on_fallback = on_fallback
         self.usage_by_model: dict[str, LLMUsage] = {}
         self.fallback_count = 0
+
+    # Streams whenever the wrapped client can; otherwise ``on_text`` is
+    # dropped and the call is the defined non-streaming fallback.
+    supports_streaming = True
+
+    def _stream_option(self, on_text: TextStream | None) -> dict:
+        if on_text is None or not getattr(self._inner, "supports_streaming", False):
+            return {}
+        # Each candidate model's attempt calls on_text.begin() itself, so
+        # text streamed by a model that then failed is superseded by the
+        # next candidate's segment rather than mixed with it.
+        return {"on_text": on_text}
 
     def _candidates(self, model: str | None) -> list[str]:
         primary = model or self._default_model
@@ -106,10 +118,11 @@ class FallbackLLMClient:
         temperature: float | None = None,
         model: str | None = None,
         max_tokens: int | None = None,
+        on_text: TextStream | None = None,
     ) -> tuple[str, LLMUsage]:
         # Forward only what the caller actually set, so the wrapped
         # client sees exactly the call it would have seen without us.
-        options: dict = {}
+        options: dict = self._stream_option(on_text)
         if temperature is not None:
             options["temperature"] = temperature
         if max_tokens is not None:
@@ -125,8 +138,9 @@ class FallbackLLMClient:
         tools: list[dict],
         temperature: float | None = None,
         model: str | None = None,
+        on_text: TextStream | None = None,
     ) -> tuple[LLMToolResponse, LLMUsage]:
-        options: dict = {}
+        options: dict = self._stream_option(on_text)
         if temperature is not None:
             options["temperature"] = temperature
         return await self._run(

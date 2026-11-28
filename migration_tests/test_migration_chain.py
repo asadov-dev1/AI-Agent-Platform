@@ -65,6 +65,7 @@ EXPECTED_CHAIN = [
     "a16b2c4d6e8f",
     "b17e3a5c7d9f",
     "c18a2e4f6b8d",
+    "f1a3c5e7b9d2",
 ]
 EXPECTED_HEAD = EXPECTED_CHAIN[-1]
 

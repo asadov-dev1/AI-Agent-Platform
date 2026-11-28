@@ -40,6 +40,7 @@ def _no_live_llm_provider_calls(request, monkeypatch):
 
     recorder = ProviderCallRecorder()
     monkeypatch.setattr(OpenRouterClient, "_post", recorder.make_blocked_post())
+    monkeypatch.setattr(OpenRouterClient, "_stream", recorder.make_blocked_stream())
     yield
     recorder.assert_no_unexpected_calls(request.node.nodeid)
 

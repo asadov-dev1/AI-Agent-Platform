@@ -31,6 +31,11 @@ PROVIDER_LATENCY = Histogram(
     "aiagent_provider_request_duration_seconds", "Outbound provider call latency", ["provider"],
     buckets=_LATENCY, registry=OPS_REGISTRY,
 )
+PROVIDER_TTFT = Histogram(
+    "aiagent_provider_time_to_first_token_seconds",
+    "Streaming provider calls: time from request to the first text delta", ["provider"],
+    buckets=_LATENCY, registry=OPS_REGISTRY,
+)
 CIRCUIT_STATE = Gauge(
     "aiagent_circuit_breaker_state", "0=closed 1=half_open 2=open (this process)", ["name"],
     registry=OPS_REGISTRY,

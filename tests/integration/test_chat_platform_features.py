@@ -173,6 +173,9 @@ async def test_model_fallback_is_reported_and_costed(
     primary = settings.model_for_low_complexity
     monkeypatch.setattr(settings, "model_fallbacks", json.dumps({primary: ["backup/model"]}))
     monkeypatch.setattr(settings, "enable_self_review", False)
+    # Scripts the non-streaming wire (_post); the streaming counterpart is
+    # tests/integration/test_reply_streaming.py.
+    monkeypatch.setattr(settings, "llm_streaming_enabled", False)
     monkeypatch.setattr(
         settings,
         "model_pricing",

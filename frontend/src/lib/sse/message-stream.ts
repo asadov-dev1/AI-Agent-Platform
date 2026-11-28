@@ -1,4 +1,5 @@
 import type { MessageItem } from '@/types/api';
+import { parseReplyDelta, type ReplyDelta } from '@/lib/sse/reply-stream';
 
 export interface ExecutionEventItem {
   execution_id: number;
@@ -14,6 +15,8 @@ interface MessageStreamOptions {
   refreshSession: () => Promise<void>;
   onMessage: (message: MessageItem) => void;
   onExecutionEvent?: (event: ExecutionEventItem) => void;
+  // Streamed reply text (`reply_delta` events), kept out of the timeline.
+  onReplyDelta?: (delta: ReplyDelta) => void;
   onError?: (error: Error) => void;
   onOpen?: () => void;
   onClose?: () => void;
@@ -62,6 +65,7 @@ export function subscribeToMessageStream({
   refreshSession,
   onMessage,
   onExecutionEvent,
+  onReplyDelta,
   onError,
   onOpen,
   onClose,
@@ -236,6 +240,11 @@ export function subscribeToMessageStream({
             const payload = parseMessagePayload(event.data);
             if (payload) {
               onMessage(payload);
+            }
+          } else if (event.event === 'reply_delta') {
+            const delta = parseReplyDelta(event.data);
+            if (delta && onReplyDelta) {
+              onReplyDelta(delta);
             }
           } else if (onExecutionEvent && EXECUTION_EVENT_TYPES.has(event.event)) {
             try {

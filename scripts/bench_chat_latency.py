@@ -9,6 +9,13 @@ Measures, for N sequential chat messages against the deterministic LLM stub:
                   outbox hand-off + broker + worker claim
 * complete_ms  -- client time from POST sent until the reply is completed
                   (polled every 20 ms)
+* first_text_ms -- client time from POST sent until the first reply text is
+                  readable: the first durable ``reply_delta`` event when the
+                  worker streams, else the completed reply (polled every 20 ms)
+
+Run once with the worker's LLM_STREAMING_ENABLED=false and once with it
+true to compare; set E2E_LLM_STUB_TOKEN_DELAY / E2E_LLM_STUB_REPLY_REPEAT
+on the stub to model generation speed and reply length.
 
 Refuses anything but a loopback API that is not the live port 8001.
 
@@ -57,7 +64,7 @@ def main() -> int:
     c.headers["Authorization"] = f"Bearer {tok}"
     conv = c.post("/api/v1/conversations", json={"title": "bench"}).json()["id"]
 
-    post_ms, dispatch_ms, complete_ms = [], [], []
+    post_ms, dispatch_ms, complete_ms, first_text_ms = [], [], [], []
     for i in range(args.n):
         while True:
             t0 = time.perf_counter()
@@ -71,7 +78,16 @@ def main() -> int:
         post_ms.append((time.perf_counter() - t0) * 1000)
         mid = r.json()["id"]
         deadline = time.monotonic() + 60
+        first_text = None
+        after = 0
         while True:
+            if first_text is None:
+                events = c.get(f"/api/v1/executions/{mid}/events",
+                               params={"after_sequence": after, "limit": 200}).json()
+                if events:
+                    after = events[-1]["sequence"]
+                if any(e["event_type"] in ("reply_delta", "message_update") for e in events):
+                    first_text = (time.perf_counter() - t0) * 1000
             ex = c.get(f"/api/v1/executions/{mid}").json()
             if ex["status"] in ("completed", "failed", "cancelled", "timed_out"):
                 break
@@ -80,14 +96,16 @@ def main() -> int:
                 return 1
             time.sleep(0.02)
         complete_ms.append((time.perf_counter() - t0) * 1000)
+        first_text_ms.append(first_text if first_text is not None else complete_ms[-1])
         if ex["status"] != "completed":
             print(f"message {mid} ended {ex['status']}", file=sys.stderr)
             return 1
         dispatch_ms.append((_ts(ex["started_at"]) - _ts(ex["created_at"])).total_seconds() * 1000)
 
     print(f"n={args.n}")
-    for name, vals in (("post_ms", post_ms), ("dispatch_ms", dispatch_ms), ("complete_ms", complete_ms)):
-        print(f"{name:12s} p50={statistics.median(vals):8.1f} p95={_pct(vals, 95):8.1f} "
+    for name, vals in (("post_ms", post_ms), ("dispatch_ms", dispatch_ms), ("first_text_ms", first_text_ms),
+                       ("complete_ms", complete_ms)):
+        print(f"{name:13s} p50={statistics.median(vals):8.1f} p95={_pct(vals, 95):8.1f} "
               f"max={max(vals):8.1f} mean={statistics.fmean(vals):8.1f}")
     return 0
 

@@ -76,6 +76,16 @@ class Settings(BaseSettings):
     # OpenRouterClient._post. Expiry closes the connection and raises
     # ProviderTimeoutError.
     llm_request_total_timeout_seconds: float = Field(default=90.0, gt=0)
+    # Token streaming (app/clients/llm/base.py TextStream). When enabled,
+    # the worker asks the provider for an incremental (stream=true)
+    # completion for the reply the user reads, and persists the text as
+    # durable ``reply_delta`` execution events. Disabled, every call is
+    # a single non-streaming request and the reply arrives whole.
+    llm_streaming_enabled: bool = True
+    # Coalescing window for persisted reply deltas: text that arrives
+    # within it is written as one event (one INSERT + commit). The first
+    # delta of every segment is written immediately.
+    llm_stream_flush_interval_ms: int = Field(default=100, ge=0, le=5000)
 
     # Dependency circuit breakers (app/core/circuit_breaker.py). N consecutive
     # dependency-health failures open the circuit; it probes again after the

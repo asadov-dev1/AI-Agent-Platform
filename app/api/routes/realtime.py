@@ -8,13 +8,14 @@ balancers without special upgrade handling) and is the right-sized
 tool for a one-directional notification stream. WebSocket would add
 bidirectional-channel complexity this use case doesn't need.
 
-This does NOT stream LLM tokens as they're generated -- the worker
-calls the provider with a single non-streaming request (see
-OpenRouterClient.complete), so there is no partial token to stream.
-What this DOES provide:
+LLM tokens are streamed: the worker requests the reply incrementally
+from the provider and persists it as durable ``reply_delta`` events
+(app/workers/execution_progress.py, ReplyStreamRecorder), which this
+endpoint delivers like every other execution event. What it provides:
 
 * near-real-time notification of message state changes (pending ->
-  completed/failed), so the client doesn't need to poll; and
+  completed/failed), so the client doesn't need to poll;
+* the reply text while it is generated (``reply_delta``); and
 * live execution progress: every event the worker appends to the
   durable ``execution_events`` log (execution started, agent selected,
   tool started/completed/failed, contribution, completed/failed) is
