@@ -254,7 +254,9 @@ class ChatService:
         # Commit everything: user message, analysis, pending message, execution, event, outbox
         await self._session.commit()
 
-        # The committed outbox row is the only dispatch hand-off. The
-        # Celery Beat outbox poller publishes it to the worker; this
-        # request never depends on the broker being reachable.
+        # The committed outbox row is the only durable dispatch hand-off;
+        # the Celery Beat outbox poller always publishes it eventually.
+        # The hint only shortens the wait to the next tick, and never
+        # raises: this request still does not depend on the broker.
+        await self._task_queue.request_outbox_dispatch()
         return pending_reply

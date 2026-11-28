@@ -16,3 +16,10 @@ class TaskQueue(Protocol):
         correlation id at all, breaking traceability across the
         async/Celery boundary."""
         ...
+
+    async def request_outbox_dispatch(self) -> bool:
+        """Best-effort hint, called after a commit that added outbox
+        rows, to dispatch them now instead of at the next Beat tick.
+        Must never raise; the committed outbox row is still the only
+        durable hand-off."""
+        ...

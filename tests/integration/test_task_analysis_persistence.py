@@ -39,6 +39,10 @@ class FakeTaskQueue:
     def enqueue_chat_task(self, message_id: int, request_id: str | None = None) -> None:
         self.enqueued.append(message_id)
 
+    async def request_outbox_dispatch(self) -> bool:
+        self.dispatch_hints = getattr(self, "dispatch_hints", 0) + 1
+        return True
+
 
 def _build_service(db_session, llm_client, task_queue):
     from app.agents.model_router import ModelRouter
@@ -95,6 +99,9 @@ async def test_send_message_persists_task_analysis_and_selected_agent(db_session
     assert outbox.task_type == "chat"
     assert outbox.status == "pending"
     assert outbox.payload.get("message_id") == pending_reply.id
+    # Exactly one dispatch hint, sent after the commit (the row is
+    # already durable, so the hint can only shorten the wait).
+    assert task_queue.dispatch_hints == 1
 
     messages = await MessageRepository(db_session).list_page(conversation.id, after_id=0, limit=10)
     user_message = next(m for m in messages if m.role == "user")
@@ -130,6 +137,8 @@ async def test_send_message_fails_closed_when_analysis_fails(db_session):
         await service.send_message(conversation_id, user.id, "anything")
 
     assert isinstance(TaskAnalysisError("x"), AppError)
+    # Nothing was committed, so no dispatch hint was sent.
+    assert getattr(task_queue, "dispatch_hints", 0) == 0
 
     # Verify no outbox record was created for failed analysis
     from app.repositories.outbox_repository import OutboxRepository

@@ -44,6 +44,10 @@ class FakeTaskQueue:
     def enqueue_chat_task(self, message_id: int, request_id: str | None = None) -> None:
         self.enqueued.append(message_id)
 
+    async def request_outbox_dispatch(self) -> bool:
+        self.dispatch_hints = getattr(self, "dispatch_hints", 0) + 1
+        return True
+
 
 async def _setup(db_session):
     user = await UserRepository(db_session).create(f"override_user_{id(db_session)}", "hash")
