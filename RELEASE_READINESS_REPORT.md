@@ -1,6 +1,6 @@
 # Release Readiness Report
 
-Date: 2026-11-21, updated 2026-11-22 and 2026-11-24 (§17, §18) · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
+Date: 2026-11-21, updated 2026-11-22, 2026-11-24 (§17, §18) and 2026-11-28 (§19) · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
 Feature freeze in effect: only reliability, security, recovery, integration and
 release-readiness work happened in this campaign.
 
@@ -968,6 +968,109 @@ reduced (hosted CI now builds the TS SDK; Docker-image tests still skip there).
 Process note: `scripts/e2e_stack.sh` (and `sdk_reconnect_check.py`, which restarts it)
 bind 8110; the stack is stopped. The one stray `ci_probe` user created while validating
 CI mode was in the disposable `aiagent_e2e` DB.
+
+## 19. Performance campaign (2026-11-28)
+
+Scope: latency of the chat and job paths. Nothing was deployed, pushed or
+restarted; no live database was touched. Every measurement below comes from
+the isolated E2E stack (`scripts/e2e_stack.sh`, API `127.0.0.1:8110`, DB
+`aiagent_e2e`, Redis 12/13) with the **deterministic LLM stub**
+(`scripts/e2e_llm_stub.py`), not a real provider. No real-provider
+measurement was made (none is authorised in the test configuration).
+Unless noted: n=20, TZ=UTC. The figures are relative comparisons on one host
+and are not production latencies.
+
+### 19.1 Commits (all local, in order)
+
+| Commit | Change |
+|---|---|
+| `ee58115` | Chat: post-commit outbox dispatch hint (accepted earlier: complete p50 ~2.0 s -> ~0.17 s) |
+| `540286f` | Real LLM token streaming, persisted as durable `reply_delta` events; migration `f1a3c5e7b9d2` |
+| `da66091` | SSE: Redis Pub/Sub wake-ups, with PostgreSQL polling kept as the durable fallback |
+| `3d1c258` | Post-commit dispatch hint for every non-chat outbox producer |
+| `8ff6532` | Fixes: host-timezone timestamp skew (confirmed defect); org-scope cartesian-product warning |
+
+### 19.2 Measurements (before -> after, p50 unless stated)
+
+| What | Bench | Before | After |
+|---|---|---|---|
+| Time to first reply text (events API, 20 ms polling), stub 0.02 s/word, 40 words | `bench_chat_latency.py`, streaming off vs on, 2 runs each | 2058 / 2053 ms | 459 / 466 ms |
+| Reply complete (same) | same | 2062 / 2056 ms | 2107 / 2105 ms (about +50 ms of delta writes) |
+| `reply_delta` commit -> SSE delivery | `bench_sse_latency.py`, before = `540286f`, 3 runs each | 276-277 ms (p95 446-452) | 10.5-11 ms (p95 78) |
+| `execution_started` commit -> SSE delivery | same | 155 ms | 13 ms |
+| POST -> completed reply over a real SSE connection | same | 2518-2519 ms | 2092-2108 ms |
+| Background job created -> worker started | `bench_job_dispatch.py` (`POST /api/v1/memories/consolidate`), 2 runs each | 1279 / 502 ms (p95 1951 / 1957, mean 1140 / 975) | 53 / 53 ms (p95 62 / 69) |
+
+Notes. The stub is given the same total generation time whether it streams
+or not. In the SSE bench, `execution_queued` and `agent_selected` still
+show about 300 ms: `created_at` is PostgreSQL `now()`, the start of the
+~300 ms POST transaction, so this is not delivery delay. Sandbox, code,
+browser and marketplace rows use the same dispatch hook, but they were not
+benchmarked: the E2E stack runs no sandbox worker.
+
+### 19.3 Design and invariants
+
+- **Streaming** (`OpenRouterClient._stream`): `stream: true` with
+  `include_usage`. It has the same total deadline, per-read timeout, circuit
+  breaker and error mapping as the non-streaming path. Errors that arrive
+  mid-stream as chunks are mapped too. A stream that ends without a finish
+  marker is a `ProviderError`.
+- **Fallback:** a client without `supports_streaming` gets one non-streaming
+  request (`LLM_STREAMING_ENABLED=false` forces this everywhere).
+- **Segments:** every LLM round, fallback model, retry and recovered attempt
+  starts a new segment. The final `message_update` stays authoritative.
+- **Secrets:** configured secrets are removed from the cumulative text, and a
+  tail that could still turn into one is held back. A secret split across
+  provider chunks is never written.
+- **Cancellation:** each delta write checks, under the execution row lock,
+  that the attempt still owns a running execution. A cancel therefore stops
+  streaming at the next flush, not at the next heartbeat.
+- **Not token-streamed:** orchestrated (multi-agent) executions. They still
+  report through contributions plus the final message.
+- **SSE:** a notification is an empty `PUBLISH` sent after commit (never on
+  rollback) per conversation. Each API process holds one pattern
+  subscription. Order, de-duplication and ownership still come from the
+  PostgreSQL cursor read. A lost notification costs at most
+  `SSE_FALLBACK_POLL_SECONDS` (2.0 s; 0.5 s while Redis is down). Channels
+  include the Redis database index.
+- **Dispatch hint:** fire-and-forget after commit. It is capped at 0.5 s,
+  never raises and never retries. Beat polling, row-locked outbox claims and
+  atomic job/sandbox claims are unchanged, so correctness never depends on
+  the hint.
+- **Migration `f1a3c5e7b9d2`:** widens the event-type CHECK (NOT VALID, then
+  VALIDATE). VALIDATE scans `execution_events` under the ACCESS EXCLUSIVE
+  lock taken by DROP CONSTRAINT, so run it in a quiet window on a large
+  table. Downgrade deletes `reply_delta` rows. Tested upgrade -> downgrade
+  -> upgrade on `aiagent_test`, plus the CI migration gate.
+- **New load:** a streamed reply writes about one event per 100 ms
+  (`LLM_STREAM_FLUSH_INTERVAL_MS`). A 40-word reply produced about 7 rows.
+  Long replies add rows to `execution_events` and need retention.
+
+### 19.4 Defects found and fixed (each has a regression test)
+
+| Defect | Evidence | Fix |
+|---|---|---|
+| Naive `datetime.utcnow()` written to `timestamptz` is stored as local time: 5 h early in a UTC+05 process (15 sites: worker claim/completion, sandbox/browser termination, outbox `delivered_at`). Masked in containers (UTC). | Reproducer: naive skew -5:00:00, aware 0. Test fails with 18000 s skew before the fix | Aware UTC datetimes; `tests/integration/test_timestamps_host_timezone.py` |
+| `org_visible` EXISTS joined members and organizations only through the outer column: SQLAlchemy cartesian-product warning on every tenant-scoped query (results were correct) | Warning traced to `conversation_repository.get_owned` | Explicit join; tests pass with `SAWarning` as an error |
+
+### 19.5 Final gates (code `8ff6532`)
+
+| Gate | Command | Result |
+|---|---|---|
+| Python 3.14, full suite | `. scripts/testenv.sh; .venv/bin/python -m pytest tests migration_tests -q` | 1850 passed, exit 0 (warnings 112 -> 39) |
+| Python 3.12 CI backend job | `scripts/ci_local_backend.sh ee58115` | all steps exit 0; 1810 passed, 40 skipped (node, docker, systemd absent in the container); SDK/CLI/MCP 37 passed |
+| Frontend unit | `cd frontend && npx vitest run` | 186 passed (28 files) |
+| Frontend types / lint | `npx tsc --noEmit`; `npx eslint` (changed files) | clean; 0 errors (10 warnings, pre-existing) |
+| Browser E2E (streaming on, stub streams) | `E2E_API_URL=http://127.0.0.1:8110 npx playwright test` | 14/14 passed |
+
+### 19.6 Status summary for §19
+
+| Status | Items |
+|---|---|
+| PASS | token streaming; Pub/Sub SSE delivery with fallback; job dispatch hint; timezone and cartesian fixes; all gates above |
+| FAIL | none open |
+| NOT TESTED | real-provider TTFT; streaming through a TLS proxy or load balancer; sandbox/browser dispatch latency; multiple API processes against one Redis (each process subscribes on its own; covered by design, not exercised) |
+| Deployment | not done: the deployed images predate all of §19, and migration `f1a3c5e7b9d2` is pending on live |
 
 ## Commands to reproduce (all disposable / isolated)
 
