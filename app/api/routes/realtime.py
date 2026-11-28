@@ -25,6 +25,14 @@ PostgreSQL remains the sole source of truth -- this endpoint only ever
 reads committed rows; it holds no state that could diverge from the
 database, and nothing here depends on Redis contents.
 
+Wake-ups: a stream re-reads the database as soon as a Redis Pub/Sub
+notification says its conversation committed an event
+(app/cache/event_notifier.py), and otherwise every
+``sse_fallback_poll_seconds`` (every POLL_INTERVAL_SECONDS while the
+subscription is down). A notification carries no data; delivery order,
+de-duplication and ownership all come from the database read, so a lost,
+late or duplicated notification only changes latency.
+
 Delivery and resume
 -------------------
 The stream follows, for one conversation: every execution that is still
@@ -52,6 +60,7 @@ from the messages themselves on every connect, so they need no cursor.
 """
 import asyncio
 import json
+import time
 import uuid
 from typing import Optional
 
@@ -62,6 +71,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX, ConversationIdPath
 from app.cache import stream_limiter
+from app.cache.event_notifier import get_notifier
 from app.core.config import get_settings
 from app.core.event_payload_sanitizer import sanitize_event_payload, sanitize_text
 from app.core.exceptions import NotFoundError, RateLimitExceededError, ValidationAppError
@@ -77,6 +87,10 @@ from app.repositories.message_repository import MessageRepository
 router = APIRouter(prefix="/api/v1/conversations", tags=["realtime"])
 logger = get_logger(__name__)
 
+# Poll interval while no Pub/Sub subscription is confirmed (Redis down or
+# reconnecting): the pre-notification behaviour. With a healthy
+# subscription, streams wake on notifications and fall back to
+# settings.sse_fallback_poll_seconds.
 POLL_INTERVAL_SECONDS = 0.5
 MAX_STREAM_SECONDS = 120  # bounded so a forgotten client can't hold a connection forever
 
@@ -266,9 +280,13 @@ async def stream_messages(
 
     user_id = current_user.id
 
+    fallback_poll = get_settings().sse_fallback_poll_seconds
+
     async def event_generator():
         last_seen: dict[int, str] = {}
-        elapsed = 0.0
+        started = time.monotonic()
+        notifier = get_notifier()
+        wake = notifier.register(conversation_id)
 
         try:
             yield {
@@ -277,7 +295,7 @@ async def stream_messages(
                 "data": json.dumps({"cursor": format_stream_cursor(positions)}),
             }
 
-            while elapsed < MAX_STREAM_SECONDS:
+            while time.monotonic() - started < MAX_STREAM_SECONDS:
                 if await request.is_disconnected():
                     logger.info(
                         "sse_client_disconnected",
@@ -285,6 +303,10 @@ async def stream_messages(
                     )
                     break
 
+                # Cleared BEFORE the read: a notification for a commit
+                # that lands during the read leaves it set, so the wait
+                # below returns at once and nothing waits for a poll.
+                wake.clear()
                 async with factory() as poll_session:
                     # Statuses are read BEFORE events on purpose: an
                     # execution's terminal status commits together with
@@ -350,11 +372,18 @@ async def stream_messages(
                             ),
                         }
 
-                await asyncio.sleep(POLL_INTERVAL_SECONDS)
-                elapsed += POLL_INTERVAL_SECONDS
+                if len(events) >= EVENT_BATCH_SIZE:
+                    continue  # more backlog is already committed
+                remaining = MAX_STREAM_SECONDS - (time.monotonic() - started)
+                interval = fallback_poll if notifier.healthy else POLL_INTERVAL_SECONDS
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=max(0.0, min(interval, remaining)))
+                except TimeoutError:
+                    pass
 
             yield {"event": "stream_end", "data": json.dumps({"reason": "timeout_or_disconnect"})}
         finally:
+            notifier.unregister(conversation_id, wake)
             await stream_limiter.release(user_id, stream_id)
 
     return EventSourceResponse(event_generator())

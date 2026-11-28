@@ -4,6 +4,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cache.event_notifier import note_conversation
 from app.core.event_payload_sanitizer import sanitize_event_payload
 from app.domain.conversations.models import Execution, ExecutionEvent
 
@@ -43,11 +44,13 @@ class ExecutionEventRepository:
         same row the worker's claim / the reaper already lock in the
         same transaction, so it adds no new lock ordering.
         """
-        await self._session.execute(
-            select(Execution.id)
-            .where(Execution.id == execution_id)
-            .with_for_update(key_share=True)
-        )
+        conversation_id = (
+            await self._session.execute(
+                select(Execution.conversation_id)
+                .where(Execution.id == execution_id)
+                .with_for_update(key_share=True)
+            )
+        ).scalar_one_or_none()
         next_sequence = (
             select(func.coalesce(func.max(ExecutionEvent.sequence), 0) + 1)
             .where(ExecutionEvent.execution_id == execution_id)
@@ -70,6 +73,7 @@ class ExecutionEventRepository:
         for _ in range(_APPEND_MAX_ATTEMPTS):
             sequence = (await self._session.execute(stmt)).scalar_one_or_none()
             if sequence is not None:
+                note_conversation(self._session, conversation_id)
                 return sequence
         raise RuntimeError(
             f"could not allocate an event sequence for execution {execution_id}"
@@ -90,6 +94,7 @@ class ExecutionEventRepository:
         )
         self._session.add(event)
         await self._session.flush()
+        await self._note(execution_id)
         return event
 
     async def add_idempotent(
@@ -114,7 +119,20 @@ class ExecutionEventRepository:
             )
         )
         result = await self._session.execute(stmt)
-        return result.rowcount == 1
+        if result.rowcount == 1:
+            await self._note(execution_id)
+            return True
+        return False
+
+    async def _note(self, execution_id: int) -> None:
+        """Announce (after commit) that this execution's conversation has a
+        new event, so its SSE streams wake up (app/cache/event_notifier.py)."""
+        conversation_id = (
+            await self._session.execute(
+                select(Execution.conversation_id).where(Execution.id == execution_id)
+            )
+        ).scalar_one_or_none()
+        note_conversation(self._session, conversation_id)
 
     async def get_by_execution_and_sequence(
         self, execution_id: int, sequence: int

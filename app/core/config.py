@@ -271,6 +271,11 @@ class Settings(BaseSettings):
     # Maximum simultaneously open SSE streams per user (see
     # app/cache/stream_limiter.py).
     max_concurrent_streams_per_user: int = 5
+    # SSE delivery: streams wake on a Redis Pub/Sub notification
+    # (app/cache/event_notifier.py) and re-read PostgreSQL; this is the
+    # durable fallback poll while that subscription is healthy. While it
+    # is not (Redis down, reconnecting), streams poll every 0.5 s.
+    sse_fallback_poll_seconds: float = Field(default=2.0, ge=0.1, le=30.0)
 
     # Celery task behavior
     celery_task_soft_time_limit: int = 45

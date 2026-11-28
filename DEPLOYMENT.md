@@ -484,6 +484,16 @@ execution events, coalesced per `LLM_STREAM_FLUSH_INTERVAL_MS` (default
 100). Both timeouts above apply to a streaming request unchanged; a stream
 that ends without the provider's finish marker is a `ProviderError`.
 
+SSE delivery: after a commit that wrote execution events, the writer
+publishes an empty Redis Pub/Sub notification for the conversation
+(`app/cache/event_notifier.py`); each API process holds one pattern
+subscription and wakes that conversation's streams, which then re-read
+PostgreSQL from their cursor. Redis is never the source of truth: a lost
+notification only delays delivery to the next fallback poll
+(`SSE_FALLBACK_POLL_SECONDS`, default 2.0; 0.5 s while the subscription is
+down). Channels include the Redis database index from `REDIS_URL`, because
+Pub/Sub is global to a Redis server.
+
 The per-operation timeout alone does not bound a request: OpenRouter keeps
 a non-streaming connection alive with whitespace while a model is queued,
 which resets a per-read timeout indefinitely.

@@ -47,4 +47,9 @@ async def _with_delivery_drain(coro_factory: Callable[[], Awaitable[T]]) -> T:
         try:
             await email_service.drain(get_settings().smtp_timeout_seconds + 5)
         finally:
-            await push_service.drain(get_settings().push_drain_timeout_seconds)
+            try:
+                await push_service.drain(get_settings().push_drain_timeout_seconds)
+            finally:
+                from app.cache import event_notifier
+
+                await event_notifier.drain()
