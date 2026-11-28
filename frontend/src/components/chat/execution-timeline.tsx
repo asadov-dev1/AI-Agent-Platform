@@ -19,6 +19,7 @@ const EXTRA_LABELS: Record<string, string> = {
   approval_resolved: 'Approval decided',
   memory_recalled: 'Memory recalled',
   model_fallback: 'Model fallback',
+  agent_started: 'Agent working',
 };
 
 // The steps the timeline knows how to draw. The durable event log also
@@ -40,6 +41,7 @@ const TIMELINE_EVENT_TYPES = new Set([
   'approval_resolved',
   'memory_recalled',
   'model_fallback',
+  'agent_started',
 ]);
 
 export function ExecutionTimeline({ events, getModelDisplayName, getAgentDisplayName, onDecideApproval, onCancel }: ExecutionTimelineProps) {
@@ -87,6 +89,19 @@ export function ExecutionTimeline({ events, getModelDisplayName, getAgentDisplay
           {evt.event_type === 'memory_recalled' && <div className="execution-step-result">{String(evt.payload.count)} memories used</div>}
           {evt.event_type === 'model_fallback' && <div className="execution-step-result">{String(evt.payload.failed_model)} → {String(evt.payload.next_model)} ({String(evt.payload.reason)})</div>}
           {isFailed && (evt.payload.error_message as string | undefined) && <div className="execution-step-error">{String(evt.payload.error_message)}</div>}
+          {evt.event_type === 'agent_started' && (
+            <div className="execution-step-result">{String(evt.payload.agent_name ?? evt.payload.agent_id)} ({String(evt.payload.position)}/{String(evt.payload.total)})</div>
+          )}
+          {isContribution && (evt.payload.error as string | undefined) && (
+            <div className="execution-step-error">{String(evt.payload.agent_name ?? evt.payload.agent_id)} failed: {String(evt.payload.error)}</div>
+          )}
+          {isCompleted && evt.payload.partial === true && (
+            <div className="execution-step-error" role="status">
+              Partial result
+              {Array.isArray(evt.payload.failed_agent_ids) && evt.payload.failed_agent_ids.length > 0 && ` — failed agents: ${(evt.payload.failed_agent_ids as string[]).join(', ')}`}
+              {Array.isArray(evt.payload.degraded) && (evt.payload.degraded as string[]).includes('synthesis_failed') && ' — final synthesis failed; showing raw contributions'}
+            </div>
+          )}
           {isContribution && (evt.payload.contribution as string | undefined) && (
             <div className="execution-step-contribution">{String(evt.payload.contribution)}</div>
           )}

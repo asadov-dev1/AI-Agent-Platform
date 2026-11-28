@@ -16,12 +16,25 @@ _MAX_CONTRIBUTING_AGENTS so this can never become unbounded fan-out
 (Sec. 23: "Set execution limits... token budgets... recursion/depth
 limits").
 
-Explicitly NOT implemented: parallel execution branches, a
-Manager/Planner agent that dynamically re-plans mid-execution, or
-persistent multi-agent execution state across requests. None have a
-concrete driver yet -- this is the real, bounded version of
-orchestration the current architecture actually needs and can support
-without inventing scope.
+Progress and recovery: ``on_agent_started`` fires before a specialist
+runs and ``on_contribution`` after it finishes, so the worker can persist
+which agent is working and what each one produced. The worker hands a
+retried or recovered attempt the contributions an earlier attempt already
+persisted (``prior_contributions``); those specialists are not run again,
+so their tool calls (side effects) are not repeated. Failed specialists
+are re-run.
+
+Specialists run sequentially on purpose: each sees the earlier ones'
+output (shared task context), and the worker's progress events go
+through one database session, which is not safe for concurrent use.
+Independent parallel branches belong to goal runs (app/workers/
+goal_support.py), which have their own persisted per-step state.
+
+Honest outcome: ``last_run_degraded`` lists what went wrong without
+failing the run outright (``"synthesis_failed"`` when the final answer
+is the raw contributions instead of a synthesis); the worker records it
+on ``execution_completed`` so a degraded answer never looks like a clean
+success.
 """
 from app.agents.base_agent import BaseAgent
 from app.agents.registry import (
@@ -95,6 +108,7 @@ class MultiAgentOrchestrator:
         self._reviewer = reviewer
         self._tool_context = tool_context
         self._approval_gate = approval_gate
+        self.last_run_degraded: list[str] = []
 
     async def run(
         self,
@@ -104,6 +118,8 @@ class MultiAgentOrchestrator:
         model: str | None = None,
         on_contribution=None,
         on_tool_call=None,
+        on_agent_started=None,
+        prior_contributions: dict[str, str] | None = None,
     ) -> tuple[str, list[str], LLMUsage]:
         """Run sequential multi-agent orchestration.
 
@@ -121,6 +137,8 @@ class MultiAgentOrchestrator:
         successful records behind the answer under review are handed to
         the synthesis reviewer (see Reviewer.review).
         """
+        self.last_run_degraded: list[str] = []
+        prior_contributions = prior_contributions or {}
         original_task = history[-1]["content"] if history else ""
         contributions: list[tuple[AgentDefinition, str]] = []
         failed_agent_ids: list[str] = []
@@ -133,6 +151,15 @@ class MultiAgentOrchestrator:
 
         for index, agent_id in enumerate(agent_ids):
             agent_def = get_agent_by_id(agent_id)
+            reused = prior_contributions.get(agent_def.id)
+            if reused is not None:
+                # Already produced and persisted by an earlier attempt of
+                # this execution: reuse it, do not call the agent (or its
+                # tools) again. No new event -- the original one stands.
+                contributions.append((agent_def, reused))
+                continue
+            if on_agent_started is not None:
+                await on_agent_started(agent_def, index + 1, len(agent_ids))
             agent = BaseAgent(
                 self._llm_client,
                 system_prompt=agent_def.system_prompt,
@@ -244,15 +271,19 @@ class MultiAgentOrchestrator:
                 extra={"error": str(exc)},
             )
             final_answer = contributions_text
+            self.last_run_degraded.append("synthesis_failed")
         except Exception as exc:
             logger.exception(
                 "multi_agent_synthesis_unexpected_failure",
                 extra={"error": str(exc)},
             )
             final_answer = contributions_text
+            self.last_run_degraded.append("synthesis_failed")
 
         # Self-review on synthesis (same bounded correction as before).
-        if self._reviewer is not None:
+        # Skipped when synthesis failed: there is no synthesized answer to
+        # correct, and a "corrected synthesis" would hide that failure.
+        if self._reviewer is not None and not self.last_run_degraded:
             review = await self._reviewer.review(
                 original_task, final_answer, tool_evidence=tool_evidence
             )

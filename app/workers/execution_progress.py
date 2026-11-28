@@ -51,6 +51,30 @@ class ExecutionProgress:
         await self._session.commit()
         return sequence
 
+    async def assert_owned(self, recovery_count: int) -> None:
+        """Raises ExecutionLeaseLost unless the execution is still
+        ``running`` under the claim identified by ``recovery_count``.
+
+        The row is locked FOR KEY SHARE, so a cancel or re-queue cannot
+        commit between this check and the caller's next commit: an event
+        appended right after it belongs to a claim that was live when it
+        was written. Used before work that has side effects (a streamed
+        reply chunk, the next orchestration specialist) so a cancelled or
+        re-queued attempt stops there instead of at its next heartbeat.
+        """
+        row = (
+            await self._session.execute(
+                select(Execution.status, Execution.recovery_count)
+                .where(Execution.id == self._execution_id)
+                .with_for_update(key_share=True)
+            )
+        ).one_or_none()
+        if row is None or row.status != "running" or row.recovery_count != recovery_count:
+            await self._session.rollback()
+            raise ExecutionLeaseLost(
+                f"execution {self._execution_id} is no longer running under this claim"
+            )
+
 
 class ToolCallRecorder:
     """Records tool activity as ``tool_started`` and
@@ -181,16 +205,4 @@ class ReplyStreamRecorder:
         self.events_written += 1
 
     async def _assert_owned(self) -> None:
-        session = self._progress.session
-        row = (
-            await session.execute(
-                select(Execution.status, Execution.recovery_count)
-                .where(Execution.id == self._progress.execution_id)
-                .with_for_update(key_share=True)
-            )
-        ).one_or_none()
-        if row is None or row.status != "running" or row.recovery_count != self._recovery_count:
-            await session.rollback()
-            raise ExecutionLeaseLost(
-                f"execution {self._progress.execution_id} is no longer running under this claim"
-            )
+        await self._progress.assert_owned(self._recovery_count)

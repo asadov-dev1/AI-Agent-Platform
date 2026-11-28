@@ -205,7 +205,7 @@ class ExecutionEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('execution_queued','agent_selected','execution_started','execution_completed','execution_failed','execution_contribution','tool_started','tool_completed','tool_failed','message_update','execution_cancelled','approval_requested','approval_resolved','memory_recalled','model_fallback','reply_delta')",
+            "event_type IN ('execution_queued','agent_selected','execution_started','execution_completed','execution_failed','execution_contribution','tool_started','tool_completed','tool_failed','message_update','execution_cancelled','approval_requested','approval_resolved','memory_recalled','model_fallback','reply_delta','agent_started')",
             name="ck_execution_events_event_type",
         ),
         UniqueConstraint("execution_id", "sequence", name="uq_execution_events_execution_id_sequence"),

@@ -53,4 +53,17 @@ describe('ExecutionTimeline platform events', () => {
     expect(screen.getByText('3 memories used')).toBeTruthy();
     expect(screen.getByText(/a\/x → b\/y/)).toBeTruthy();
   });
+
+  it('shows which orchestration agent is working, failed contributions and a partial result', () => {
+    render(<ExecutionTimeline {...props} events={[
+      ev(1, 'agent_started', { agent_id: 'research_agent', agent_name: 'Research Agent', position: 1, total: 2 }),
+      ev(2, 'execution_contribution', { agent_id: 'research_agent', agent_name: 'Research Agent', contribution: null, error: 'provider down' }),
+      ev(3, 'execution_completed', { partial: true, failed_agent_ids: ['research_agent'], degraded: ['synthesis_failed'] }),
+    ]} />);
+    expect(screen.getByText('Research Agent (1/2)')).toBeTruthy();
+    expect(screen.getByText('Research Agent failed: provider down')).toBeTruthy();
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('failed agents: research_agent');
+    expect(status.textContent).toContain('final synthesis failed');
+  });
 });

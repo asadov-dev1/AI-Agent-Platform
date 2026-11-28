@@ -1072,6 +1072,34 @@ benchmarked: the E2E stack runs no sandbox worker.
 | NOT TESTED | real-provider TTFT; streaming through a TLS proxy or load balancer; sandbox/browser dispatch latency; multiple API processes against one Redis (each process subscribes on its own; covered by design, not exercised) |
 | Deployment | not done: the deployed images predate all of §19, and migration `f1a3c5e7b9d2` is pending on live |
 
+## 20. Agent execution campaign (2026-11-28)
+
+### 20.1 Multi-agent orchestration lifecycle
+
+Inspected `app/agents/multi_agent_orchestrator.py` and its worker path
+(`app/workers/tasks.py`). Gaps found and fixed:
+
+| Gap (verified in code) | Fix |
+|---|---|
+| No event when a specialist *starts*; the UI could only show finished contributions | New durable `agent_started` event (agent, position, total); migration `a7c3e9d1f5b2` widens the event-type CHECK (superset, NOT VALID + VALIDATE; downgrade deletes the rows) |
+| A retried/recovered attempt re-ran every specialist, repeating their tool side effects | Worker passes contributions already persisted as `execution_contribution` events (`_persisted_contributions`); those agents are skipped. Failed ones are re-run |
+| A failed synthesis returned the raw contributions as a normal-looking success | `execution_completed` now carries `partial: true, degraded: ["synthesis_failed"]`; the reviewer is not run on the raw text |
+| Cancel took effect only at the next heartbeat, so the next specialist (and its tools) could still start | `ExecutionProgress.assert_owned` (row lock FOR KEY SHARE, shared with the reply stream) runs before every specialist |
+| Timeline did not show failed contributions or partial results | `execution-timeline.tsx` renders agent-working rows, per-agent errors and a partial-result notice |
+
+Specialists stay sequential by design (shared context; one DB session).
+Parallel independent branches remain the goal-run path.
+
+Tests: `tests/integration/test_orchestration_lifecycle.py` (partial failure,
+failed synthesis, all agents failing, recovered attempt reuses persisted
+contributions, cancel between agents) on real PostgreSQL with a scripted
+provider; `frontend/tests/execution_timeline_platform.test.tsx`.
+
+Gates (this checkpoint):
+- `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q` (3.14): 1855 passed, exit 0
+- `scripts/ci_local_backend.sh` (3.12): 1815 passed, 40 skipped (Docker-CLI tests), exit 0
+- `cd frontend && npx vitest run`: 187 passed; `npx tsc --noEmit`: exit 0
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash

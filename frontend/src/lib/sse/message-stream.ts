@@ -48,6 +48,7 @@ const EXECUTION_EVENT_TYPES = new Set([
   'agent_selected',
   'execution_started',
   'execution_contribution',
+  'agent_started',
   'tool_started',
   'tool_completed',
   'tool_failed',

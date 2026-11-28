@@ -151,7 +151,9 @@ async def test_high_complexity_multi_agent_task_orchestrates(independent_session
         "execution_queued",
         "execution_started",
         "agent_selected",  # the specialists chosen for orchestration
+        "agent_started",
         "execution_contribution",
+        "agent_started",
         "execution_contribution",
         "message_update",
         "execution_completed",

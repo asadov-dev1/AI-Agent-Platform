@@ -184,6 +184,24 @@ async def _load_task_analysis_result(
     )
 
 
+async def _persisted_contributions(session, execution_id: int) -> dict[str, str]:
+    """Specialist contributions earlier attempts of this execution
+    already persisted, by agent id (latest wins). A retried or recovered
+    orchestration reuses them instead of running those agents -- and
+    their tools -- a second time. Failed contributions are not included,
+    so failed specialists are retried."""
+    events = await ExecutionEventRepository(session).get_events_by_type(
+        execution_id, "execution_contribution"
+    )
+    found: dict[str, str] = {}
+    for event in events:
+        payload = event.payload or {}
+        agent_id, text = payload.get("agent_id"), payload.get("contribution")
+        if isinstance(agent_id, str) and isinstance(text, str) and not payload.get("error"):
+            found[agent_id] = text
+    return found
+
+
 async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> None:
     settings = get_settings()
     started_at = time.monotonic()
@@ -358,6 +376,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
 
         orchestration_agent_ids = []
         failed_agent_ids = []
+        degraded: list[str] = []
         total_usage = LLMUsage()
 
         # Persists tool_started / tool_completed / tool_failed events as
@@ -399,6 +418,20 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                     approval_gate=approval_gate,
                 )
 
+                async def on_agent_started(agent_def, index, total):
+                    # Fenced: a cancelled or re-queued attempt stops here,
+                    # before the next specialist (and its tools) runs.
+                    await progress.assert_owned(recovery_count)
+                    await progress.emit(
+                        "agent_started",
+                        {
+                            "agent_id": agent_def.id,
+                            "agent_name": agent_def.display_name,
+                            "position": index,
+                            "total": total,
+                        },
+                    )
+
                 async def on_contribution(agent_def, contribution, index, error=None):
                     await progress.emit(
                         "execution_contribution",
@@ -418,7 +451,10 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                     model=message.selected_model,
                     on_contribution=on_contribution,
                     on_tool_call=on_tool_call,
+                    on_agent_started=on_agent_started,
+                    prior_contributions=await _persisted_contributions(session, message_id),
                 )
+                degraded = list(orchestrator.last_run_degraded)
                 total_usage.input_tokens += orchestration_usage.input_tokens
                 total_usage.output_tokens += orchestration_usage.output_tokens
                 total_usage.total_tokens += orchestration_usage.total_tokens
@@ -580,6 +616,9 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 completed_payload["partial"] = True
                 completed_payload["failed_agent_ids"] = failed_agent_ids
                 completed_payload["failed_agent_count"] = len(failed_agent_ids)
+            if degraded:
+                completed_payload["partial"] = True
+                completed_payload["degraded"] = degraded
             await progress.append("execution_completed", completed_payload)
             await session.commit()
             await _record_metric(

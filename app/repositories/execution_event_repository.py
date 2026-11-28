@@ -175,6 +175,19 @@ class ExecutionEventRepository:
         )
         return list(result.scalars().all())
 
+    async def get_events_by_type(
+        self, execution_id: int, event_type: str
+    ) -> list[ExecutionEvent]:
+        result = await self._session.execute(
+            select(ExecutionEvent)
+            .where(
+                ExecutionEvent.execution_id == execution_id,
+                ExecutionEvent.event_type == event_type,
+            )
+            .order_by(ExecutionEvent.sequence.asc())
+        )
+        return list(result.scalars().all())
+
     async def count_events(self, execution_id: int) -> int:
         result = await self._session.execute(
             select(func.count(ExecutionEvent.event_id)).where(
