@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import shutil
 import subprocess
 import sys
 import types as pytypes
@@ -157,7 +158,7 @@ def test_python_message_done_covers_exactly_the_terminal_server_statuses():
 # --------------------------------------------------------------------------- TypeScript SDK
 def _tsc() -> Path | None:
     p = sc.TS_SDK / "node_modules" / ".bin" / "tsc"
-    return p if p.exists() else None
+    return p if p.exists() and shutil.which("node") else None  # tsc is a node script
 
 
 def _emit_checks() -> str:
@@ -206,7 +207,7 @@ def _explain(tsc_output: str, check_source: str) -> str:
     return "\n".join(sorted(set(out))) or tsc_output
 
 
-@pytest.mark.skipif(_tsc() is None, reason="TypeScript SDK dependencies not installed (cd sdks/typescript && npm ci)")
+@pytest.mark.skipif(_tsc() is None, reason="needs node and the TypeScript SDK dependencies (cd sdks/typescript && npm ci)")
 def test_typescript_types_match_the_schema(tmp_path):
     check = tmp_path / "check.ts"
     check.write_text(_emit_checks())
@@ -218,7 +219,7 @@ def test_typescript_types_match_the_schema(tmp_path):
     assert proc.returncode == 0, "TypeScript SDK types drifted from the OpenAPI schema:\n" + _explain(proc.stdout + proc.stderr, check.read_text())
 
 
-@pytest.mark.skipif(_tsc() is None, reason="TypeScript SDK dependencies not installed (cd sdks/typescript && npm ci)")
+@pytest.mark.skipif(_tsc() is None, reason="needs node and the TypeScript SDK dependencies (cd sdks/typescript && npm ci)")
 def test_typescript_parity_check_detects_drift(tmp_path):
     """The comparison itself must fail on a missing, extra, retyped, renulled and optional field."""
     src = (sc.TS_SDK / "src" / "types.ts").read_text()
