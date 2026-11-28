@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -209,7 +209,7 @@ async def terminate_sandbox(
     # sandbox worker that owns the container observes the new status and
     # kills and removes the container and its workspace.
     repo = SandboxRepository(session)
-    completed_at = datetime.utcnow()
+    completed_at = datetime.now(timezone.utc)
     terminated = await repo.terminate_sandbox(sandbox_id, completed_at)
 
     if terminated:

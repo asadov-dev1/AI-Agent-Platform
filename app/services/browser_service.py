@@ -208,7 +208,7 @@ class BrowserService:
         action = await self.get_action(owner_id, action_id)
         if action.status in _OPEN and action.sandbox_id is not None:
             sandboxes = SandboxRepository(self._session)
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             if await sandboxes.terminate_sandbox(action.sandbox_id, now):
                 events = SandboxEventRepository(self._session)
                 await events.add_idempotent(

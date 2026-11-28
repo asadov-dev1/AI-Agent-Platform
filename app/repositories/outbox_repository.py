@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select, text, update
@@ -157,7 +157,7 @@ class OutboxRepository:
             .where(Outbox.outbox_id == outbox_id, Outbox.status == "delivering")
             .values(
                 status="delivered",
-                delivered_at=datetime.utcnow(),
+                delivered_at=datetime.now(timezone.utc),
                 last_error=None,
             )
         )

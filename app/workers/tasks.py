@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -211,7 +211,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
             return
 
         # Atomically claim the execution for processing (running)
-        claimed = await exec_repo.claim_running(message_id, datetime.utcnow())
+        claimed = await exec_repo.claim_running(message_id, datetime.now(timezone.utc))
         if not claimed:
             # Another worker already claimed it or execution not in pending state
             logger.info(
@@ -235,7 +235,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
         await progress.emit(
             "execution_started",
             {
-                "started_at": datetime.utcnow().isoformat(),
+                "started_at": datetime.now(timezone.utc).isoformat(),
                 "agent_id": message.selected_agent_id,
                 "model": message.selected_model,
                 "attempt": recovery_count + retry_count + 1,
@@ -427,7 +427,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 # mark execution as completed with a note about partial results.
                 # If all agents failed, mark execution as failed.
                 if failed_agent_ids and not reply:
-                    completed_at = datetime.utcnow()
+                    completed_at = datetime.now(timezone.utc)
                     await repo.fail_pending(
                         message_id,
                         f"All orchestration agents failed: {', '.join(failed_agent_ids)}",
@@ -488,7 +488,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
             await session.commit()
             raise
         except ProviderError as exc:
-            completed_at = datetime.utcnow()
+            completed_at = datetime.now(timezone.utc)
             await repo.fail_pending(message_id, str(exc))
             await exec_repo.fail_execution(message_id, completed_at)
             await progress.append(
@@ -507,7 +507,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
             logger.warning("chat_task_provider_failed", extra={"message_id": message_id})
             return
 
-        completed_at = datetime.utcnow()
+        completed_at = datetime.now(timezone.utc)
         transitioned = await repo.complete_pending(message_id, reply)
         if transitioned:
             # Obtain the complete persisted assistant message representation
@@ -849,7 +849,7 @@ async def _fail_terminal_outbox_target(session, entry) -> None:
     running. This mirrors the worker's own terminal-failure path, but
     is only reached when publication is known to be impossible.
     """
-    failed_at = datetime.utcnow()
+    failed_at = datetime.now(timezone.utc)
 
     if entry.message_id is not None:
         messages = MessageRepository(session)
@@ -1471,7 +1471,7 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
             return
 
         # Atomically claim the sandbox for starting
-        started_at = datetime.utcnow()
+        started_at = datetime.now(timezone.utc)
         claimed = await repo.claim_starting(sandbox_id, started_at)
         if not claimed:
             logger.info(
@@ -1513,7 +1513,7 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
             event_type="sandbox_started",
             payload={
                 "sandbox_id": sandbox_id,
-                "started_at": datetime.utcnow().isoformat(),
+                "started_at": datetime.now(timezone.utc).isoformat(),
             },
         )
         await session.commit()
@@ -1554,7 +1554,7 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
                 )
                 raise SandboxExecutionTimeout(sandbox.timeout_seconds) from None
 
-            completed_at = datetime.utcnow()
+            completed_at = datetime.now(timezone.utc)
 
             if exit_code == 0:
                 completed = await repo.complete_sandbox(
@@ -1598,7 +1598,7 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
 
         except asyncio.CancelledError:
             # Handle cancellation
-            completed_at = datetime.utcnow()
+            completed_at = datetime.now(timezone.utc)
             if await repo.terminate_sandbox(sandbox_id, completed_at):
                 max_seq = await event_repo.get_max_sequence(sandbox_id)
                 await event_repo.add_idempotent(
@@ -1617,7 +1617,7 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
             # container and workspace are gone. Nothing to persist.
             logger.info("sandbox_terminated_by_user", extra={"sandbox_id": sandbox_id})
         except SandboxExecutionTimeout as exc:
-            completed_at = datetime.utcnow()
+            completed_at = datetime.now(timezone.utc)
             # Guarded transition: a concurrent user termination wins.
             timed_out = await repo.timeout_sandbox(sandbox_id, completed_at, str(exc))
             if timed_out:
@@ -1643,7 +1643,7 @@ async def _process_sandbox_async(sandbox_id: int) -> None:
             )
         except Exception as exc:
             logger.error("sandbox_task_error", extra={"sandbox_id": sandbox_id, "error": str(exc)})
-            completed_at = datetime.utcnow()
+            completed_at = datetime.now(timezone.utc)
             if await repo.fail_sandbox(
                 sandbox_id, completed_at, f"Internal error: {exc}"
             ):

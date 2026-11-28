@@ -17,11 +17,17 @@ def org_visible(organization_id_column, user_id: int):
     return or_(
         organization_id_column.is_(None),
         exists(
-            select(1).where(
+            # Member and organization are joined to each other explicitly
+            # (not only both to the outer column), so the EXISTS is one
+            # join, not two unrelated FROM entries (SQLAlchemy's
+            # cartesian-product warning on every tenant-scoped query).
+            select(1)
+            .select_from(OrganizationMember)
+            .join(Organization, Organization.id == OrganizationMember.organization_id)
+            .where(
                 and_(
                     OrganizationMember.organization_id == organization_id_column,
                     OrganizationMember.user_id == user_id,
-                    Organization.id == organization_id_column,
                     Organization.status == "active",
                 )
             )
