@@ -1,0 +1,340 @@
+{
+  "k": 5,
+  "queries": 32,
+  "recall_at_k": 0.9615,
+  "precision_at_k": 0.4051,
+  "mrr": 0.9423,
+  "ndcg_at_k": 0.9473,
+  "duplicate_rate": 0.0156,
+  "stale_hits": 0,
+  "contradicted_hits": 3,
+  "leak_hits": 0,
+  "scope_violation_hits": 0,
+  "avg_hits_on_no_answer_queries": 5,
+  "avg_hits_per_query": 4.0,
+  "avg_prompt_chars": 650.5,
+  "latency_ms_p50": 13.66,
+  "latency_ms_p95": 17.0,
+  "per_query": [
+    {
+      "qid": "q_coffee",
+      "category": "semantic",
+      "returned": [
+        "coffee_dup",
+        "coffee",
+        "meet_new",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_lang",
+      "category": "semantic",
+      "returned": [
+        "lang",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_pet",
+      "category": "semantic",
+      "returned": [
+        "pet"
+      ]
+    },
+    {
+      "qid": "q_diet",
+      "category": "semantic",
+      "returned": [
+        "diet"
+      ]
+    },
+    {
+      "qid": "q_style",
+      "category": "semantic",
+      "returned": [
+        "style",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_editor",
+      "category": "semantic",
+      "returned": [
+        "editor",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_music",
+      "category": "semantic",
+      "returned": [
+        "music",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_ticket",
+      "category": "keyword",
+      "returned": [
+        "ticket",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_laptop",
+      "category": "keyword",
+      "returned": [
+        "laptop"
+      ]
+    },
+    {
+      "qid": "q_manager",
+      "category": "keyword",
+      "returned": [
+        "manager"
+      ]
+    },
+    {
+      "qid": "q_beagle",
+      "category": "keyword",
+      "returned": [
+        "pet"
+      ]
+    },
+    {
+      "qid": "q_coffee_kw",
+      "category": "duplicate",
+      "returned": [
+        "coffee",
+        "coffee_dup"
+      ]
+    },
+    {
+      "qid": "q_team",
+      "category": "contradiction",
+      "returned": [
+        "team_old",
+        "team_new",
+        "manager",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_meet",
+      "category": "contradiction",
+      "returned": [
+        "meet_new",
+        "meet_old",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_flight",
+      "category": "contradiction",
+      "returned": [
+        "flight_user",
+        "flight_agent",
+        "style"
+      ]
+    },
+    {
+      "qid": "q_city",
+      "category": "update",
+      "returned": [
+        "city",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_trip",
+      "category": "lifecycle",
+      "returned": [
+        "flight_user",
+        "flight_agent",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_db_arch",
+      "category": "lifecycle",
+      "returned": [
+        "noise",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_budget_del",
+      "category": "lifecycle",
+      "returned": [
+        "noise",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_p1_db",
+      "category": "scope",
+      "returned": [
+        "p1_db",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_p1_deploy",
+      "category": "scope",
+      "returned": [
+        "p1_deploy",
+        "laptop"
+      ]
+    },
+    {
+      "qid": "q_p1_tests",
+      "category": "scope",
+      "returned": [
+        "p1_tests",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_p1b_db",
+      "category": "scope",
+      "returned": [
+        "noise",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_w1_budget",
+      "category": "scope",
+      "returned": [
+        "w1_budget",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_p2_db",
+      "category": "scope",
+      "returned": [
+        "p2_db",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_nowhere_db",
+      "category": "scope",
+      "returned": [
+        "noise",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_writer",
+      "category": "scope",
+      "returned": [
+        "writer_style",
+        "style",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_writer_other",
+      "category": "scope",
+      "returned": [
+        "style",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_u2_ticket",
+      "category": "isolation",
+      "returned": [
+        "u2_ticket",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_u2_coffee",
+      "category": "isolation",
+      "returned": [
+        "u2_coffee",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    },
+    {
+      "qid": "q_u3_budget",
+      "category": "isolation",
+      "returned": [
+        "u3_budget"
+      ]
+    },
+    {
+      "qid": "q_irrelevant",
+      "category": "irrelevant",
+      "returned": [
+        "noise",
+        "noise",
+        "noise",
+        "noise",
+        "noise"
+      ]
+    }
+  ]
+}

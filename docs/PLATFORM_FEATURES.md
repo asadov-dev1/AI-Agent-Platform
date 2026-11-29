@@ -466,6 +466,22 @@ datastore, because nothing measured requires one.
    `MEMORY_DEDUPE_DISTANCE` **and** >= 0.9 lexical overlap with the same polarity and numbers)
    become extra provenance on the original. Contradictions (same subject, opposite polarity or
    different numbers) are flagged in `memory_conflicts` -- detection only.
+   *Retrieval quality (2026-11-29):* function words never reach the lexical query
+   (`QUERY_STOPWORDS`) and words of 5+ characters match as prefixes (`deploy` -> `deploys`).
+   After fusion, `app/memory/selection.py` drops hits below 30 % of the best score, skips
+   near-duplicates of a better hit, and passes on only the more trustworthy memory of a
+   contradicting pair (stated > inferred, then confidence, then newer; recorded open conflicts
+   and live polarity contradictions; a number-only difference needs >= 0.75 overlap; a
+   *dismissed* conflict keeps both). Stored data is never changed by recall. The recall context
+   is re-checked against the user's **current** access (`MemoryService.recall_context_for`):
+   after removal from a project, its project memories stop being recalled there; after losing
+   workspace or organization access, so do that workspace's memories (fail closed to
+   user-wide). Saves of one user are serialised with a transaction-scoped advisory lock (no
+   duplicate rows from concurrent identical saves), edits row-lock the memory (each concurrent
+   edit keeps its own version), agent-written memory text passes the server-side sensitive-data
+   redactor (`app/extension/redaction.py`; what the user types explicitly is kept as typed), and
+   recalled text cannot open or close the prompt's `<memory>` / `<related_projects>` blocks.
+   Measured before/after: `docs/MEMORY_RETRIEVAL_EVALUATION.md`.
 4. **Memory intelligence.** `memory_ingest` jobs learn from finished work: a completed goal run
    (queued automatically on completion, in the completion transaction), a research session
    (verified claims -> `stated` facts, single-source -> `inferred` notes, contradicted/outdated/

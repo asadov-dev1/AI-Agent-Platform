@@ -64,6 +64,7 @@ def _numbers(text: str) -> frozenset[str]:
 @dataclass(frozen=True)
 class ConflictVerdict:
     reason: str
+    kind: str = "negation"  # negation | value
 
 
 def is_near_duplicate(a: str, b: str) -> bool:
@@ -85,6 +86,7 @@ def find_contradiction(a: str, b: str) -> ConflictVerdict | None:
     if numbers_a and numbers_b and numbers_a != numbers_b:
         return ConflictVerdict(
             f"Different values for the same subject ({', '.join(sorted(numbers_a))} vs "
-            f"{', '.join(sorted(numbers_b))})"
+            f"{', '.join(sorted(numbers_b))})",
+            kind="value",
         )
     return None

@@ -1,0 +1,480 @@
+{
+  "k": 5,
+  "queries": 32,
+  "recall_at_k": 1.0,
+  "precision_at_k": 0.859,
+  "mrr": 1.0,
+  "ndcg_at_k": 1.0,
+  "duplicate_rate": 0.0,
+  "stale_hits": 0,
+  "contradicted_hits": 0,
+  "leak_hits": 0,
+  "scope_violation_hits": 0,
+  "avg_hits_on_no_answer_queries": 0.667,
+  "avg_hits_per_query": 1.188,
+  "avg_prompt_chars": 413.9,
+  "latency_ms_p50": 11.58,
+  "latency_ms_p95": 17.03,
+  "per_query": [
+    {
+      "qid": "q_coffee",
+      "category": "semantic",
+      "returned": [
+        "coffee_dup",
+        "meet_new"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ],
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_lang",
+      "category": "semantic",
+      "returned": [
+        "lang"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_pet",
+      "category": "semantic",
+      "returned": [
+        "pet"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_diet",
+      "category": "semantic",
+      "returned": [
+        "diet"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_style",
+      "category": "semantic",
+      "returned": [
+        "style"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_editor",
+      "category": "semantic",
+      "returned": [
+        "editor"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_music",
+      "category": "semantic",
+      "returned": [
+        "music"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_ticket",
+      "category": "keyword",
+      "returned": [
+        "ticket"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_laptop",
+      "category": "keyword",
+      "returned": [
+        "laptop"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_manager",
+      "category": "keyword",
+      "returned": [
+        "manager"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_beagle",
+      "category": "keyword",
+      "returned": [
+        "pet"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_coffee_kw",
+      "category": "duplicate",
+      "returned": [
+        "coffee"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_team",
+      "category": "contradiction",
+      "returned": [
+        "team_new",
+        "manager",
+        "noise"
+      ],
+      "noise": [
+        "Note 190: figures and furniture what spreadsheet this grooming"
+      ],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ],
+        [
+          "semantic",
+          "text"
+        ],
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_meet",
+      "category": "contradiction",
+      "returned": [
+        "meet_new",
+        "coffee_dup"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ],
+        [
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_flight",
+      "category": "contradiction",
+      "returned": [
+        "flight_user",
+        "style"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ],
+        [
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_city",
+      "category": "update",
+      "returned": [
+        "city"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_trip",
+      "category": "lifecycle",
+      "returned": [
+        "flight_user"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_db_arch",
+      "category": "lifecycle",
+      "returned": [],
+      "noise": [],
+      "matched_by": []
+    },
+    {
+      "qid": "q_budget_del",
+      "category": "lifecycle",
+      "returned": [
+        "noise"
+      ],
+      "noise": [
+        "Note 105: onboarding the parking should invoice what retro"
+      ],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_p1_db",
+      "category": "scope",
+      "returned": [
+        "p1_db"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_p1_deploy",
+      "category": "scope",
+      "returned": [
+        "p1_deploy",
+        "laptop"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ],
+        [
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_p1_tests",
+      "category": "scope",
+      "returned": [
+        "p1_tests"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_p1b_db",
+      "category": "scope",
+      "returned": [
+        "p1b_db"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_w1_budget",
+      "category": "scope",
+      "returned": [
+        "w1_budget",
+        "noise"
+      ],
+      "noise": [
+        "Note 105: onboarding the parking should invoice what retro"
+      ],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ],
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_p2_db",
+      "category": "scope",
+      "returned": [
+        "p2_db"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_nowhere_db",
+      "category": "scope",
+      "returned": [],
+      "noise": [],
+      "matched_by": []
+    },
+    {
+      "qid": "q_writer",
+      "category": "scope",
+      "returned": [
+        "writer_style",
+        "style"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ],
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_writer_other",
+      "category": "scope",
+      "returned": [
+        "style"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_u2_ticket",
+      "category": "isolation",
+      "returned": [
+        "u2_ticket"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    },
+    {
+      "qid": "q_u2_coffee",
+      "category": "isolation",
+      "returned": [
+        "u2_coffee"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_u3_budget",
+      "category": "isolation",
+      "returned": [
+        "u3_budget"
+      ],
+      "noise": [],
+      "matched_by": [
+        [
+          "semantic",
+          "text"
+        ]
+      ]
+    },
+    {
+      "qid": "q_irrelevant",
+      "category": "irrelevant",
+      "returned": [
+        "noise"
+      ],
+      "noise": [
+        "Note 158: feedback and quarterly the folder with figures"
+      ],
+      "matched_by": [
+        [
+          "semantic"
+        ]
+      ]
+    }
+  ]
+}

@@ -1478,6 +1478,84 @@ in the test tooling.
   change and were left alone.
 - Development host only; not deployed, nothing pushed, live DB untouched.
 
+## Long-term memory retrieval quality (2026-11-29)
+
+Commit: `__COMMIT__`. Improves the existing Phase 5 memory system in place
+(no new store, no migration, no API/SDK schema change; `MemoryHit` unchanged).
+Details and metrics: `docs/MEMORY_RETRIEVAL_EVALUATION.md`.
+
+Implemented:
+- Lexical retrieval: function words are filtered out of the query (`QUERY_STOPWORDS`),
+  and terms of 5+ characters match as prefixes. The tsquery is still built only
+  from letter/digit tokens.
+- Post-fusion selection (`app/memory/selection.py`): weak tail dropped
+  (< 30 % of the best score), near-duplicates removed, contradictions resolved for
+  the prompt (stated > inferred > confidence > newer; open conflicts plus live
+  polarity checks; number-only differences need >= 0.75 overlap; dismissed
+  conflicts keep both). Recall never changes stored data.
+- Permissions at recall: `recall_context_for` re-checks current project,
+  workspace and organization access, failing closed to user-wide scope.
+- Lifecycle: concurrent saves of one user are serialised with a
+  transaction-scoped advisory lock, so no duplicate rows. Edits, restores and
+  archive row-lock the memory, so each concurrent edit keeps its own version.
+- Sensitive data: agent-written memory passes the server-side redactor. Text
+  the user types is kept as typed.
+- Vector recall: `hnsw.ef_search` = 200 for memory queries (default 40).
+- Prompt safety: memory and related-project text cannot open or close the
+  `<memory>` / `<related_projects>` blocks.
+
+Evaluation (synthetic dataset, real PostgreSQL, `recall_for_prompt`, k=5;
+baseline on `94ea6bb`, identical across 3 runs each):
+| Metric | Baseline | After |
+|---|---|---|
+| Recall@5 | 0.9615 | 1.0 |
+| Precision@5 | 0.4051 | 0.8590 |
+| MRR / nDCG@5 | 0.9423 / 0.9473 | 1.0 / 1.0 |
+| Duplicate rate | 0.0156 | 0.0 |
+| Contradicted hits | 3 | 0 |
+| Stale / leak / scope-violation hits | 0 / 0 / 0 | 0 / 0 / 0 |
+| Hits on no-answer queries | 5.0 | 0.67 |
+| Injected memory chars per query | 650.5 | 413.9 |
+| Latency p50 / p95 (ms) | 13.7 / 17.0 | 11.6 / 17.0 |
+Large collection (1,900 memories × 2 users, HNSW index path forced): search median 21 ms (5 runs);
+the correct memory ranks first; no rows from the other user.
+
+Defects found and fixed (each has a regression test): concurrent identical
+saves could store duplicates (check-then-insert, no unique key); concurrent
+edits raced on the version number; stored text could close the prompt's data
+block; recall used project/workspace scope without re-checking current access;
+HNSW vector recall missed an isolated true neighbour among thousands of other
+users' vectors at pgvector's default `ef_search` 40 (found by the 3.12 gate's
+fresh database, which used the index; reproduced on the host by forcing the index
+path). Fixed with `HNSW_EF_SEARCH = 200` for memory queries. At 100 it still failed
+2 of 3 runs; at 200 it passed 8 of 8.
+
+Tests: `tests/unit/test_memory_selection.py` (11),
+`tests/integration/test_memory_retrieval_quality.py` (11: semantic/keyword,
+duplicates/contradictions, updates/expiry/archive/delete, permission changes,
+cross-user, redaction, concurrent saves, concurrent edits, large collection, chat
+worker path across conversations, goal-run project recall), and
+`tests/memory_eval` (1, isolation floor).
+
+Gates (all executed):
+- 3.14 `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider`: 1978 passed, exit 0
+- 3.12 `scripts/ci_local_backend.sh HEAD`: 1938 passed, 40 skipped; every CI step exit 0
+- `ruff check --isolated --select E9,F63,F7 app tests scripts`: pass; `scripts/check_class_shadowing.py`: pass
+- `cd frontend && npx vitest run`: 197 passed; `npx tsc --noEmit` exit 0; `npx eslint` 0 errors (14 pre-existing warnings)
+- Playwright, isolated stack :8110: full suite 22 passed
+- Isolated stack, real API + Celery worker: memory recall probe passed (the expected
+  memory was recalled and the contradicted older fact was suppressed).
+
+Limitations:
+- The evaluation embedder is synthetic. The configured embedding model was not
+  measured.
+- The E2E stub embedder makes all texts similar, so precision cannot be measured
+  on that stack.
+- 4 semantic-only weak hits remain just inside the 0.75 distance cutoff (not retuned).
+- Contradictions that neither the lexical detector nor the user has flagged
+  (low word overlap) are not suppressed.
+- Not deployed; no migration needed.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash

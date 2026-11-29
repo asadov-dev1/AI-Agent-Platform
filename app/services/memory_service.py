@@ -40,7 +40,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.embedding_client import EmbeddingClient
@@ -56,13 +56,19 @@ from app.domain.memory.models import (
     Memory,
 )
 from app.domain.workspaces.models import Project
+from app.extension.redaction import redact
 from app.memory.conflicts import is_near_duplicate
 from app.memory.scoring import Candidate, Scored, fuse
+from app.memory.selection import select as select_hits
 from app.memory.types import SourceRef
 from app.repositories.knowledge_repository import KnowledgeRepository
 from app.repositories.memory_meta_repository import MemoryMetaRepository
 from app.repositories.memory_repository import MemoryContext, MemoryRepository, text_query_terms
-from app.repositories.workspace_repository import ProjectMemberRepository, WorkspaceRepository
+from app.repositories.workspace_repository import (
+    ProjectMemberRepository,
+    ProjectRepository,
+    WorkspaceRepository,
+)
 from app.services.memory_conflict_service import MemoryConflictDetector
 
 logger = get_logger(__name__)
@@ -73,6 +79,8 @@ _AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,64}$")
 _CERTAINTY_RANK = {"uncertain": 0, "inferred": 1, "stated": 2}
 _DEFAULT_CONFIDENCE = {"stated": 1.0, "inferred": 0.8, "uncertain": 0.5}
 _UNSET = object()
+# Recalled text must never open or close one of the prompt's data blocks.
+_DATA_TAG_RE = re.compile(r"<\s*/?\s*(?:memory|related_projects)\b[^>]*>?", re.IGNORECASE)
 
 
 class MemoryDisabledError(AppError):
@@ -148,6 +156,29 @@ class MemoryService:
             ).scalar_one_or_none()
         return MemoryContext(user_id, project_id, workspace_id, agent_id)
 
+    async def recall_context_for(
+        self, user_id: int, project_id: int | None, agent_id: str | None = None
+    ) -> MemoryContext:
+        """The recall context, re-checked against the user's CURRENT
+        access. A memory is owned by its user, but a project or workspace
+        scope only applies while the user may still work there: after
+        removal from a project, its project memories stop being recalled;
+        after losing workspace (or organization) access, so do that
+        workspace's memories. Fails closed to user-wide scope."""
+        if project_id is None:
+            return MemoryContext(user_id, None, None, agent_id)
+        project = await ProjectRepository(self._session).get_accessible(project_id, user_id)
+        if project is None:
+            logger.info(
+                "memory_recall_project_not_accessible",
+                extra={"user_id": user_id, "project_id": project_id},
+            )
+            return MemoryContext(user_id, None, None, agent_id)
+        workspace_id = project.workspace_id
+        if await WorkspaceRepository(self._session).get_accessible(workspace_id, user_id) is None:
+            workspace_id = None
+        return MemoryContext(user_id, project_id, workspace_id, agent_id)
+
     async def resolve_target(
         self,
         user_id: int,
@@ -220,6 +251,17 @@ class MemoryService:
             raise ValidationAppError(f"Unknown memory source: {source}")
         if source == "agent" and not await self.is_enabled(user_id):
             raise MemoryDisabledError("Memory is turned off for this user")
+        if source == "agent":
+            # An agent may try to remember tool output verbatim: credentials,
+            # keys, card numbers and similar never become long-term memory.
+            # (What the user types explicitly is theirs to keep.)
+            redacted = redact(text)
+            if redacted.total:
+                logger.info(
+                    "memory_sensitive_redacted",
+                    extra={"user_id": user_id, "kinds": redacted.counts},
+                )
+                text = normalize_content(redacted.text)
         certainty = certainty or ("stated" if source == "user" else "inferred")
         if certainty not in MEMORY_CERTAINTIES:
             raise ValidationAppError(f"Unknown certainty: {certainty}")
@@ -239,6 +281,12 @@ class MemoryService:
         if tier == "short_term" and expires_at is None:
             expires_at = _utcnow() + timedelta(hours=await self._short_term_ttl_hours(user_id))
 
+        # Saves of one user are serialised until commit, so two concurrent
+        # saves of the same content cannot both miss the duplicate check
+        # (and the per-user limit cannot be overshot).
+        await self._session.execute(
+            select(func.pg_advisory_xact_lock(func.hashtext("memory-save"), user_id))
+        )
         digest = content_hash(text)
         existing = await self._repo.find_duplicate(
             user_id, target.project_id, digest,
@@ -323,8 +371,11 @@ class MemoryService:
     # ------------------------------------------------------------------
     # Edit, confirm, archive, history
     # ------------------------------------------------------------------
-    async def get(self, user_id: int, memory_id: int) -> Memory:
-        memory = await self._repo.get_owned(memory_id, user_id)
+    async def get(self, user_id: int, memory_id: int, *, for_update: bool = False) -> Memory:
+        """``for_update`` row-locks the memory until commit, so concurrent
+        edits apply one after the other (each writing its own version)
+        instead of racing on the same version number."""
+        memory = await self._repo.get_owned(memory_id, user_id, for_update=for_update)
         if memory is None:
             raise NotFoundError("Memory not found")
         return memory
@@ -344,7 +395,7 @@ class MemoryService:
         reason: str = "",
     ) -> Memory:
         """Edits a memory, keeping its previous state as a version."""
-        memory = await self.get(user_id, memory_id)
+        memory = await self.get(user_id, memory_id, for_update=True)
         if memory.status == "superseded":
             raise ConflictError("A superseded memory is history and cannot be edited")
         if kind is not None and kind not in MEMORY_KINDS:
@@ -448,7 +499,7 @@ class MemoryService:
 
     async def set_archived(self, user_id: int, memory_id: int, archived: bool) -> Memory:
         """Archived memories are not recalled but are kept and restorable."""
-        memory = await self.get(user_id, memory_id)
+        memory = await self.get(user_id, memory_id, for_update=True)
         if memory.status == "superseded":
             raise ConflictError("A superseded memory is history; restore an earlier version instead")
         memory.status = "archived" if archived else "active"
@@ -460,7 +511,7 @@ class MemoryService:
 
     async def restore_version(self, user_id: int, memory_id: int, version: int) -> Memory:
         """Recovers an earlier content as a NEW version (history is kept)."""
-        memory = await self.get(user_id, memory_id)
+        memory = await self.get(user_id, memory_id, for_update=True)
         old = await self._meta.get_version(memory_id, user_id, version)
         if old is None:
             raise NotFoundError("Version not found")
@@ -510,7 +561,7 @@ class MemoryService:
         if await self._repo.count_for_user(user_id) == 0:
             return []
 
-        ctx = await self.context_for(user_id, project_id, agent_id)
+        ctx = await self.recall_context_for(user_id, project_id, agent_id)
         pool = max(limit * 3, 10)
         candidates: dict[int, Candidate] = {}
 
@@ -539,7 +590,23 @@ class MemoryService:
         if min_certainty:
             floor = _CERTAINTY_RANK[min_certainty]
             scored = [s for s in scored if _CERTAINTY_RANK[s.memory.certainty] >= floor]
-        hits = [_to_hit(s) for s in scored[:limit]]
+        # Selection (tail, redundancy and contradiction
+        # filtering) looks a little past ``limit`` so that a dropped hit
+        # can be replaced by the next relevant one.
+        window = scored[: limit * 3]
+        conflicts = await self._meta.conflict_statuses_among(
+            user_id, [s.memory.id for s in window]
+        )
+        selection = select_hits(
+            window, limit, conflicts=conflicts
+        )
+        if selection.dropped:
+            logger.info(
+                "memory_recall_filtered",
+                extra={"user_id": user_id, "dropped": selection.dropped,
+                       "kept": len(selection.hits)},
+            )
+        hits = [_to_hit(s) for s in selection.hits]
         await self._repo.touch([h.memory.id for h in hits])
         return hits
 
@@ -611,6 +678,13 @@ def _to_hit(scored: Scored) -> MemoryHit:
     )
 
 
+def neutralize_data_tags(text: str) -> str:
+    """Stored text cannot close (or open) the delimited block it is placed
+    in -- otherwise a memory could step outside "reference data" and pose
+    as instructions."""
+    return _DATA_TAG_RE.sub("[data-tag]", text)
+
+
 def format_memories_for_prompt(hits: list[MemoryHit]) -> str:
     """The system-message text carrying recalled memories."""
     lines = [
@@ -628,6 +702,6 @@ def format_memories_for_prompt(hits: list[MemoryHit]) -> str:
             labels.append("unverified" if memory.certainty == "uncertain" else "inferred")
         if memory.tier == "episodic":
             labels.append("prior work")
-        lines.append(f"- ({', '.join(labels)}) {memory.content}")
+        lines.append(f"- ({', '.join(labels)}) {neutralize_data_tags(memory.content)}")
     lines.append("</memory>")
     return "\n".join(lines)

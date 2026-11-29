@@ -9,14 +9,38 @@ from app.domain.memory.models import Memory
 
 _WORD_RE = re.compile(r"[^\W_]{3,}", re.UNICODE)
 _MAX_QUERY_TERMS = 16
+# HNSW candidate list size for memory vector queries (pgvector default 40).
+# The index is shared by all users: with the default, an isolated true
+# neighbour among thousands of other users' clustered vectors was missed
+# entirely (reproduced in tests/integration/test_memory_retrieval_quality.py
+# ::test_retrieval_under_a_large_collection with the index path forced);
+# 100 still missed it intermittently (2 of 3 runs); 200 found it in 8 of 8.
+HNSW_EF_SEARCH = 200
+# Function words carry no topic. The full-text index uses the 'simple'
+# configuration (no stopword list, so any language works), which means a
+# query word like "what" or "the" would otherwise match almost every
+# memory and drown real matches in noise.
+QUERY_STOPWORDS = frozenset(
+    """
+    the and for with that this these those from into onto over under about above below
+    are was were been being has have had having does did doing done can could should
+    would will shall may might must not nor but yet any all some each every few more most
+    other such own same than too very just also only then there here when where which who
+    whom whose what why how its it's our ours your yours their theirs them they she her hers
+    his him you thing things get got know tell please
+    user users
+    """.split()
+)
 
 
 def text_query_terms(query: str) -> list[str]:
-    """Distinct lowercase word tokens (letters/digits only, length >= 3)
-    of ``query``. Only these ever reach to_tsquery, so no user text can
-    be interpreted as tsquery syntax."""
+    """Distinct lowercase word tokens (letters/digits only, length >= 3,
+    not a function word) of ``query``. Only these ever reach to_tsquery,
+    so no user text can be interpreted as tsquery syntax."""
     seen: list[str] = []
     for word in _WORD_RE.findall(query.lower()):
+        if word in QUERY_STOPWORDS:
+            continue
         if word not in seen:
             seen.append(word)
         if len(seen) >= _MAX_QUERY_TERMS:
@@ -67,16 +91,27 @@ class MemoryRepository:
             or_(*scopes),
         ]
 
+    async def _tune_hnsw(self) -> None:
+        # Iterative scan keeps scanning until the per-user filtered limit is
+        # met; a larger ef_search keeps isolated neighbours reachable.
+        await self._session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+        await self._session.execute(text(f"SET LOCAL hnsw.ef_search = {int(HNSW_EF_SEARCH)}"))
+
     async def add(self, **fields) -> Memory:
         memory = Memory(**fields)
         self._session.add(memory)
         await self._session.flush()
         return memory
 
-    async def get_owned(self, memory_id: int, user_id: int) -> Memory | None:
-        result = await self._session.execute(
-            select(Memory).where(Memory.id == memory_id, Memory.user_id == user_id)
-        )
+    async def get_owned(
+        self, memory_id: int, user_id: int, *, for_update: bool = False
+    ) -> Memory | None:
+        statement = select(Memory).where(Memory.id == memory_id, Memory.user_id == user_id)
+        if for_update:
+            # populate_existing: a row already in the session is refreshed
+            # with the values read under the lock, not served stale.
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        result = await self._session.execute(statement)
         return result.scalar_one_or_none()
 
     async def find_duplicate(
@@ -181,7 +216,7 @@ class MemoryRepository:
     ) -> list[tuple[Memory, float]]:
         """Active memories of the user in exactly this scope whose
         embedding is within ``max_distance`` of ``embedding``."""
-        await self._session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+        await self._tune_hnsw()
         distance = Memory.embedding.cosine_distance(embedding)
         conditions = [
             Memory.user_id == user_id,
@@ -307,7 +342,7 @@ class MemoryRepository:
         # The HNSW index is shared by all users, so a plain index scan can
         # return fewer than ``limit`` rows after the user filter. Iterative
         # scan keeps scanning until the filtered limit is met.
-        await self._session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+        await self._tune_hnsw()
         distance = Memory.embedding.cosine_distance(embedding)
         result = await self._session.execute(
             select(Memory, distance.label("distance"))
@@ -320,11 +355,16 @@ class MemoryRepository:
     async def search_text(
         self, ctx: MemoryContext, query: str, limit: int
     ) -> list[tuple[Memory, float]]:
-        """Full-text matches (any query word), best rank first."""
+        """Full-text matches (any query word), best rank first. Words of
+        five or more characters also match as prefixes (deploy matches
+        deploys/deployment): the 'simple' configuration does not stem."""
         terms = text_query_terms(query)
         if not terms:
             return []
-        tsquery = func.to_tsquery("simple", " | ".join(terms))
+        # Safe: every term is letters/digits only (text_query_terms).
+        tsquery = func.to_tsquery(
+            "simple", " | ".join(f"{t}:*" if len(t) >= 5 else t for t in terms)
+        )
         rank = func.ts_rank(Memory.content_tsv, tsquery)
         result = await self._session.execute(
             select(Memory, rank.label("rank"))

@@ -150,6 +150,23 @@ class MemoryMetaRepository:
         )
         return list(result.scalars().all())
 
+    async def conflict_statuses_among(
+        self, user_id: int, memory_ids: list[int]
+    ) -> dict[tuple[int, int], str]:
+        """Recorded conflict status of every pair within ``memory_ids``,
+        keyed by (smaller id, larger id)."""
+        if len(memory_ids) < 2:
+            return {}
+        result = await self._session.execute(
+            select(MemoryConflict.memory_id, MemoryConflict.other_memory_id, MemoryConflict.status)
+            .where(
+                MemoryConflict.user_id == user_id,
+                MemoryConflict.memory_id.in_(memory_ids),
+                MemoryConflict.other_memory_id.in_(memory_ids),
+            )
+        )
+        return {(a, b): status for a, b, status in result.all()}
+
     async def count_open_conflicts(self, user_id: int) -> int:
         result = await self._session.execute(
             select(func.count(MemoryConflict.id)).where(

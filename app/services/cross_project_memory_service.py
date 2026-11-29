@@ -34,7 +34,7 @@ from app.core.logging import get_logger
 from app.domain.memory.models import Memory
 from app.domain.workspaces.models import Project, ProjectMember
 from app.repositories.memory_meta_repository import MemoryMetaRepository
-from app.services.memory_service import MemoryService
+from app.services.memory_service import MemoryService, neutralize_data_tags
 from app.services.organization_policy_service import OrganizationPolicyService
 
 logger = get_logger(__name__)
@@ -172,6 +172,9 @@ def format_cross_project_for_prompt(hits: list[CrossProjectHit]) -> str:
     for hit in hits:
         memory = hit.memory
         label = "unverified" if memory.certainty == "uncertain" else memory.kind
-        lines.append(f"- [from project '{hit.project_name}' ({label})] {memory.content}")
+        lines.append(
+            f"- [from project '{neutralize_data_tags(hit.project_name)}' ({label})] "
+            f"{neutralize_data_tags(memory.content)}"
+        )
     lines.append("</related_projects>")
     return "\n".join(lines)
