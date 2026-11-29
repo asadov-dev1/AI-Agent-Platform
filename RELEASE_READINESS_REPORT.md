@@ -1265,7 +1265,7 @@ Limitations:
 
 ## Durable tool-level idempotency (2026-11-29)
 
-Commit: see the commit that adds this section (`git log --grep "tool-level idempotency"`).
+Commit: `e9cca13`.
 Scope: the existing `ToolExecutor` path used by goal/workflow steps and chat
 executions; no second execution system. Migration `d4e6f8a0b2c3` (new table
 `tool_operations`; additive, no existing data touched).
