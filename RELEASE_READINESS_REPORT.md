@@ -1322,7 +1322,7 @@ Limitations (honest scope):
 
 ## Uncertain-operation reconciliation and owner resolution (2026-11-29)
 
-Commit: see `git log --grep "Uncertain-operation reconciliation"`. Builds on
+Commit: `03c2994`. Builds on
 e9cca13 / dfceb6d; the idempotency ledger is extended, not rewritten.
 Migration `e5f7a9b1c3d4` (new table `tool_operation_decisions`; three NULLable
 columns on `tool_operations`; catalog-only, no index on an existing table).
