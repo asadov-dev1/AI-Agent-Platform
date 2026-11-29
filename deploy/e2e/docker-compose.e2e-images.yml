@@ -1,0 +1,69 @@
+# Overlay for the DISPOSABLE image-based E2E stack (scripts/e2e_image_stack.sh).
+# Used only with its own Compose project name, env file and volumes; never with
+# the live project. Differences from docker-compose.yml:
+#  * the API is published on 127.0.0.1 only, on a non-live host port;
+#  * postgres, redis, migrate, worker, beat and the LLM stub sit only on an
+#    internal network (no default gateway, so no route to any external
+#    provider); the API joins it plus one bridge network for its host port;
+#  * the LLM provider is the deterministic stub (scripts/e2e_llm_stub.py),
+#    mounted read-only into a container of the freshly built app image.
+x-e2e-net: &e2e-net
+  networks: !override
+    - e2e_internal
+
+# Not in the base anchor: without these the app would default to the real
+# embeddings provider (unreachable from the internal network anyway).
+x-e2e-app: &e2e-app
+  environment:
+    EMBEDDING_BASE_URL: http://llmstub:8119/v1/embeddings
+    EMBEDDING_API_KEY: e2e-stub-not-a-real-key
+
+services:
+  postgres:
+    <<: *e2e-net
+  redis:
+    <<: *e2e-net
+  migrate:
+    <<: [*e2e-net, *e2e-app]
+  worker:
+    <<: [*e2e-net, *e2e-app]
+  beat:
+    <<: [*e2e-net, *e2e-app]
+  api:
+    <<: *e2e-app
+    ports: !override
+      - "127.0.0.1:${API_HOST_PORT:?API_HOST_PORT is required}:8000"
+    networks: !override
+      - e2e_internal
+      - e2e_edge
+  llmstub:
+    image: ${E2E_APP_IMAGE:?E2E_APP_IMAGE is required}
+    command: ["python", "/stub/e2e_llm_stub.py", "--host", "0.0.0.0", "--port", "8119"]
+    environment:
+      E2E_LLM_STUB_IN_CONTAINER: "1"
+      E2E_LLM_STUB_TOOL_DELAY: ${E2E_LLM_STUB_TOOL_DELAY:-15}
+    volumes:
+      # Relative to the Compose project directory (the repo root, from -f docker-compose.yml).
+      - type: bind
+        source: ./scripts/e2e_llm_stub.py
+        target: /stub/e2e_llm_stub.py
+        read_only: true
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8119/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - e2e_internal
+
+networks:
+  e2e_internal:
+    internal: true
+  e2e_edge: {}

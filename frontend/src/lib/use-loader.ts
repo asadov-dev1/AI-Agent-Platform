@@ -5,6 +5,8 @@ import { SYNC_EVENT } from '@/lib/platform/runtime';
 
 import { useAuth } from '@/components/providers/auth-provider';
 
+export const SIGNED_OUT_MESSAGE = 'Your session has ended. Sign in again to continue.';
+
 export interface LoaderState<T> {
   data: T | null;
   loading: boolean;
@@ -22,7 +24,7 @@ export function useLoader<T>(
   deps: ReadonlyArray<unknown> = [],
   pollMs?: number,
 ): LoaderState<T> {
-  const { isAuthenticated, requestAuthenticated } = useAuth();
+  const { isAuthenticated, requestAuthenticated, status } = useAuth();
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +68,9 @@ export function useLoader<T>(
   }, [run]);
 
   const reload = useCallback(async () => { setLoading(true); await run(); }, [run]);
+  // The session ended (expired, revoked, signed out elsewhere): say so
+  // instead of showing "Loading…" forever, and show nothing loaded for it.
+  if (status === 'unauthenticated') return { data: null, loading: false, error: SIGNED_OUT_MESSAGE, reload };
   return { data, loading, error, reload };
 }
 

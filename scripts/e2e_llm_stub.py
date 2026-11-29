@@ -188,7 +188,11 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8119)
     args = parser.parse_args()
-    if args.host not in ("127.0.0.1", "localhost", "::1"):
+    # Inside the disposable image stack (scripts/e2e_image_stack.sh) the stub
+    # runs in its own container on an internal-only network with no published
+    # port; only there may it bind all interfaces of that container.
+    in_container = os.environ.get("E2E_LLM_STUB_IN_CONTAINER") == "1" and args.host == "0.0.0.0"
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not in_container:
         print("refusing: the stub binds loopback only", file=sys.stderr)
         return 2
     Handler.dims = int(os.environ.get("EMBEDDING_DIMENSIONS", "1536"))

@@ -1385,6 +1385,99 @@ Limitations:
 - Operations created before `e5f7a9b1c3d4` have no sealed arguments: owner-only.
 - Not deployed; live DB not migrated.
 
+## End-to-end uncertain-operation resolution verification (2026-11-29)
+
+Scope: the owner's resolution journey for an uncertain operation, driven in a
+real browser against freshly built application images in a disposable stack.
+Builds on `03c2994`; no backend application code changed.
+
+### What was added
+
+- **Fixture** `scripts/e2e_seed_uncertain_op.py` (+ wrapper `.sh`): a CLI, not an
+  endpoint (no seeding route exists in any build). Refuses unless `DATABASE_URL`
+  names `aiagent_e2e` and the owner is an existing `pw_*` account the suite
+  registered. Seeds a marker conversation, failed execution and one `uncertain`
+  row for the synthetic, unregistered tool `e2e_synthetic_send`; arguments
+  (including a synthetic secret) are stored only via the real `seal_arguments`
+  plus the real redacted summary; the owner is notified through the real
+  `announce_uncertain`. `cleanup` deletes only that owner's marker
+  conversations (cascade) and their notifications; `audit` is read-only.
+  In the image stack it runs inside the API container (stdin), so the stack's
+  own key seals the arguments.
+- **Disposable image stack** `scripts/e2e_image_stack.sh` +
+  `deploy/e2e/docker-compose.e2e-images.yml`: Compose project `aiagent-e2eimg`,
+  own Postgres (`aiagent_e2e`), Redis, volumes, networks; throw-away secrets;
+  API published on `127.0.0.1:18110` only; postgres, redis, migrate, worker,
+  beat and the LLM stub on an `internal: true` network (verified: the worker
+  cannot reach `openrouter.ai`). The deterministic LLM stub runs from the built
+  image with the script bind-mounted read-only (`create_host_path: false`); it
+  may bind `0.0.0.0` only with `E2E_LLM_STUB_IN_CONTAINER=1`. `down` removes
+  containers, volumes, networks and built images and fails if any remain.
+- **Spec** `frontend/tests/uncertain-operation-resolution.spec.ts` (6 tests):
+  notification → deep link → evidence (no secret, no sealed fields in page or
+  API JSON) → cancel/confirm with note → final decision + history → reload and
+  revisit via navigation → same-key replay 200 / new-key 409 / one decision /
+  one audit entry by the owner → notification still single, link opens the
+  settled read-only record → another user gets 404 (GET, resolve, reconcile,
+  list empty, UI "Operation not found"). Failure tests: expired session
+  (access token revoked, refresh token rotated away), lost response retried
+  with the same Idempotency-Key (one decision, one audit entry), API race with
+  two outcomes (exactly one 200, one 409) and a stale UI losing to another
+  session, "Still unknown" keeps it uncertain across reload, invalid
+  payload/key/id and unauthenticated requests refused (422/401/404) without a
+  decision, reconcile of a non-checkable tool records `unresolved`.
+
+### Defect found and fixed
+
+When the session ended while a page was open, the page showed "Loading…"
+forever with an empty alert (the app shell drops its frame for unauthenticated
+users, the panel remounts and `useLoader` silently never fetched). Fix in
+`frontend/src/lib/use-loader.ts`: once auth settles as `unauthenticated`, the
+loader returns no data, not loading, and "Your session has ended. Sign in
+again to continue." Unit test `frontend/tests/use_loader_signed_out.test.tsx`.
+The server never accepted the decision (verified: no decision, no audit row).
+
+### Environment and commands (development host, 2026-11-29)
+
+Docker Compose 2.40.3; images built by `docker compose build` from the working
+tree at `1188f2c` (no uncommitted changes under `app/`); Chromium via
+Playwright; frontend production build (`PLAYWRIGHT_PROD=1`, `.next-e2e`).
+
+| Step | Command | Result |
+|---|---|---|
+| Host-stack iteration | `scripts/e2e_stack.sh up`; `E2E_API_URL=http://127.0.0.1:8110 npx playwright test uncertain-operation-resolution` | 6 passed (after fixes below); `e2e_stack.sh down` |
+| Image stack up | `scripts/e2e_image_stack.sh up` | exit 0: config check (only API published, 127.0.0.1:18110; internal network), `/health` 200, migrate exited 0, DB at `e5f7a9b1c3d4`, api/worker/postgres/redis/llmstub healthy, no egress from worker, marketplace listing seeded |
+| Full suite | `E2E_IMAGE_STACK_PROJECT=aiagent-e2eimg E2E_API_URL=http://127.0.0.1:18110 PLAYWRIGHT_PROD=1 npx playwright test` | exit 0, **22 passed** (11 spec files), 0 skipped, 0 retries (1.7 min) |
+| Logs | `scripts/e2e_image_stack.sh logs` | 0 error/traceback lines in all 7 services; synthetic secret in logs: 0 occurrences |
+| Fixture cleanup | psql in the stack | 0 marker conversations, 0 tool_operations, 0 decisions left |
+| Teardown | `scripts/e2e_image_stack.sh down` | containers=0 volumes=0 networks=0; built images removed; live `ai-agent-platform-*`, booklife and tunnel containers still up |
+| Frontend gates | `npx vitest run`; `npx eslint .`; `npx tsc --noEmit` | 197 passed (30 files); 0; 0 |
+
+First image-stack attempt failed (`llmstub` exited): the overlay used
+`../../scripts/...`, but Compose resolves relative to the project directory, so
+Docker created an empty root-owned `/home/ali/Desktop/scripts/e2e_llm_stub.py/`.
+Path fixed, `create_host_path: false` added, and the two empty directories
+removed (via a throwaway container). First host runs also failed on the
+fixture's import path and too-short test Idempotency-Keys (min 16 chars); fixed
+in the test tooling.
+
+### Limitations
+
+- Isolated services only: no real LLM provider, no real external system; the
+  uncertain row is seeded (the interruption itself is covered by integration
+  tests from `e9cca13`/`03c2994`), and the synthetic tool is not reconcilable,
+  so the browser "Check the external system" success path is not exercised
+  here.
+- Frontend runs from source (`next build`/`next start` on the host); there is
+  no frontend image. sandbox-worker and docker-socket-proxy not started.
+- Audit entries are checked through the read-only fixture CLI (no owner-facing
+  audit endpoint).
+- Notifications are not marked read by resolution (by design today); the test
+  asserts the existing behaviour.
+- Ruff findings in `scripts/e2e_llm_stub.py` (EXE001, 2x RUF100) pre-date this
+  change and were left alone.
+- Development host only; not deployed, nothing pushed, live DB untouched.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
@@ -1397,6 +1490,9 @@ scripts/e2e_stack.sh up && scripts/e2e_stack.sh seed
   (cd frontend && E2E_API_URL=http://127.0.0.1:8110 PLAYWRIGHT_PROD=1 npx playwright test)
   .venv/bin/python scripts/sdk_reconnect_check.py http://127.0.0.1:8110
 scripts/e2e_stack.sh down
+scripts/e2e_image_stack.sh up                        # disposable image stack, 127.0.0.1:18110
+  (cd frontend && E2E_IMAGE_STACK_PROJECT=aiagent-e2eimg E2E_API_URL=http://127.0.0.1:18110 PLAYWRIGHT_PROD=1 npx playwright test)
+scripts/e2e_image_stack.sh logs && scripts/e2e_image_stack.sh down
 scripts/ci_local_backend.sh                          # ci.yml backend job on 3.12
 .venv/bin/python scripts/bench_event_retention.py    # with scripts/testenv.sh; throwaway DB
 scripts/ci_docker_tests.sh                           # ci.yml docker-tests job
