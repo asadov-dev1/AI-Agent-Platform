@@ -1556,6 +1556,79 @@ Limitations:
   (low word overlap) are not suppressed.
 - Not deployed; no migration needed.
 
+## Agent tool execution and integration (2026-11-29)
+
+Commit: `7e9f8ef`. Hardens the existing tool path (registry -> BaseAgent loop ->
+ToolExecutor -> idempotency ledger); no new framework, no migration, no API change.
+
+Traced: every agent path (chat single-agent, self-review, orchestration, workflow
+and goal runs, evaluations) runs tools through `BaseAgent.respond_with_tools` and
+`ToolExecutor`. Already in place and unchanged: per-agent tool allowlists (offer and
+execution), schema validation, approval gates (chat and workflow), timeouts, SSRF-
+hardened fetch, sandboxed `code_run`, integration allowlist, durable idempotency and
+uncertain-operation handling.
+
+Gaps found and fixed:
+- Org agent allowlist was checked only at send time, for the primary agent.
+  Orchestration specialists and every workflow/goal step agent, fallback and
+  planner choice ran unchecked. Now enforced at execution time
+  (`OrganizationPolicyService.agent_policy_for_project`).
+- Cancel took effect only at the next heartbeat, so another tool could start after
+  a cancel. `ToolCallRecorder` now re-checks the claim before each tool start.
+- No executor-wide output bound (browser, media, code output relied on each tool).
+  Added `MAX_TOOL_OUTPUT_CHARS` = 16,000 for the model, ledger and event log.
+- A tool returning a non-string was reported as success; now a failure.
+- No limit on tool calls per model turn; now 8 (the rest are answered "not executed").
+- Failures reached the model unlabelled; now marked as failed.
+- No tool metrics; added `aiagent_tool_calls_total`,
+  `aiagent_tool_execution_duration_seconds`, `aiagent_tool_dispatch_duration_seconds`.
+
+Tests: `tests/integration/test_agent_tool_execution.py` (11 tests, real worker, real
+PostgreSQL, scripted LLM): multi-tool completion, unauthorized tool, malformed
+arguments/results, large output, round cap, cancel fencing, org policy (chat,
+orchestration, workflow), cross-user isolation, metrics. Against the pre-change code,
+8 fail (one per new behaviour) and 3 pass (regression guards). Approval and resume,
+idempotent side effects after recovery, uncertain operations, browser, sandbox
+timeout/cancel and research are covered by their existing suites (test_tool_approvals,
+test_workflow_approvals, test_tool_idempotency, test_uncertain_operation_resolution,
+test_browser_automation, test_sandbox_*, test_research_lab, test_code_environment),
+all inside the gates below.
+
+Benchmark (`scripts/bench_agent_tools.py`, aiagent_e2e, scripted LLM, local
+embedder, no network; 40 tasks of 2 rounds / 4 tool calls):
+| Measure | p50 | p95 |
+|---|---|---|
+| Executor dispatch overhead | 0.006 ms | -- |
+| calculator / current_datetime via executor | 0.013 / 0.007 ms | 0.015 / 0.008 ms |
+| memory_search (30 memories) | 49.7 ms | 59.9 ms |
+| Agent task completion | 403 ms | 441 ms |
+| Memory recall per task | 39.3 ms (9.8 % of task) | 50.5 ms |
+Outcomes: 40/40 completed; 120 ok and 40 failed tool calls (the deliberate `1 / 0`
+call, 25 %); 0 timeouts, 0 errors, 0 replays. No platform bottleneck was demonstrated,
+so no tuning was done. The time is DB round-trips and per-event commits, which are
+kept for durability.
+
+Gates (all executed):
+- 3.14 `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider`: 1989 passed, exit 0. A first run had 1 failure (`test_metrics_endpoint_requires_the_exact_token`): leftover rows from a benchmark run against aiagent_test. The script was then retargeted to aiagent_e2e; the rerun is clean.
+- 3.12 `scripts/ci_local_backend.sh HEAD`: 1949 passed, 40 skipped; every CI step exit 0
+- `ruff check --isolated --select E9,F63,F7 app tests scripts` and `scripts/check_class_shadowing.py`: pass
+- Frontend (unchanged): vitest 197 passed; `tsc --noEmit` exit 0; eslint 0 errors (14 pre-existing warnings)
+- Playwright, isolated stack :8110: 21 passed, 1 failed:
+  `uncertain-operation-resolution.spec.ts:98`, which fails at line 164 (settled
+  item not found after sidebar navigation). It is pre-existing: it fails the same
+  way with this commit's `app/` stashed (HEAD `12755c0` backend), and it passes
+  when run alone. It is order-dependent and not yet fixed.
+
+Limitations:
+- An earlier benchmark run, before the script was made offline, sent about 210
+  embedding requests with synthetic text to the configured OpenRouter embedding
+  endpoint. The script now installs a local embedder and blocks the provider
+  transport. No other external calls were made.
+- The policy is read once per attempt; a change takes effect at the next attempt.
+- Real browser targets, real integrations and real model behaviour were not
+  exercised (scripted LLM, isolated services only).
+- Not deployed.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
