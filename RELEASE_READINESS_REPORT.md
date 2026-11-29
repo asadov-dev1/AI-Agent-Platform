@@ -1629,6 +1629,102 @@ Limitations:
   exercised (scripted LLM, isolated services only).
 - Not deployed.
 
+## Playwright stabilization and agent tool verification (2026-11-29)
+
+Commits: `4f4f7b0` (workflow/goal tool cancel fencing + tests), `9d05c75`
+(chat navigation race fix + regression spec). Base: `cf16c40`. No migration,
+no API change. Not deployed.
+
+### `uncertain-operation-resolution.spec.ts:98` -- root cause and fix
+- Not a test-data or ordering problem. 5 consecutive full runs on an idle host
+  passed 22/22. It failed once the host was loaded (backend suite running at
+  the same time): line 164 timed out waiting for the settled item.
+- The trace shows the `/operations` RSC fetch at 77499 ms, then `/chat/208` at
+  77526 ms. `chat-app.tsx` auto-opened the newest conversation with
+  `router.push('/chat/<id>')` once the conversation list loaded, and it checked
+  only `window.location.pathname === '/chat'`. The App Router changes the URL
+  only when a navigation commits, so a sidebar link clicked while the list was
+  loading was overridden. The seeded operation's conversation gives this user
+  a conversation, and a slow list response opens the window. A real user hits
+  the same race by clicking quickly.
+- A first attempt with native `history.replaceState` was refuted by the new
+  spec: in Next 16.4.6 the router-integrated call also drops the pending
+  navigation. The fix is to auto-open in state only; the URL stays `/chat`.
+  Explicit selection and "new chat" still navigate to `/chat/<id>`.
+- Regression spec `frontend/tests/chat-auto-open-navigation.spec.ts` holds the
+  list response until the click, so the race is deterministic. It fails on the
+  old code and passes on the fix. Its second test checks that auto-open still
+  works; it does not tell the old code from the new.
+- No sleeps, retries or weakened assertions. The failing spec is unchanged.
+
+### Agent tool execution: verification and one defect fixed
+- Defect (fixed in `4f4f7b0`): workflow and goal runs checked cancel only
+  between waves, so a running step kept starting tools after the user
+  cancelled. With the fix stashed, the new test saw all 3 tools run after the
+  cancel. Now `_EvidenceRecorder.started` re-reads the run's status and attempt
+  under `db_lock` before every tool, in steps and in verification remediation.
+  A cancelled or taken-over run stops the worker without writing to the run;
+  pause still takes effect at the next wave. Parallel steps all settle before
+  a stop or crash is raised.
+- Org allowlist, new tests: goal planner menu (forbidden agents not offered),
+  plan naming a forbidden agent (fails, no step runs), provider-failure
+  fallback, review-rejection fallback, and verification remediation (stopped,
+  `agent_not_permitted`). All 5 fail when the policy predicate is replaced by
+  allow-all. Chat primary, orchestration and workflow steps were covered by
+  `7e9f8ef`.
+- Agent path with isolated seams: `web_search` (research_agent, provider HTTP
+  call faked) and `browser` (browser_agent, browser worker faked; the action
+  is recorded as `requested_by=agent` in a `conv:*`-scoped session) run through
+  the real chat worker, BaseAgent and ToolExecutor.
+- Output bound, malformed results, round cap, model-visible failure labels,
+  chat cancel fencing and metrics: covered by the `7e9f8ef` tests, re-run in
+  the gates below.
+- Benchmark reproducibility: `scripts/bench_agent_tools.py --tasks 40` run
+  twice on aiagent_e2e. Outcome counts were identical: 120 ok, 40 failed (the
+  deliberate `1 / 0`), 0 timeout, 0 error, 0 replay, failure rate 0.25.
+  Latencies were not compared: both runs shared the host with the test suites.
+
+### Gates
+All executed on the committed code (`9d05c75`; the backend is identical to `4f4f7b0`):
+- 3.14 `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider`:
+  1997 passed, exit 0. Took 31 min because the host was I/O-bound (swap 3/4 GiB)
+  with the 3.12 gate running at the same time.
+- 3.12 `scripts/ci_local_backend.sh cf16c40`: 1957 passed, 40 skipped (Node SDK /
+  Docker-image tests, as before); ruff, workflow, shell, migration safety gate
+  (0 files) and migrations upgrade / check / downgrade -4 / upgrade all exit 0;
+  SDK/CLI/MCP 38 passed.
+- `tests/integration/test_agent_tool_execution.py`: 19 passed (11 earlier + 8 new).
+- Frontend: vitest 197 passed (exit 0); `tsc --noEmit` exit 0; eslint 0 errors,
+  14 pre-existing warnings (exit 0).
+- Playwright, isolated stack :8110 (`E2E_API_URL=http://127.0.0.1:8110 npx playwright test`):
+  two consecutive full runs, 24 passed each, exit 0. Both ran while the
+  3.14 suite was loading the host, the condition that exposed the failure.
+  Different scheduling (`--workers 2 --repeat-each 2` over the uncertain-ops,
+  chat-navigation and responsive specs): 20 passed. An earlier pair of full
+  runs failed only in the new spec's own `networkidle` wait, which never
+  settles with an open SSE stream; the spec was corrected before the counted runs.
+
+### Limitations
+- NOT DONE: sandbox (`code_run`) and integration tools (`integration_call`,
+  `integration_run_tool`) are not exercised through the real agent loop. No
+  built-in agent offers the integration tools (custom agents only), and
+  `code_run` needs a cloned code workspace. Existing coverage is lower level:
+  integration tools through `ToolExecutor` with the approval gate and
+  idempotency ledger (`tests/api/test_integration_agent_tools.py`), and sandbox
+  execution in the `test_sandbox_*` suites. The `test_code_environment` agent
+  run patches `respond_with_tools`, so it is not the agent tool path. This is
+  the next checkpoint.
+- Approvals, retries, recovery and side-effect idempotency: no new behaviour.
+  They rely on their existing suites (`test_tool_approvals`,
+  `test_workflow_approvals`, `test_tool_idempotency`,
+  `test_uncertain_operation_resolution`, `test_goal_execution_reliability`),
+  inside the gates below.
+- Real browsers, real search providers, real integrations and real model
+  behaviour were not used.
+- During this session one targeted pytest run collided with a running full
+  suite on aiagent_test (TRUNCATE deadlock). That full run was stopped and
+  discarded; the gate below is a clean rerun.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
