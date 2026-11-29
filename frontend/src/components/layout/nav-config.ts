@@ -40,6 +40,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/goals', label: 'Goals' },
       { href: '/proactive', label: 'Proactive' },
       { href: '/control-center', label: 'Control center' },
+      { href: '/operations', label: 'Uncertain actions' },
       { href: '/evaluations', label: 'Evaluations' },
     ],
   },

@@ -299,8 +299,9 @@ class IntegrationService:
             clean = {str(k)[:60]: str(v)[:300] for k, v in list(query.items())[:20]}
             url += "?" + urlencode(clean)
         headers = await self._auth_headers(install, content)
-        if idempotency_key and method != "GET" and content.get("idempotency_header"):
-            headers = {**headers, content["idempotency_header"]: idempotency_key}
+        key_header = content.get("idempotency_header") or content.get("request_id_header")
+        if idempotency_key and method != "GET" and key_header:
+            headers = {**headers, key_header: idempotency_key}
         try:
             result = await safe_http.request(method, url, headers=headers, json_body=body)
         except safe_http.ConnectorHttpError as exc:
@@ -317,6 +318,39 @@ class IntegrationService:
         by, as its manifest declares (None: no provider idempotency)."""
         _install, _listing, content = await self._context(install_id, user_id)
         return content.get("idempotency_header") or None
+
+    async def request_tracking(self, install_id: int, user_id: int) -> tuple[bool, bool]:
+        """(sends a per-operation key on writes, offers a provider-native
+        operation lookup), as the installed version's manifest declares."""
+        _install, _listing, content = await self._context(install_id, user_id)
+        sends = bool(content.get("idempotency_header") or content.get("request_id_header"))
+        return sends, sends and bool(content.get("operation_lookup_path"))
+
+    async def lookup_operation(self, install_id: int, user_id: int, key: str,
+                               project_id: int | None = None) -> dict | None:
+        """Asks the service whether the write sent with ``key`` was applied,
+        through its declared ``operation_lookup_path``. Returns
+        {"status", "body", "integration"}; None when the manifest declares no
+        lookup. Read-only: never re-sends the write."""
+        install, listing, content = await self._context(install_id, user_id)
+        lookup = content.get("operation_lookup_path")
+        if not lookup:
+            return None
+        self._require_enabled(install)
+        from app.services.organization_policy_service import OrganizationPolicyService
+
+        await OrganizationPolicyService(self._session).ensure_integration_allowed(
+            user_id, project_id, f"marketplace:{listing.slug}"
+        )
+        if not key or any(not (c.isalnum() or c in "-_") for c in key) or len(key) > 128:
+            raise ValidationAppError("Invalid operation key")
+        url = content["base_url"].rstrip("/") + lookup.replace("{key}", key)
+        headers = await self._auth_headers(install, content)
+        try:
+            result = await safe_http.request("GET", url, headers=headers)
+        except safe_http.ConnectorHttpError as exc:
+            raise ConflictError(str(exc)[:200]) from exc
+        return {"status": result.status, "body": result.body, "integration": listing.name}
 
     async def health_check(self, install_id: int, user_id: int) -> dict:
         install, _, content = await self._context(install_id, user_id)

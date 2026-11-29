@@ -213,12 +213,68 @@ Migration `d4e6f8a0b2c3` (table `tool_operations`). Code: `app/tools/idempotency
 * Frontend: goal run view shows `operations_replayed` / `operation_uncertain`
   decisions and per-step counts.
 
+#### Uncertain-operation reconciliation and owner resolution
+
+Migration `e5f7a9b1c3d4` (table `tool_operation_decisions`; `tool_operations`
+gains `arguments_sealed`, `uncertain_at`, `notified_tries`). Code:
+`app/services/tool_operation_service.py`, `app/api/routes/tool_operations.py`.
+
+* `GET /api/v1/tool-operations/{id}`: the operation with its recorded
+  `reference`, redacted argument `summary`, uncertainty reason (`error`),
+  `uncertain_at`, `reconcilable`, `resolution_kind` and the full decision history.
+* `POST /api/v1/tool-operations/{id}/reconcile`: **verification**. The tool's
+  own `reconcile()` asks the external system what happened, using the original
+  arguments (kept sealed under purpose `tool-operation-arguments`, never returned)
+  and the reference the call recorded. It never re-executes the call and is
+  bounded by `TOOL_OPERATION_RECONCILE_TIMEOUT_SECONDS` (default 15). Outcome
+  established -> settled with `resolution_kind = "verified"`; otherwise an
+  `unresolved` decision with the reason is recorded and it stays `uncertain`.
+* `POST /api/v1/tool-operations/{id}/resolve` `{"outcome": "confirmed_applied" |
+  "confirmed_not_applied" | "unresolved", "note"?}`: **the owner's assertion**.
+  The first two settle it with `resolution_kind = "owner_confirmed"` (never shown
+  as verified); `unresolved` records that the owner cannot tell yet, and it stays
+  uncertain and unrepeated. `completed` / `not_executed` remain accepted aliases.
+* Semantics: owner only (404 for anyone else), interactive login only, rate
+  limited. Settling is a compare-and-set on (status `uncertain`, `tries` = the
+  episode seen); a partial unique index allows one final decision per episode, so
+  concurrent or conflicting requests produce exactly one winner and 409s. An
+  `Idempotency-Key` header makes a retried request return the first answer
+  (stored durably with the decision; reused for a different decision -> 409).
+  Every new decision is audited (`tool_operation.resolved` /
+  `tool_operation.reconciled`) in the same transaction. A final decision is
+  irreversible; there is no correction workflow. "Not applied" lets a re-run
+  perform the action; if that is interrupted too, it is a new episode.
+* Automatic reconciliation during a re-dispatch is also recorded as a verified
+  decision (`evidence.trigger = "automatic"`).
+* Notifications: when an operation becomes uncertain the owner gets one
+  `tool_operation.uncertain` notification (severity warning) per episode,
+  claimed by a compare-and-set on `notified_tries`, so duplicate events do not
+  duplicate it. It goes through `SmartNotifier` (mute, minimum severity, quiet
+  hours, hourly cap, email channel) and doubles as a webhook event type.
+* Reconciliation paths: browser batches (the browser worker's own action row),
+  `code_edit_file` (file state), `integration_run_tool` (sandbox), and
+  `integration_call` writes when the manifest declares `operation_lookup_path`
+  (docs/MARKETPLACE.md). Others can only be resolved by the owner.
+* UI: `/operations` ("Uncertain actions"): uncertain and settled actions, tool,
+  run/execution, times, reason, evidence and history; owner actions with an
+  explicit irreversibility confirmation. Notifications and the goal-run view link
+  to it (`/operations#op-<id>`).
+* SDKs: Python `ManagementClient.list_tool_operations / get_tool_operation /
+  resolve_tool_operation / reconcile_tool_operation`; TypeScript
+  `ManagementClient.toolOperations.list / get / resolve / reconcile`. Both use an
+  interactive login, not an API key.
+
+Limits: a verified outcome is only as reliable as the external system's answer
+(e.g. a lookup endpoint's 404 is trusted to mean "never applied", as its manifest
+declares). Operations recorded before `e5f7a9b1c3d4` have no sealed arguments and
+can only be resolved by the owner. Exactly-once is still not guaranteed.
+
 Limits: exactly-once is NOT guaranteed for arbitrary external systems. Without
 provider idempotency or a reconciliation path, an interrupted external call is
 at-most-once (held as uncertain, not repeated); a model that chooses different
 arguments on the re-run produces a different operation; `repeatable` calls may run
-twice after an interruption (by definition harmless). No UI yet for resolving
-uncertain operations (API only). Results are capped at 100 000 characters.
+twice after an interruption (by definition harmless). Results are capped at
+100 000 characters.
 Results are sealed under `APP_SECRET_KEY`'s rotation ring and re-encrypted by
 `python -m app.maintenance.rotate_secrets --apply` (target `tool_operations`); a
 result sealed under a key that has left the ring is unreadable (the replay then

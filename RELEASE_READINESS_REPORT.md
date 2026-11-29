@@ -1317,7 +1317,73 @@ Limitations (honest scope):
 - A re-run whose model picks different arguments is a different operation.
 - `repeatable` tools may run twice after an interruption (harmless by design).
 - No UI for resolving uncertain operations yet (API only); not in SDKs.
+  (Closed by "Uncertain-operation reconciliation and owner resolution" below.)
 - Not deployed; no live provider used.
+
+## Uncertain-operation reconciliation and owner resolution (2026-11-29)
+
+Commit: see `git log --grep "Uncertain-operation reconciliation"`. Builds on
+e9cca13 / dfceb6d; the idempotency ledger is extended, not rewritten.
+Migration `e5f7a9b1c3d4` (new table `tool_operation_decisions`; three NULLable
+columns on `tool_operations`; catalog-only, no index on an existing table).
+
+Implemented:
+- Owner API: `GET /api/v1/tool-operations/{id}` (detail, reference, history),
+  `POST .../resolve` (`confirmed_applied` | `confirmed_not_applied` |
+  `unresolved`, legacy aliases kept), `POST .../reconcile` (verification via the
+  tool's `reconcile()`, never re-executes, bounded timeout). Owner-only (404),
+  interactive login only, rate limited, `Idempotency-Key` stored durably with the
+  decision. Compare-and-set on (uncertain, tries) + partial unique index: one
+  final decision per uncertainty episode. Audit row per new decision, same
+  transaction. Final decisions irreversible (no correction workflow).
+- Verified vs asserted: `resolution_kind` `verified` / `owner_confirmed`;
+  decision `actor` + `verified` (DB check: an owner decision is never verified).
+  Automatic ledger reconciliation also records a verified decision.
+- Original arguments + call context sealed (`tool-operation-arguments`, added to
+  `rotate_secrets`); timestamps and run/execution references preserved.
+- Integrations: optional manifest `request_id_header`, `operation_lookup_path`
+  (provider-native lookup: 2xx applied, 404 not applied, else unknown).
+- Notifications: `tool_operation.uncertain`, once per episode (CAS on
+  `notified_tries`), through `SmartNotifier` preferences; also a webhook event.
+- UI `/operations` (nav "Uncertain actions"), links from notifications and the
+  goal-run view. SDKs: Python and TypeScript `ManagementClient` methods.
+
+Tests:
+- `tests/integration/test_uncertain_operation_resolution.py` (14): cross-user
+  404s, unresolved -> confirmed with history and audit, irreversibility, new
+  episode after "not applied", duplicate key replay + reused-key 409, 5
+  concurrent identical requests -> 1 decision, 6 concurrent conflicting -> 1
+  winner, service-level race on separate connections, DB guard, owner-triggered
+  verified applied/not applied, unknown/no-path/timeout stay uncertain,
+  automatic verified decision, sealed arguments, notify-once incl. 6 concurrent
+  announcements, mute and quiet-hours preferences.
+- `tests/api/test_uncertain_reconciliation_services.py` (8): stateful fake
+  provider at the `safe_http.request` seam (applied-but-lost, never-arrived,
+  lookup 503, automatic lookup, manifest validation); browser reconciliation
+  from real `browser_actions` rows (completed, still running, another user's
+  action -> not readable).
+- Migration round trip `migration_tests/test_tool_operation_decisions_migration.py`, chain, gate.
+- SDKs: Python 1 new test, TypeScript 1 new test. Frontend: 5 component tests;
+  Playwright `tests/uncertain-operations.spec.ts`.
+
+Gates (all executed):
+- 3.14 `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider`: 1955 passed, exit 0
+- 3.12 `scripts/ci_local_backend.sh`: 1915 passed, 40 skipped (Docker-CLI), SDK 38 passed, exit 0
+- `ruff check --isolated --select E9,F63,F7 app tests scripts`: pass; `scripts/check_class_shadowing.py`: pass; migration gate: ok
+- `cd sdks/typescript && npm test`: 12 passed
+- `cd frontend && npx vitest run`: 194 passed; `npx tsc --noEmit` exit 0; `npx eslint .` 0 errors (14 pre-existing warnings)
+- Playwright, isolated stack :8110: full suite 16 passed (incl. the new spec)
+
+Limitations:
+- Not exactly-once for arbitrary external systems; a verified result is only as
+  good as the external system's answer (lookup 404 trusted as declared).
+- "Isolated test services" are in-process fakes / test-DB rows; no real
+  provider or real browser worker was used for reconciliation.
+- The Playwright spec covers the empty state and a refused deep link; an
+  end-to-end browser flow with a real uncertain operation was not run (no seeding
+  path into `aiagent_e2e`); resolution UI is covered by component tests.
+- Operations created before `e5f7a9b1c3d4` have no sealed arguments: owner-only.
+- Not deployed; live DB not migrated.
 
 ## Commands to reproduce (all disposable / isolated)
 

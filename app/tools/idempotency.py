@@ -43,7 +43,10 @@ What a later dispatch of the same key does:
 * uncertain -> reconciliation is tried again; if still unknown, the call is
   NOT executed and the agent is told so. Only reconciliation (the tool's,
   or the owner's decision through ``POST /api/v1/tool-operations/{id}/resolve``)
-  releases it.
+  releases it. The owner is notified once per uncertainty episode
+  (``announce_uncertain``); every reconciliation that establishes the
+  outcome is recorded as a ``verified`` decision
+  (``tool_operation_decisions``), distinct from an owner's assertion.
 
 This does not, and cannot, give exactly-once execution for arbitrary
 external systems: an external call without provider idempotency or a
@@ -76,6 +79,8 @@ from app.tools.base import SideEffect, Tool, ToolContext, ToolExecutionError
 logger = get_logger(__name__)
 
 RESULT_PURPOSE = "tool-operation-result"
+ARGUMENTS_PURPOSE = "tool-operation-arguments"
+NOTIFICATION_KIND = "tool_operation.uncertain"
 _KEY_VERSION = "v1"
 _MAX_RESULT_CHARS = 100_000
 _MAX_SUMMARY_CHARS = 2_000
@@ -137,6 +142,7 @@ class OperationOutcome:
 class _Handle:
     operation_id: int
     attempt: int
+    key: str
 
 
 _CURRENT: contextvars.ContextVar[_Handle | None] = contextvars.ContextVar("tool_operation", default=None)
@@ -159,6 +165,75 @@ async def record_operation_reference(reference: dict[str, Any]) -> None:
         logger.error("tool_operation_reference_failed", exc_info=True, extra={"operation_id": handle.operation_id})
 
 
+def current_operation_key() -> str | None:
+    """The stable key of the recorded call running now (None outside one).
+    A tool may send it to a provider that records request ids, so the
+    request can later be looked up (``Tool.reconcile``)."""
+    handle = _CURRENT.get()
+    return handle.key if handle is not None else None
+
+
+# Context fields a later reconciliation needs to address the same external
+# state. All are ids the worker took from its own rows; the owner is never
+# taken from here (always the operation's user_id).
+_CONTEXT_FIELDS = ("project_id", "conversation_id", "execution_id", "code_task_id", "agent_id", "browser_scope")
+
+
+def seal_arguments(arguments: dict[str, Any], context: ToolContext | None) -> str | None:
+    """Original arguments + call context, sealed with the application key.
+    None if they cannot be serialized (reconciliation later then reports
+    that the original call cannot be inspected)."""
+    ctx = {name: getattr(context, name, None) for name in _CONTEXT_FIELDS} if context is not None else {}
+    try:
+        return seal(get_settings(), {"args": arguments, "ctx": ctx}, purpose=ARGUMENTS_PURPOSE)
+    except (TypeError, ValueError):
+        logger.warning("tool_operation_arguments_not_sealed")
+        return None
+
+
+def unseal_arguments(sealed: str | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    if not sealed:
+        return None
+    try:
+        data = unseal(get_settings(), sealed, purpose=ARGUMENTS_PURPOSE)
+        return dict(data["args"]), dict(data.get("ctx") or {})
+    except (SecretBoxError, KeyError, TypeError, ValueError):
+        logger.error("tool_operation_arguments_unreadable")
+        return None
+
+
+async def announce_uncertain(operation_id: int) -> None:
+    """Tells the owner that an operation became uncertain -- once per
+    uncertainty episode, however many times this is called (re-dispatches,
+    retries and concurrent workers all call it): the claim is a single
+    compare-and-set on ``notified_tries`` in the same transaction as the
+    notification. Delivery goes through the user's notification
+    preferences (mute, quiet hours, hourly cap, email channel). Never raises."""
+    from app.services.proactive_service import SmartNotifier
+
+    try:
+        async with new_worker_session_context() as session:
+            claimed = await ToolOperationRepository(session).claim_notice(operation_id)
+            if claimed is None:
+                await session.rollback()
+                return
+            user_id, tool_id, run_id, execution_id = claimed
+            where = f"goal/workflow run #{run_id}" if run_id is not None else f"chat execution #{execution_id}"
+            await SmartNotifier(session).send(
+                user_id, kind=NOTIFICATION_KIND, severity="warning",
+                title=f"Check whether '{tool_id}' took effect",
+                body=(f"An action by '{tool_id}' in {where} was interrupted, and the platform cannot tell whether "
+                      "it took effect. It will not be repeated automatically. Check the external system, then "
+                      "record the outcome under Control center > Uncertain actions."),
+                resource_type="tool_operation", resource_id=operation_id,
+            )
+            await session.commit()
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - a notification failure must not change the call's outcome
+        logger.error("tool_operation_notify_failed", exc_info=True, extra={"operation_id": operation_id})
+
+
 def _summary(arguments: dict[str, Any]) -> dict[str, Any]:
     redacted = redact_value(arguments)
     text = json.dumps(redacted, default=str)
@@ -170,6 +245,16 @@ def _summary(arguments: dict[str, Any]) -> dict[str, Any]:
 def _note(seen: list[dict], operation_id: int, tool_id: str) -> None:
     if all(o["operation_id"] != operation_id for o in seen):
         seen.append({"operation_id": operation_id, "tool_id": tool_id})
+
+
+def _verified_decision(row: OperationRow, outcome: str, evidence: dict) -> dict:
+    """A decision row for an outcome the tool established against the
+    external system (``verified``), as opposed to an owner assertion."""
+    return {
+        "operation_id": row.id, "user_id": row.user_id, "actor": "reconciliation", "outcome": outcome,
+        "verified": True, "episode": row.tries,
+        "evidence": {"method": "tool_reconcile", "trigger": "automatic", "reference": row.reference, **evidence},
+    }
 
 
 class _Stop(Exception):
@@ -278,10 +363,16 @@ class OperationLedger:
                                            timeout=max(tool.execution_timeout, 1.0))
         except ToolExecutionError as exc:
             reason = str(exc)
-            settled = await self._write(
-                lambda r: r.settle(row.id, from_statuses=(_S.executing.value, _S.uncertain.value),
-                                   status=_S.failed.value, resolution="reconciled_not_executed", error=reason),
-                "reconcile_failed", row.id)
+
+            async def not_executed(r: ToolOperationRepository) -> bool:
+                done = await r.settle(row.id, from_statuses=(_S.executing.value, _S.uncertain.value),
+                                      status=_S.failed.value, resolution="reconciled_not_executed", error=reason,
+                                      tries=row.tries)
+                if done:
+                    await r.add_decision(**_verified_decision(row, "not_applied", {"detail": reason[:300]}))
+                return done
+
+            settled = await self._write(not_executed, "reconcile_failed", row.id)
             logger.info("tool_operation_reconciled", extra={"operation_id": row.id, "outcome": "not_executed"})
             return "not_executed" if settled else None
         except asyncio.CancelledError:
@@ -291,10 +382,17 @@ class OperationLedger:
             return None
         if found is None:
             return None
-        settled = await self._write(
-            lambda r: r.settle(row.id, from_statuses=(_S.executing.value, _S.uncertain.value),
-                               status=_S.completed.value, resolution="reconciled", result_sealed=self._seal(found)),
-            "reconcile_completed", row.id)
+        sealed = self._seal(found)
+
+        async def applied(r: ToolOperationRepository) -> bool:
+            done = await r.settle(row.id, from_statuses=(_S.executing.value, _S.uncertain.value),
+                                  status=_S.completed.value, resolution="reconciled", result_sealed=sealed,
+                                  tries=row.tries)
+            if done:
+                await r.add_decision(**_verified_decision(row, "applied", {"result_excerpt": found[:300]}))
+            return done
+
+        settled = await self._write(applied, "reconcile_completed", row.id)
         logger.info("tool_operation_reconciled", extra={"operation_id": row.id, "outcome": "completed"})
         return "completed" if settled else None
 
@@ -320,6 +418,7 @@ class OperationLedger:
                 verdict = None if reconciled else await self._reconcile(tool, arguments, context, row)
                 reconciled = True
                 if verdict is None:
+                    await announce_uncertain(row.id)
                     raise _Stop(self._uncertain(row.id, op.tool_id))
                 row = await self._read(op)
                 continue
@@ -347,14 +446,17 @@ class OperationLedger:
             row = await self._read(op)
 
     async def _claim(self, op: _Operation, row: OperationRow | None, from_statuses, stale_after: float,
-                     effect: SideEffect, provider: bool, arguments: dict) -> int | None:
+                     effect: SideEffect, provider: bool, arguments: dict,
+                     context: ToolContext | None = None) -> int | None:
         attempt = self.scope.attempt
         if row is None:
+            sealed_args = seal_arguments(arguments, context)
             inserted = await self._write(lambda r: r.insert_pending(
                 user_id=self.scope.user_id, workflow_run_id=self.scope.workflow_run_id,
                 execution_id=self.scope.execution_id, step_key=self.step_key[:120], tool_id=op.tool_id,
                 operation_key=op.key, arguments_digest=op.digest, ordinal=op.ordinal, side_effect=effect.value,
                 provider_idempotent=provider, attempt=attempt, summary=_summary(arguments),
+                arguments_sealed=sealed_args,
             ), "insert_pending", None)
             if inserted is None:
                 raise _Stop(OperationOutcome(False, "This action could not be recorded, so it was not run.",
@@ -403,7 +505,8 @@ class OperationLedger:
                     approved_args, denial = await approve()
                     if approved_args is None:
                         return OperationOutcome(False, denial, "not_approved")
-                operation_id = await self._claim(op, row, from_statuses, stale_after, effect, provider, arguments)
+                operation_id = await self._claim(op, row, from_statuses, stale_after, effect, provider, arguments,
+                                                 context)
                 if operation_id is not None:
                     break
                 row = await self._read(op)
@@ -415,7 +518,7 @@ class OperationLedger:
 
         call_args = {**approved_args, "_idempotency_key": op.key} if provider else approved_args
         attempt = self.scope.attempt
-        token = _CURRENT.set(_Handle(operation_id, attempt))
+        token = _CURRENT.set(_Handle(operation_id, attempt, op.key))
         try:
             success, output, kind = await invoke(call_args)
         except asyncio.CancelledError:
@@ -425,6 +528,7 @@ class OperationLedger:
                 await asyncio.shield(self._write(lambda r: r.finish(
                     operation_id, attempt, _S.uncertain.value, error="Cancelled while the call was running."),
                     "finish_cancelled", operation_id))
+                await asyncio.shield(announce_uncertain(operation_id))
             else:
                 await asyncio.shield(self._write(lambda r: r.finish(
                     operation_id, attempt, _S.failed.value, error="Cancelled while the call was running."),
@@ -448,6 +552,7 @@ class OperationLedger:
         if ambiguous and not provider:
             await self._write(lambda r: r.finish(operation_id, attempt, _S.uncertain.value, error=output[:500]),
                               "finish_uncertain", operation_id)
+            await announce_uncertain(operation_id)
             return self._uncertain(operation_id, tool.id, output)
         await self._write(lambda r: r.finish(operation_id, attempt, _S.failed.value, error=output[:500]),
                           "finish_failed", operation_id)

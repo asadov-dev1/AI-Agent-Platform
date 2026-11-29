@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -88,9 +88,66 @@ class ToolOperation(Base):
     result_sealed: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     resolution: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Original arguments + non-secret call context, sealed (purpose
+    # ``tool-operation-arguments``): lets reconciliation run later, e.g. on
+    # the owner's request, without keeping the arguments in clear.
+    arguments_sealed: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the current episode became uncertain.
+    uncertain_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The episode (``tries``) the owner was last notified about.
+    notified_tries: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class DecisionActor(str, enum.Enum):
+    owner = "owner"
+    reconciliation = "reconciliation"
+
+
+class DecisionOutcome(str, enum.Enum):
+    applied = "applied"
+    not_applied = "not_applied"
+    unresolved = "unresolved"
+
+
+FINAL_OUTCOMES = (DecisionOutcome.applied.value, DecisionOutcome.not_applied.value)
+
+
+class ToolOperationDecision(Base):
+    """One decision about an uncertain operation: an owner assertion
+    (never ``verified``) or a reconciliation against the external system
+    (``verified`` when it established the outcome). Append-only; at most
+    one final decision per uncertainty ``episode`` (the operation's
+    ``tries`` at the time), enforced by a partial unique index."""
+
+    __tablename__ = "tool_operation_decisions"
+    __table_args__ = (
+        CheckConstraint("actor IN ('owner','reconciliation')", name="ck_tool_operation_decisions_actor"),
+        CheckConstraint("outcome IN ('applied','not_applied','unresolved')",
+                        name="ck_tool_operation_decisions_outcome"),
+        CheckConstraint("NOT verified OR (actor = 'reconciliation' AND outcome <> 'unresolved')",
+                        name="ck_tool_operation_decisions_verified"),
+        Index("ix_tool_operation_decisions_operation_id_id", "operation_id", "id"),
+        Index("ix_tool_operation_decisions_user_id", "user_id"),
+        Index("ux_tool_operation_decisions_final", "operation_id", "episode", unique=True,
+              postgresql_where=text("outcome IN ('applied','not_applied')")),
+        Index("ux_tool_operation_decisions_request_key", "operation_id", "request_key", unique=True,
+              postgresql_where=text("request_key IS NOT NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    operation_id: Mapped[int] = mapped_column(ForeignKey("tool_operations.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    actor: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    episode: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    request_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -11,7 +11,7 @@ for (const u of [WEB, API]) {
 }
 const PAGES = (process.env.SWEEP_SELFTEST ? ['/__sweep_selftest'] : []).concat(['/', '/chat', '/agents', '/files', '/workspaces', '/workflows', '/goals', '/memory', '/research',
   '/code', '/browser', '/marketplace', '/developer', '/devices', '/extension', '/notifications', '/organizations',
-  '/proactive', '/evaluations', '/billing', '/settings', '/control-center', '/metrics', '/admin']);
+  '/proactive', '/evaluations', '/billing', '/settings', '/control-center', '/operations', '/metrics', '/admin']);
 // 4xx that are the correct answer for an ordinary user (admin-only data), not defects.
 const EXPECTED_4XX = [/\/api\/v1\/admin\//, /\/api\/v1\/metrics/];
 

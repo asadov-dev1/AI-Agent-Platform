@@ -68,6 +68,9 @@ export function NotificationsPanel(): ReactElement {
               )}
             </div>
             {n.body ? <span className="panel-muted">{n.body}</span> : null}
+            {n.resource_type === 'tool_operation' && n.resource_id ? (
+              <a className="panel-link" href={`/operations#op-${n.resource_id}`}>Review this action</a>
+            ) : null}
           </div>
         ))}
       </Card>

@@ -179,3 +179,52 @@ class StreamEvent:
     event: str
     data: dict[str, Any]
     id: str | None = None
+
+
+# --- tool operations (interactive login: ManagementClient) ---------------------------------
+# An operation is one recorded side-effecting tool call. ``uncertain``: the
+# platform cannot tell whether it took effect; it is never repeated
+# automatically until reconciled or resolved by its owner.
+
+
+@dataclass
+class ToolOperationDecision(Model):
+    id: int
+    actor: str  # owner | reconciliation
+    outcome: str  # applied | not_applied | unresolved
+    verified: bool  # True only when the platform checked the external system
+    episode: int
+    evidence: dict[str, Any]
+    note: str | None
+    created_at: str
+
+
+@dataclass
+class ToolOperation(Model):
+    id: int
+    workflow_run_id: int | None
+    execution_id: int | None
+    step_key: str
+    tool_id: str
+    status: str  # pending | executing | completed | failed | uncertain
+    side_effect: str
+    provider_idempotent: bool
+    tries: int
+    summary: dict[str, Any]
+    error: str | None
+    resolution: str | None
+    resolution_kind: str | None  # verified | owner_confirmed | None
+    has_result: bool
+    reconcilable: bool
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    uncertain_at: str | None = None
+    reference: dict[str, Any] | None = None
+    decisions: list[ToolOperationDecision] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ToolOperation":
+        operation = _build(cls, {k: v for k, v in data.items() if k != "decisions"})
+        operation.decisions = [ToolOperationDecision.from_dict(d) for d in data.get("decisions") or []]
+        return operation

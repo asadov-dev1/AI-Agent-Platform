@@ -31,6 +31,14 @@ verify publishers; every action is in `marketplace_moderation_events`
   an interrupted write is re-sent with the same key. Without it, such a write is
   held as `uncertain` instead of being repeated (docs/PLATFORM_FEATURES.md,
   "Durable tool-level idempotency"). Omitted, content normalises as before.
+* `request_id_header` (optional): a header the service records a request id
+  from WITHOUT promising to deduplicate by it. Writes carry the operation key in
+  it; an interrupted write is still held `uncertain` (re-sending is not safe).
+* `operation_lookup_path` (optional, e.g. `/requests/{key}`; `{key}` exactly
+  once, needs `idempotency_header` or `request_id_header`): a GET the platform
+  uses to reconcile an uncertain write. 2xx means the request was applied, 404
+  must mean the service NEVER applied it, anything else is treated as unknown.
+  The platform trusts this contract as declared; it cannot verify it.
 * Integration credentials are Fernet-encrypted (`MARKETPLACE_ENCRYPTION_KEY`,
   or HKDF-derived from `APP_SECRET_KEY`), write-only, bound to one install,
   invisible to publishers; install `config` rejects secret-shaped keys.

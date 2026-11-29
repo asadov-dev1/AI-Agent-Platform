@@ -6,11 +6,12 @@ dispatch, a zombie attempt and its successor -- can never both win the same
 transition. Timestamps use the database clock.
 """
 from dataclasses import dataclass
+
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.tool_operations.models import OperationStatus, ToolOperation
+from app.domain.tool_operations.models import OperationStatus, ToolOperation, ToolOperationDecision
 
 _S = OperationStatus
 
@@ -28,6 +29,7 @@ class OperationRow:
     attempt: int
     executor_attempt: int | None
     tries: int
+    tool_id: str
     reference: dict | None
     result_sealed: str | None
     error: str | None
@@ -38,7 +40,7 @@ class OperationRow:
 _COLUMNS = (
     ToolOperation.id, ToolOperation.user_id, ToolOperation.execution_id, ToolOperation.workflow_run_id,
     ToolOperation.operation_key, ToolOperation.status, ToolOperation.attempt, ToolOperation.executor_attempt,
-    ToolOperation.tries, ToolOperation.reference, ToolOperation.result_sealed, ToolOperation.error,
+    ToolOperation.tries, ToolOperation.tool_id, ToolOperation.reference, ToolOperation.result_sealed, ToolOperation.error,
     func.extract("epoch", func.now() - ToolOperation.started_at).label("running_for"),
 )
 
@@ -115,7 +117,8 @@ class ToolOperationRepository:
             update(ToolOperation)
             .where(ToolOperation.id == operation_id, ToolOperation.executor_attempt == executor_attempt,
                    ToolOperation.status.in_((_S.executing.value, _S.uncertain.value)))
-            .values(status=status, result_sealed=result_sealed, error=error, finished_at=func.now())
+            .values(status=status, result_sealed=result_sealed, error=error, finished_at=func.now(),
+                    **({"uncertain_at": func.now()} if status == _S.uncertain.value else {}))
             .returning(ToolOperation.id)
         )
         return result.scalar_one_or_none() is not None
@@ -127,7 +130,8 @@ class ToolOperationRepository:
             update(ToolOperation)
             .where(ToolOperation.id == operation_id, ToolOperation.status == _S.executing.value,
                    ToolOperation.attempt <= attempt)
-            .values(status=_S.uncertain.value, attempt=attempt, error=error[:500], finished_at=func.now())
+            .values(status=_S.uncertain.value, attempt=attempt, error=error[:500], finished_at=func.now(),
+                    uncertain_at=func.now())
             .returning(ToolOperation.id)
         )
         return result.scalar_one_or_none() is not None
@@ -135,12 +139,16 @@ class ToolOperationRepository:
     async def settle(
         self, operation_id: int, *, from_statuses: tuple[str, ...], status: str, resolution: str,
         result_sealed: str | None = None, error: str | None = None, user_id: int | None = None,
+        tries: int | None = None,
     ) -> bool:
         """Reconciliation: an executing/uncertain row whose real outcome was
-        established (by the tool, or by its owner when ``user_id`` is given)."""
+        established (by the tool, or by its owner when ``user_id`` is given).
+        ``tries`` pins the uncertainty episode the decision was made about."""
         conditions = [ToolOperation.id == operation_id, ToolOperation.status.in_(from_statuses)]
         if user_id is not None:
             conditions.append(ToolOperation.user_id == user_id)
+        if tries is not None:
+            conditions.append(ToolOperation.tries == tries)
         result = await self._session.execute(
             update(ToolOperation)
             .where(*conditions)
@@ -181,3 +189,52 @@ class ToolOperationRepository:
         )
         return int(result.scalar_one())
 
+    # --- uncertainty notifications and decisions --------------------------------
+
+    async def claim_notice(self, operation_id: int):
+        """Claims the right to notify the owner about the CURRENT uncertainty
+        episode: at most one caller per (operation, tries) ever wins, so
+        duplicate events (re-dispatches, retries, concurrent workers) notify
+        once. Returns (user_id, tool_id, workflow_run_id, execution_id) or None."""
+        result = await self._session.execute(
+            update(ToolOperation)
+            .where(ToolOperation.id == operation_id, ToolOperation.status == _S.uncertain.value,
+                   ToolOperation.notified_tries.is_distinct_from(ToolOperation.tries))
+            .values(notified_tries=ToolOperation.tries)
+            .returning(ToolOperation.user_id, ToolOperation.tool_id, ToolOperation.workflow_run_id,
+                       ToolOperation.execution_id)
+        )
+        return result.one_or_none()
+
+    async def hold_uncertain(self, operation_id: int, user_id: int, tries: int) -> bool:
+        """Row-locks an owned operation that is still uncertain in episode
+        ``tries`` (until the transaction ends), so a non-final decision is
+        serialized against a concurrent final one."""
+        result = await self._session.execute(
+            update(ToolOperation)
+            .where(ToolOperation.id == operation_id, ToolOperation.user_id == user_id,
+                   ToolOperation.status == _S.uncertain.value, ToolOperation.tries == tries)
+            .values(updated_at=func.now())
+            .returning(ToolOperation.id)
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def add_decision(self, **values) -> ToolOperationDecision:
+        decision = ToolOperationDecision(**values)
+        self._session.add(decision)
+        await self._session.flush()
+        return decision
+
+    async def decision_by_request_key(self, operation_id: int, request_key: str) -> ToolOperationDecision | None:
+        result = await self._session.execute(
+            select(ToolOperationDecision).where(ToolOperationDecision.operation_id == operation_id,
+                                                ToolOperationDecision.request_key == request_key)
+        )
+        return result.scalar_one_or_none()
+
+    async def decisions(self, operation_id: int) -> list[ToolOperationDecision]:
+        result = await self._session.execute(
+            select(ToolOperationDecision).where(ToolOperationDecision.operation_id == operation_id)
+            .order_by(ToolOperationDecision.id)
+        )
+        return list(result.scalars())

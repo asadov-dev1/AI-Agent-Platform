@@ -201,7 +201,7 @@ export function GoalRunView({ run, agents, actions, approvalExpired }: {
                     {step.requires_approval ? <Badge value={`approval: ${result?.approval ?? 'required'}`} /> : null}
                     {result?.recoveries ? <span className="panel-muted">re-run after {result.recoveries} interruption(s)</span> : null}
                     {result?.replayed_operations ? <span className="panel-muted">{result.replayed_operations} completed action(s) reused</span> : null}
-                    {result?.uncertain_operations?.length ? <span className="state-error">{result.uncertain_operations.length} action(s) with uncertain outcome</span> : null}
+                    {result?.uncertain_operations?.length ? <span className="state-error">{result.uncertain_operations.length} action(s) with uncertain outcome · <a href={`/operations#op-${result.uncertain_operations[0]}`}>Review</a></span> : null}
                     {result?.skip_reason ? <span className="panel-muted">skipped: {result.skip_reason}</span> : null}
                     {result?.error ? <span className="state-error">{result.error}</span> : null}
                   </div>

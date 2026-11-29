@@ -64,3 +64,8 @@ def test_event_retention_migration_is_clean():
 def test_tool_operations_migration_is_clean():
     head = sorted(gate.VERSIONS.glob("d4e6f8a0b2c3*.py"))
     assert head and gate.screen(head[0])[0] == []
+
+
+def test_tool_operation_decisions_migration_is_clean():
+    head = sorted(gate.VERSIONS.glob("e5f7a9b1c3d4*.py"))
+    assert head and gate.screen(head[0])[0] == []

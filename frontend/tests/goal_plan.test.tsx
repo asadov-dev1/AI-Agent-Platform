@@ -171,7 +171,8 @@ describe('GoalRunView', () => {
       ],
     })} />);
     expect(screen.getByText('2 completed action(s) reused')).toBeTruthy();
-    expect(screen.getByText('1 action(s) with uncertain outcome')).toBeTruthy();
+    expect(screen.getByText(/1 action\(s\) with uncertain outcome/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Review' }).getAttribute('href')).toMatch(/^\/operations#op-\d+$/);
     expect(screen.getByText(/"a" reused 2 completed action\(s\) \(integration_call\) instead of repeating them/)).toBeTruthy();
     expect(screen.getByText(/"a" has 1 action\(s\) with an uncertain outcome \(browser\)/)).toBeTruthy();
   });

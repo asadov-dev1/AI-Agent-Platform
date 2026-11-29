@@ -19,6 +19,7 @@ EVENT_TYPES: dict[str, str] = {
     "evaluation.failed": "An evaluation run failed",
     "approval.requested": "A tool call is waiting for approval",
     "code.failed": "Code project setup failed",
+    "tool_operation.uncertain": "A tool action's outcome is uncertain and needs the owner's check",
 }
 TEST_EVENT = "webhook.test"
 ALL = "*"

@@ -20,7 +20,7 @@ from app.core.exceptions import AppError
 from app.database.session import new_worker_session_context
 from app.domain.sandbox.models import SandboxStatus
 from app.tools.base import SideEffect, Tool, ToolContext, ToolExecutionError, ToolOutcomeUncertain, ToolRiskLevel
-from app.tools.idempotency import record_operation_reference
+from app.tools.idempotency import current_operation_key, record_operation_reference
 
 # Service imports are deferred to call time: the marketplace services import the
 # tool registry (manifest validation), which imports this module.
@@ -131,16 +131,56 @@ class IntegrationCallTool(Tool):
             await session.rollback()  # _context() locks the install row
         return header is not None
 
+    async def reconcile(self, arguments: dict[str, Any], context: ToolContext | None,
+                        reference: dict[str, Any] | None) -> str | None:
+        """Provider-native lookup of an interrupted write: asks the service,
+        by the request id the call sent, whether it was applied. 2xx: it was;
+        404: it was not (the manifest's contract); anything else, or no
+        lookup declared, or no id recorded: unknown."""
+        key = (reference or {}).get("request_id")
+        if context is None or arguments.get("method") == "GET" or not isinstance(key, str):
+            return None
+        from app.services.integration_service import IntegrationService
+
+        try:
+            async with new_worker_session_context() as session:
+                found = await IntegrationService(session).lookup_operation(
+                    int(arguments["install_id"]), context.user_id, key, project_id=context.project_id)
+                await session.commit()
+        except AppError:
+            return None
+        if found is None:
+            return None
+        if 200 <= found["status"] < 300:
+            return _untrusted(
+                f"{found['integration']} confirmed the request was applied (lookup HTTP {found['status']})",
+                found["body"])
+        if found["status"] == 404:
+            raise ToolExecutionError(f"{found['integration']} has no record of the request: it was not applied.")
+        return None
+
     async def execute(self, arguments: dict[str, Any], *args: Any) -> str:
         context: ToolContext = args[0]
         from app.services.integration_service import IntegrationOutcomeUnknown, IntegrationService
 
+        key = arguments.get("_idempotency_key")
         try:
+            if arguments.get("method") != "GET":
+                async with new_worker_session_context() as session:
+                    sends_key, lookup = await IntegrationService(session).request_tracking(
+                        int(arguments["install_id"]), context.user_id)
+                    await session.rollback()  # _context() locks the install row
+                if key is None and sends_key:
+                    key = current_operation_key()
+                if key is not None and lookup:
+                    # Before sending: an interruption after this point can be
+                    # reconciled by asking the service about this id.
+                    await record_operation_reference({"request_id": key})
             async with new_worker_session_context() as session:
                 result = await IntegrationService(session).call(
                     int(arguments["install_id"]), context.user_id, arguments["method"], arguments["path"],
                     query=arguments.get("query"), body=arguments.get("body"), project_id=context.project_id,
-                    idempotency_key=arguments.get("_idempotency_key"),
+                    idempotency_key=key,
                 )
                 await session.commit()
         except IntegrationOutcomeUnknown as exc:

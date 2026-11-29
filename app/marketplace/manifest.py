@@ -120,6 +120,17 @@ class IntegrationContent(_Strict):
     # carry a stable per-operation key in it, and an interrupted write is
     # re-sent with the same key instead of being held as uncertain.
     idempotency_header: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{1,40}$")
+    # A header the service RECORDS a request id from without promising to
+    # deduplicate by it (e.g. "X-Request-Id"). Agent writes carry the
+    # operation's stable key in it; it does not make re-sending safe.
+    request_id_header: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{1,40}$")
+    # Provider-native operation lookup: a GET path (relative to base_url)
+    # containing "{key}" that answers 2xx when the request with that key was
+    # applied and 404 ONLY when the service never applied it. Used to
+    # reconcile an interrupted write; needs idempotency_header or
+    # request_id_header (the key must have been sent).
+    operation_lookup_path: str | None = Field(default=None, max_length=200,
+                                              pattern=r"^/[A-Za-z0-9._~/{}-]*$")
 
 
 def validate_public_https_url(url: str, what: str) -> str:
@@ -207,6 +218,18 @@ def validate_package(kind: str, content: dict, declared: list[str], min_platform
             or body.idempotency_header.lower() == body.auth.header.lower()
         ):
             raise ValidationAppError("idempotency_header must not be a reserved or authentication header")
+        if body.request_id_header is not None and (
+            body.request_id_header.lower() in _RESERVED_HEADERS
+            or body.request_id_header.lower() == body.auth.header.lower()
+        ):
+            raise ValidationAppError("request_id_header must not be a reserved or authentication header")
+        if body.operation_lookup_path is not None:
+            lookup = body.operation_lookup_path
+            if lookup.count("{key}") != 1 or lookup.replace("{key}", "").count("{") or "//" in lookup \
+                    or ".." in lookup.split("/"):
+                raise ValidationAppError("operation_lookup_path must be a plain path containing {key} exactly once")
+            if body.idempotency_header is None and body.request_id_header is None:
+                raise ValidationAppError("operation_lookup_path needs idempotency_header or request_id_header")
         if body.auth.type == "oauth2":
             if body.auth.oauth is None:
                 raise ValidationAppError("oauth2 auth requires an oauth block")
@@ -215,9 +238,10 @@ def validate_package(kind: str, content: dict, declared: list[str], min_platform
         elif body.auth.oauth is not None:
             raise ValidationAppError("oauth block is only valid for oauth2 auth")
         normalized = body.model_dump()
-        if normalized.get("idempotency_header") is None:
-            # Absent stays absent: existing packages normalise exactly as before.
-            normalized.pop("idempotency_header", None)
+        for optional in ("idempotency_header", "request_id_header", "operation_lookup_path"):
+            if normalized.get(optional) is None:
+                # Absent stays absent: existing packages normalise exactly as before.
+                normalized.pop(optional, None)
         derived = {f"network:{host}"}
         if body.auth.type != "none":
             derived.add("secret:credentials")

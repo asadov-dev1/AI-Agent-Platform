@@ -752,6 +752,10 @@ class Settings(BaseSettings):
     browser_cpus: float = Field(default=1.0, gt=0, le=4)
     browser_timeout_seconds: int = Field(default=60, ge=10, le=300)
     browser_wait_seconds: float = Field(default=150.0, gt=0, le=600)
+    # Bound on one owner-requested reconciliation of an uncertain tool
+    # operation (POST /api/v1/tool-operations/{id}/reconcile), which asks
+    # the external system what happened and never re-executes the call.
+    tool_operation_reconcile_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
     browser_allowed_domains: str = ""  # comma list; empty = any public host
     browser_blocked_domains: str = ""
     browser_allow_http: bool = False

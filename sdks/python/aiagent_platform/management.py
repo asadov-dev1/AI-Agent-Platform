@@ -1,4 +1,4 @@
-"""Key and webhook management.
+"""Key and webhook management, and resolution of uncertain tool operations.
 
 These operations deliberately require an interactive login, not an API
 key: a leaked key must never be able to mint, widen or revoke keys. A
@@ -7,12 +7,15 @@ holds a short-lived access token.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from .client import USER_AGENT, _to_error
 from .errors import ConnectionFailed
+from .types import ToolOperation
+
+ResolveOutcome = Literal["confirmed_applied", "confirmed_not_applied", "unresolved"]
 
 
 class ManagementClient:
@@ -43,10 +46,12 @@ class ManagementClient:
             pass
         self._http.headers.pop("Authorization", None)
 
-    def _call(self, method: str, path: str, *, json_body: Any = None, params: dict[str, Any] | None = None) -> Any:
+    def _call(self, method: str, path: str, *, json_body: Any = None, params: dict[str, Any] | None = None,
+              headers: dict[str, str] | None = None) -> Any:
         try:
             response = self._http.request(
-                method, path, json=json_body, params={k: v for k, v in (params or {}).items() if v is not None})
+                method, path, json=json_body, params={k: v for k, v in (params or {}).items() if v is not None},
+                headers=headers)
         except httpx.HTTPError as exc:
             raise ConnectionFailed(f"{type(exc).__name__}: {exc}") from exc
         if not response.is_success:
@@ -108,3 +113,40 @@ class ManagementClient:
 
     def redeliver(self, webhook_id: int, delivery_id: int) -> dict[str, Any]:
         return self._call("POST", f"/api/v1/developer/webhooks/{webhook_id}/deliveries/{delivery_id}/redeliver")
+
+    # -- uncertain tool operations ----------------------------------------------------------
+    # Owner-only. A final decision is irreversible. Pass the same
+    # ``idempotency_key`` (16-64 chars of [A-Za-z0-9_-]) when retrying a
+    # decision: the retry gets the first answer instead of a conflict. The
+    # platform does not guarantee exactly-once effects in external systems.
+    def list_tool_operations(self, *, status: str | None = None, workflow_run_id: int | None = None,
+                             execution_id: int | None = None, before_id: int | None = None,
+                             limit: int = 30) -> list[ToolOperation]:
+        rows = self._call("GET", "/api/v1/tool-operations", params={
+            "status": status, "workflow_run_id": workflow_run_id, "execution_id": execution_id,
+            "before_id": before_id, "limit": limit})
+        return [ToolOperation.from_dict(r) for r in rows]
+
+    def get_tool_operation(self, operation_id: int) -> ToolOperation:
+        """With the decision history and the recorded reference."""
+        return ToolOperation.from_dict(self._call("GET", f"/api/v1/tool-operations/{operation_id}"))
+
+    def resolve_tool_operation(self, operation_id: int, outcome: ResolveOutcome, *, note: str | None = None,
+                               idempotency_key: str | None = None) -> ToolOperation:
+        """Records the owner's decision: ``confirmed_applied`` /
+        ``confirmed_not_applied`` settle it (shown as owner-confirmed, never
+        as verified); ``unresolved`` records that it is still unknown."""
+        body: dict[str, Any] = {"outcome": outcome}
+        if note is not None:
+            body["note"] = note
+        return ToolOperation.from_dict(self._call(
+            "POST", f"/api/v1/tool-operations/{operation_id}/resolve", json_body=body,
+            headers={"Idempotency-Key": idempotency_key} if idempotency_key else None))
+
+    def reconcile_tool_operation(self, operation_id: int, *, idempotency_key: str | None = None) -> ToolOperation:
+        """Asks the external system what happened (never re-executes the
+        call). Settles it as verified when the outcome is established;
+        otherwise records an unresolved check and it stays uncertain."""
+        return ToolOperation.from_dict(self._call(
+            "POST", f"/api/v1/tool-operations/{operation_id}/reconcile",
+            headers={"Idempotency-Key": idempotency_key} if idempotency_key else None))
