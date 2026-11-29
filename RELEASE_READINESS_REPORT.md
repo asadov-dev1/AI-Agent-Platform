@@ -1203,6 +1203,66 @@ Limitations:
 - An OLD image running against an upgraded DB will not see archived
   events.
 
+## Planning and goal execution reliability (2026-11-29)
+
+Scope: the existing goal-run / workflow-run executor
+(`app/workers/job_handlers/workflow_run.py`); no new orchestration system, no
+migration (state in existing `workflow_runs` JSONB columns and `tool_approvals`).
+
+Defect fixed: `app/workers/jobs.py` -- when the stale-job reaper re-queued a
+slow-but-alive attempt and a new worker claimed it, the old worker's failed
+heartbeat raised `JobCancelled` and ran `on_failure` with the job's *current*
+payload, cancelling the run under the new worker. A lost lease now stops the old
+attempt without `on_failure`.
+
+Implemented:
+- Recovery takeover: a job that finds its run `running` bumps `attempt` in a
+  guarded update and moves the job payload to it (`WorkflowRepository.take_over`),
+  fencing the previous holder out of all writes.
+- Interrupted steps re-run with `recoveries`; beyond `WORKFLOW_STEP_MAX_RECOVERIES`
+  (default 2) they fail with the reason. Completed steps never re-run.
+- Definition re-checked for unknown deps/cycles before execution
+  (`dependency_graph_error`, shared with request validation).
+- Per-step human approval (`requires_approval`): run parks `paused`, approval row
+  `tool_id='workflow.step'`; owner-only, single-use decision via the approvals API
+  re-queues from the checkpoint; resume refused while pending; reject fails the
+  step and a retry asks again; expired approval is re-asked on resume.
+- Partial completion: `partial` on run responses, `partial_completion` decision,
+  failed branches excluded from merge, all-final-branches-failed => failed.
+  `skip_reason` on skipped steps.
+- History: `decisions` kept for all runs; new kinds recovered, checkpoint,
+  step_retry, cancelled, job_ended, plan_invalid, step_* approval kinds. Cancel and
+  job failure close `running` steps (`cancelled` / `interrupted`). Frontend
+  goal-run view renders all of it; SDK types gain `partial`.
+
+Tests: `tests/integration/test_goal_execution_reliability.py` (17, real
+PostgreSQL): crash recovery under new token, poison-step limit, slow worker
+overtaken (no writes, no cancel), lease-lost runner, duplicate dispatch + fresh
+API process, diamond DAG order + concurrency + checkpoints, cyclic stored plan,
+failed-branch retry without re-running the good branch, retry decisions, partial
+failure, all-branches-failed, deterministic merge order, cancel + ownership,
+step approval approve/reject/expire/IDOR/double-decide, retention pass leaves run
+history intact. Mutation check: with the app changes stashed, 15 of 17 fail (the
+duplicate-dispatch and merge-order tests guard behaviour that was already correct).
+Frontend: 1 new GoalRunView test; Playwright `tests/goals-page.spec.ts` (new).
+
+Gates:
+- `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider` (3.14): 1889 passed, exit 0
+- `scripts/ci_local_backend.sh` (3.12): 1849 passed, 40 skipped (Docker-CLI tests), lint + migration gate ok, exit 0
+- `cd frontend && npx vitest run`: 188 passed; `npx tsc --noEmit`: exit 0; `npm run lint`: 0 errors (14 pre-existing warnings)
+- Playwright on the isolated stack (`scripts/e2e_stack.sh`, :8110):
+  goals-page, platform-pages, hydration-check, responsive: 5 passed
+
+Limitations:
+- A step interrupted mid-execution is still at-least-once: tool side effects it
+  committed before the crash can repeat when it re-runs (now bounded and recorded).
+  Exactly-once would need per-tool idempotency keys.
+- Goal-run history is the run row's `decisions` log, not chat `execution_events`
+  (those are keyed to chat messages); goal runs have no SSE stream -- the UI polls.
+- The in-step tool approval gate (`WorkflowApprovalGate`) still waits inside the
+  worker up to `APPROVAL_TIMEOUT_SECONDS`; only step-level checkpoints park.
+- Not deployed.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash

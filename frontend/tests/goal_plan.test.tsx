@@ -132,6 +132,33 @@ describe('GoalRunView', () => {
     expect(screen.getByText('resolved by evidence')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Cancel run' })).toBeNull();
   });
+  it('waits for a step approval instead of offering resume, and shows recovery and partial results', () => {
+    const gated = { ...step('b', ['a']), requires_approval: true };
+    render(<GoalRunView agents={agents} actions={actions()} run={run({
+      status: 'paused', definition: { steps: [step('a'), gated] },
+      config: { step_approvals: { b: 7 }, awaiting_approval: ['b'] },
+      step_results: [
+        { id: 'a', name: 'a', agent_id: 'general_agent', status: 'completed', output: 'x', error: null, tokens: 1, latency_ms: 1, recoveries: 1 },
+        { id: 'b', name: 'b', agent_id: 'general_agent', status: 'pending', output: null, error: null, tokens: 0, latency_ms: null, approval: 'pending' },
+      ],
+      decisions: [
+        { at: '', kind: 'recovered', interrupted: ['a'], reused_steps: [], exhausted: [] },
+        { at: '', kind: 'step_awaiting_approval', step: 'b', approval_id: 7 },
+      ],
+    })} />);
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    expect(screen.getByText(/Waiting for your approval of b/)).toBeTruthy();
+    expect(screen.getByText('approval: pending')).toBeTruthy();
+    expect(screen.getByText('re-run after 1 interruption(s)')).toBeTruthy();
+    expect(screen.getByText(/Recovered after a worker failure; re-running interrupted a/)).toBeTruthy();
+    cleanup();
+    render(<GoalRunView agents={agents} actions={actions()} run={run({
+      status: 'completed', output: 'Half', partial: true,
+      decisions: [{ at: '', kind: 'partial_completion', failed_steps: ['a'] }],
+    })} />);
+    expect(screen.getByText('partial')).toBeTruthy();
+    expect(screen.getByText(/Completed without failed step\(s\): a/)).toBeTruthy();
+  });
 });
 
 describe('goal control API routes', () => {

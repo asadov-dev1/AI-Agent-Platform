@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from app.api.dependencies.params import POSTGRES_INTEGER_MAX
 
@@ -78,6 +78,9 @@ class WorkflowStep(BaseModel):
     # (default) or carry on with an empty output.
     retries: int = Field(default=0, ge=0, le=3)
     on_error: Literal["fail", "continue"] = "fail"
+    # Human checkpoint: the run parks before this step starts and resumes
+    # only after the owner approves it (POST /approvals/{id}/approve).
+    requires_approval: bool = False
     # Editor canvas position (cosmetic).
     position: StepPosition | None = None
 
@@ -140,17 +143,32 @@ class WorkflowDefinition(BaseModel):
                         f"step '{step.id}' uses the output of '{match.group(1)}' "
                         "without listing it in depends_on"
                     )
-        # Kahn's algorithm: every step must be reachable in dependency order.
-        remaining = {step.id: set(step.depends_on) for step in self.steps}
-        while remaining:
-            ready = [step_id for step_id, deps in remaining.items() if not deps]
-            if not ready:
-                raise ValueError("step dependencies contain a cycle")
-            for step_id in ready:
-                del remaining[step_id]
-            for deps in remaining.values():
-                deps.difference_update(ready)
+        problem = dependency_graph_error([step.model_dump() for step in self.steps])
+        if problem:
+            raise ValueError(problem)
         return self
+
+
+def dependency_graph_error(steps: list[dict]) -> str | None:
+    """Why a step list is not an executable DAG (unknown or self
+    dependency, or a cycle), or None. Shared by request validation and the
+    executor, which re-checks a stored definition before running it."""
+    known = {step.get("id") for step in steps}
+    for step in steps:
+        for dependency in step.get("depends_on") or []:
+            if dependency == step.get("id") or dependency not in known:
+                return f"step '{step.get('id')}' depends on unknown step '{dependency}'"
+    # Kahn's algorithm: every step must be reachable in dependency order.
+    remaining = {step["id"]: set(step.get("depends_on") or []) for step in steps}
+    while remaining:
+        ready = [step_id for step_id, deps in remaining.items() if not deps]
+        if not ready:
+            return "step dependencies contain a cycle"
+        for step_id in ready:
+            del remaining[step_id]
+        for deps in remaining.values():
+            deps.difference_update(ready)
+    return None
 
 
 class WorkflowCreateRequest(BaseModel):
@@ -310,3 +328,12 @@ class WorkflowRunResponse(BaseModel):
     completed_at: datetime | None
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def partial(self) -> bool:
+        """Completed, but at least one step failed and the run carried on
+        (``on_error: continue``): the output covers only part of the plan."""
+        return self.status == "completed" and any(
+            isinstance(s, dict) and s.get("status") == "failed" for s in self.step_results
+        )

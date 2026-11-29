@@ -104,6 +104,8 @@ export interface WorkflowRun {
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
+  /** Completed, but at least one step failed and the run carried on. */
+  partial: boolean;
 }
 
 /** Limits for an autonomous goal run; every field is optional (server defaults apply). */

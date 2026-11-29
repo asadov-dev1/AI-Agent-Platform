@@ -550,6 +550,12 @@ class Settings(BaseSettings):
     # owner or stall a run request after request.
     workflow_max_approvals_per_run: int = Field(default=5, ge=0, le=50)
     workflow_max_parallel_steps: int = Field(default=3, gt=0, le=8)
+    # A step that was mid-execution when its worker died is re-run on
+    # recovery (at-least-once); after this many interruptions it is failed
+    # instead, so one step that crashes workers cannot loop forever.
+    workflow_step_max_recoveries: int = Field(default=2, ge=0, le=10)
+    # How long a per-step human approval (requires_approval) stays decidable.
+    workflow_step_approval_ttl_seconds: int = Field(default=86_400, ge=60, le=2_592_000)
     workflow_scheduler_interval_seconds: float = Field(default=60.0, gt=0)
     rate_limit_workflow_run_per_minute: int = 10
 

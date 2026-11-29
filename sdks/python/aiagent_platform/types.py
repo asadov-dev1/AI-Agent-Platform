@@ -133,6 +133,7 @@ class WorkflowRun(Model):
     created_at: str = ""
     started_at: str | None = None
     completed_at: str | None = None
+    partial: bool = False  # completed, but some step failed and the run carried on
 
 
 @dataclass

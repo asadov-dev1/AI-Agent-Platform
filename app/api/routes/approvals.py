@@ -16,7 +16,7 @@ from app.repositories.approval_repository import ApprovalRepository
 from app.schemas.approvals import ApprovalDecisionRequest, ApprovalResponse
 from app.services.audit_service import AuditService
 from app.services.workflow_service import WorkflowService
-from app.workers.goal_support import PLAN_APPROVAL_TOOL
+from app.workers.goal_support import PLAN_APPROVAL_TOOL, STEP_APPROVAL_TOOL
 
 router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 
@@ -70,6 +70,12 @@ async def _decide(
             await service.apply_plan_decision(
                 run, decision == ApprovalStatus.approved.value, reason
             )
+    elif approval.tool_id == STEP_APPROVAL_TOOL and approval.workflow_run_id is not None:
+        # A step checkpoint of a parked run: once every step it waits on is
+        # decided, the run is re-queued from its checkpoint.
+        service = WorkflowService(session)
+        run = await service.get_run(approval.workflow_run_id, user.id)
+        await service.apply_step_decision(run, approval.id, decision == ApprovalStatus.approved.value)
     await AuditService(session).record(
         f"approval.{decision}",
         actor_user_id=user.id,

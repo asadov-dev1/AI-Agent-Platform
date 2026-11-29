@@ -98,6 +98,44 @@ Migration `d3e7f6a8b9c0` adds statuses `planned` and `paused`, `attempt`
   worker writes are conditional on it. A stale worker (superseded, cancelled) stops
   at its next wave check and changes nothing. Tool side effects already in flight
   inside a step cannot be recalled (at-least-once, as before).
+
+### Planning and goal execution reliability
+
+No migration (all state is in existing JSONB columns of `workflow_runs` and in
+`tool_approvals`). Applies to goal runs and stored workflow runs alike.
+
+* **Crash recovery under a new token**: a job that finds its run still `running`
+  (its previous worker was reaped) takes the run over in one guarded update that
+  bumps `attempt` and moves the job payload to the new value. A slow-but-alive
+  previous worker is fenced out of every write. The generic job runner no longer
+  runs `on_failure` for an attempt whose lease was taken by a newer claim (before,
+  such a worker cancelled the run under its successor).
+* **Interrupted steps**: a step recorded `running` at recovery re-runs
+  (at-least-once) and gets `recoveries`; after `WORKFLOW_STEP_MAX_RECOVERIES`
+  interruptions it is failed with that reason instead of re-run. Completed steps
+  are never re-run (resume, retry, recovery, approval).
+* **Graph check at execution**: a stored definition is re-checked for unknown
+  dependencies and cycles before it runs (`plan_invalid`), using the same
+  `dependency_graph_error` as request validation.
+* **Per-step human approval**: a step with `requires_approval: true` parks the run
+  (`paused`, `config.awaiting_approval`, `config.step_approvals`) once nothing
+  else can run; the request is a `tool_approvals` row (`tool_id='workflow.step'`,
+  expiry `WORKFLOW_STEP_APPROVAL_TTL_SECONDS`). `POST /approvals/{id}/approve|reject`
+  (owner only, single-use) re-queues the run when every awaited step is decided;
+  approved steps run, rejected ones fail (or are carried past with
+  `on_error: continue`) and a retry asks again. `POST .../resume` is refused while
+  an awaited approval is pending; after it expired, resume asks again.
+* **Partial results**: a run whose failed steps were carried past completes with
+  `partial: true` and a `partial_completion` decision; failed branches are not
+  merged; if no final step produced output the run fails. Skipped steps carry
+  `skip_reason` (`upstream step 'x' failed` / `run stopped ...`).
+* **History**: `decisions` is now kept for every run and adds `recovered`,
+  `checkpoint` (per wave), `step_retry`, `cancelled`, `job_ended`,
+  `step_awaiting_approval`, `step_decided`, `step_approved`, `step_rejected`,
+  `partial_completion`, `plan_invalid`. Cancel and job failure close the step
+  record (`cancelled` / `interrupted` instead of a stale `running`). This log lives
+  on the run row; chat execution events (and their retention/archive) are a
+  separate system and do not touch it.
 * **Budgets** are cumulative across planning, steps, critics, merger and retries:
   tokens, deadline and `max_cost_usd` (`GOAL_MAX_COST_USD` ceiling; needs
   `MODEL_PRICING`, an unpriced model counts as 0).

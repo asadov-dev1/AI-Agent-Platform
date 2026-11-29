@@ -36,7 +36,13 @@ from app.schemas.workflows import GoalRunRequest, WorkflowDefinition
 from app.services.agent_catalog_service import AgentCatalogService
 from app.services.audit_service import AuditService
 from app.services.quota_service import QuotaService
-from app.workers.goal_support import PLAN_APPROVAL_TOOL, decision, issue_plan_approval, resolve_budget
+from app.workers.goal_support import (
+    PLAN_APPROVAL_TOOL,
+    decision,
+    end_open_steps,
+    issue_plan_approval,
+    resolve_budget,
+)
 
 logger = get_logger(__name__)
 
@@ -356,7 +362,18 @@ class WorkflowService:
     async def cancel_run(self, run_id: int, user_id: int) -> WorkflowRun:
         run = await self.get_run(run_id, user_id)
         if not await self._repo.transition(
-            run.id, RunStatus.cancelled.value, expected=LIVE_RUN_STATUSES, error="Cancelled by user"
+            run.id,
+            RunStatus.cancelled.value,
+            expected=LIVE_RUN_STATUSES,
+            error="Cancelled by user",
+            # The worker stops at its next safe point without writing again
+            # (it is fenced by the status), so the record is closed here.
+            step_results=end_open_steps(run.step_results, "cancelled"),
+            decisions=[
+                *(run.decisions or []),
+                decision("cancelled", by="user", from_status=run.status,
+                         completed=[s.get("id") for s in run.step_results or [] if s.get("status") == "completed"]),
+            ],
         ):
             raise ConflictError("This run has already finished")
         await ApprovalRepository(self._session).expire_for_workflow_run(run.id)
@@ -452,6 +469,44 @@ class WorkflowService:
                 decisions=[*run.decisions, decision("plan_rejected", reason=reason)],
             )
 
+    # --- step approval ------------------------------------------------------
+
+    async def _pending_step_approvals(self, run: WorkflowRun) -> list[int]:
+        """Approval ids of the steps this parked run waits on that are
+        still undecided (expired ones are not: resuming re-asks them)."""
+        config = run.config or {}
+        approvals = config.get("step_approvals") or {}
+        repo = ApprovalRepository(self._session)
+        pending = []
+        for step_id in config.get("awaiting_approval") or []:
+            approval_id = approvals.get(step_id)
+            found = await repo.get_status(int(approval_id)) if approval_id is not None else None
+            if found is not None and found[0] == ApprovalStatus.pending.value:
+                pending.append(int(approval_id))
+        return pending
+
+    async def apply_step_decision(self, run: WorkflowRun, approval_id: int, approve: bool) -> None:
+        """A step checkpoint was just decided (POST /approvals/{id}/...).
+        Once every step the run waits on is decided, it is re-queued under
+        a new attempt: the worker runs approved steps, records rejected
+        ones as failed (or carries on past them with ``on_error:
+        continue``) and never re-runs completed steps. The decision itself
+        is the approvals row; compare-and-set there makes it single-use."""
+        config = run.config or {}
+        if run.status != RunStatus.paused.value or approval_id not in (config.get("step_approvals") or {}).values():
+            return
+        step_id = next(k for k, v in config["step_approvals"].items() if v == approval_id)
+        decisions = [*(run.decisions or []), decision("step_decided", step=step_id, approved=approve)]
+        if await self._pending_step_approvals(run):
+            await self._repo.transition(
+                run.id, RunStatus.paused.value, expected=(RunStatus.paused.value,), decisions=decisions
+            )
+            return
+        extra: dict = {"decisions": decisions}
+        if run.trigger == "goal":
+            extra["deadline_at"] = func.now() + func.make_interval(0, 0, 0, 0, 0, 0, self._seconds_allowance(run))
+        await self._requeue(run, run.user_id, expected=(RunStatus.paused.value,), **extra)
+
     # --- pause / resume -----------------------------------------------------
 
     async def pause_run(self, run_id: int, user_id: int, request=None) -> WorkflowRun:
@@ -486,6 +541,10 @@ class WorkflowService:
         run = await self.get_run(run_id, user_id)
         if run.status != RunStatus.paused.value:
             raise ConflictError("Only a paused run can be resumed")
+        if await self._pending_step_approvals(run):
+            # The approval decision is what releases this run; a plain
+            # resume must not step around the human checkpoint.
+            raise ConflictError("This run is waiting for a step approval; approve or reject it")
         if run.trigger == "goal":
             await self._ensure_goal_capacity(user_id)
             deadline = func.now() + func.make_interval(0, 0, 0, 0, 0, 0, self._seconds_allowance(run))

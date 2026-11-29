@@ -54,8 +54,28 @@ export function describeDecision(d: RunDecision): string {
     case 'resume': return `Continued; reused ${(d.reused_steps as string[]).join(', ')} without re-running`;
     case 'retry': return 'Retried with a fresh allowance';
     case 'memory_saved': return 'Saved the outcome to project memory';
+    case 'recovered': {
+      const interrupted = (d.interrupted as string[] | undefined) ?? [];
+      const exhausted = (d.exhausted as string[] | undefined) ?? [];
+      return `Recovered after a worker failure${interrupted.length ? `; re-running interrupted ${interrupted.join(', ')}` : ''}${exhausted.length ? `; gave up on ${exhausted.join(', ')}` : ''}`;
+    }
+    case 'checkpoint': return `Checkpoint: ${String(d.done)} of ${String(d.total)} steps done${(d.failed as string[] | undefined)?.length ? `; failed ${(d.failed as string[]).join(', ')}` : ''}`;
+    case 'step_retry': return `Retrying "${d.step}" (attempt ${String(d.attempt)}): ${String(d.error)}`;
+    case 'cancelled': return 'You cancelled the run';
+    case 'job_ended': return `Execution ended (${String(d.status)}): ${String(d.error)}`;
+    case 'plan_invalid': return `Plan rejected before execution: ${String(d.error)}`;
+    case 'partial_completion': return `Completed without failed step(s): ${(d.failed_steps as string[]).join(', ')}`;
+    case 'step_awaiting_approval': return `Paused before "${d.step}" — waiting for your approval`;
+    case 'step_decided': return `You ${d.approved ? 'approved' : 'rejected'} "${d.step}"`;
+    case 'step_approved': return `"${d.step}" started after your approval`;
+    case 'step_rejected': return `"${d.step}" not run: you rejected it`;
     default: return d.kind;
   }
+}
+
+/** Steps a parked run waits on for a human decision, or '' when none. */
+export function awaitingApproval(run: WorkflowRun): string {
+  return (run.config?.awaiting_approval ?? []).join(', ');
 }
 
 function Controls({ run, actions }: { run: WorkflowRun; actions: GoalRunActions }): ReactElement | null {
@@ -68,7 +88,9 @@ function Controls({ run, actions }: { run: WorkflowRun; actions: GoalRunActions 
       {run.status === 'running' && !run.pause_requested ? button('Pause', actions.onPause) : null}
       {run.status === 'running' && run.pause_requested ? <span className="panel-muted">Pausing after the current steps finish…</span> : null}
       {run.status === 'queued' ? button('Pause', actions.onPause) : null}
-      {run.status === 'paused' ? button('Resume', actions.onResume, true) : null}
+      {run.status === 'paused' && awaitingApproval(run)
+        ? <span className="panel-muted" role="status">Waiting for your approval of {awaitingApproval(run)} — decide it under Approvals</span>
+        : run.status === 'paused' ? button('Resume', actions.onResume, true) : null}
       {run.status === 'failed' ? button('Retry (keeps finished steps)', actions.onRetry, true) : null}
       {!isFinished(run) ? button('Cancel run', actions.onCancel) : null}
     </div>
@@ -118,7 +140,7 @@ export function GoalRunView({ run, agents, actions, approvalExpired }: {
   return (
     <div className="panel-stack">
       <div className="panel-row">
-        <strong>Goal run #{run.id}</strong><Badge value={run.status} />
+        <strong>Goal run #{run.id}</strong><Badge value={run.status} />{run.partial ? <Badge value="partial" /> : null}
         <span className="panel-muted">{formatDate(run.created_at)} · ${run.cost_usd}{run.attempt > 0 ? ` · attempt ${run.attempt + 1}` : ''}</span>
       </div>
       <div>{run.goal}</div>
@@ -174,6 +196,9 @@ export function GoalRunView({ run, agents, actions, approvalExpired }: {
                     {result?.review ? <Badge value={`review: ${result.review.outcome}`} /> : step.review ? <span className="panel-muted">review pending</span> : null}
                     {result?.review?.critic === 'fallback' ? <span className="panel-muted">(fallback critic)</span> : null}
                     {result?.revisions ? <span className="panel-muted">{result.revisions} revision(s)</span> : null}
+                    {step.requires_approval ? <Badge value={`approval: ${result?.approval ?? 'required'}`} /> : null}
+                    {result?.recoveries ? <span className="panel-muted">re-run after {result.recoveries} interruption(s)</span> : null}
+                    {result?.skip_reason ? <span className="panel-muted">skipped: {result.skip_reason}</span> : null}
                     {result?.error ? <span className="state-error">{result.error}</span> : null}
                   </div>
                   {result?.output ? (

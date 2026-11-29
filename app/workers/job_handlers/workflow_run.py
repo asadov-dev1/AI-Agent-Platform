@@ -69,12 +69,15 @@ from app.services.workflow_service import WORKFLOW_RUN_JOB, WorkflowService
 from app.tools.base import ToolContext
 from app.tools.registry import ToolRegistry
 from app.workers.approval_gate import WorkflowApprovalGate
+from app.schemas.workflows import dependency_graph_error
 from app.workers.goal_support import (
     RunBudget,
     build_step_preamble,
     decision,
+    end_open_steps,
     estimate_cost,
     issue_plan_approval,
+    issue_step_approval,
     recall_project_context,
     remember_outcome,
 )
@@ -228,13 +231,23 @@ async def _run(session, job) -> None:
             extra={"run_id": run.id, "job_attempt": attempt, "run_attempt": run.attempt},
         )
         return
+    recovering = False
     if run.status == RunStatus.queued.value:
         if not await repo.transition(
             run.id, RunStatus.running.value, expected=(RunStatus.queued.value,), attempt=attempt
         ):
             await session.rollback()
             return
-    # else: 'running' -- a previous attempt's worker died; resume below.
+    else:
+        # 'running': the previous holder of this attempt is presumed dead
+        # (the reaper re-queued its job). Take the run over under a new
+        # fencing token so that holder -- if it is in fact still alive --
+        # can no longer write, then resume from the durable checkpoint.
+        taken = await repo.take_over(run.id, attempt=attempt, job_id=job.id)
+        if taken is None:
+            await session.rollback()
+            return
+        attempt, recovering = taken, True
     await session.commit()
 
     from app.domain.workflows.models import Workflow
@@ -482,6 +495,17 @@ async def _run(session, job) -> None:
             await persist_decisions()
 
     steps: list[dict] = run.definition["steps"]
+    graph_problem = dependency_graph_error(steps)
+    if graph_problem:
+        # Validated on the way in; re-checked here so a corrupted or
+        # hand-edited snapshot fails with a reason instead of stalling.
+        await repo.transition(
+            run.id, RunStatus.failed.value, expected=(RunStatus.running.value,), attempt=attempt,
+            error=f"Invalid plan: {graph_problem}",
+            decisions=[*decisions, decision("plan_invalid", error=graph_problem)],
+        )
+        await session.commit()
+        return
     agents = {step["id"]: await catalog.resolve(step["agent_id"], run.user_id) for step in steps}
     await session.commit()
 
@@ -510,11 +534,40 @@ async def _run(session, job) -> None:
     # Resume: keep every step that already completed. Their tokens/cost
     # are already part of the run's totals (the base), so they are not
     # counted again.
+    interrupted: list[str] = []
+    exhausted: list[str] = []
     for prior in run.step_results or []:
         step_id = prior.get("id")
-        if step_id in results and prior.get("status") == "completed" and prior.get("output") is not None:
+        if step_id not in results:
+            continue
+        if prior.get("status") == "completed" and prior.get("output") is not None:
             results[step_id] = {**results[step_id], **prior}
             outputs[step_id] = prior["output"]
+        elif prior.get("status") == "running":
+            # Mid-execution when its worker died: it runs again
+            # (at-least-once), on the record, a bounded number of times.
+            recoveries = int(prior.get("recoveries") or 0) + 1
+            results[step_id]["recoveries"] = recoveries
+            results[step_id]["tokens"] = int(prior.get("tokens") or 0)
+            interrupted.append(step_id)
+            if recoveries > settings.workflow_step_max_recoveries:
+                exhausted.append(step_id)
+        elif prior.get("recoveries"):
+            results[step_id]["recoveries"] = int(prior["recoveries"])
+    if recovering or interrupted:
+        decisions.append(
+            decision(
+                "recovered",
+                attempt=attempt,
+                interrupted=interrupted,
+                reused_steps=sorted(outputs),
+                exhausted=exhausted,
+            )
+        )
+        logger.warning(
+            "workflow_run_recovered",
+            extra={"run_id": run.id, "attempt": attempt, "interrupted": interrupted},
+        )
     if outputs:
         logger.info(
             "workflow_run_resumed",
@@ -531,7 +584,7 @@ async def _run(session, job) -> None:
                 run.id,
                 [results[step["id"]] for step in steps],
                 spent(),
-                decisions if is_goal else None,
+                decisions,
                 attempt=attempt,
                 cost_usd=f"{spent_cost():.6f}",
             )
@@ -732,6 +785,12 @@ async def _run(session, job) -> None:
                     ):
                         result["attempts"] = result.get("attempts", 0) + 1
                         result["error"] = exc.message[:300]
+                        decisions.append(
+                            decision(
+                                "step_retry", step=step["id"], attempt=result["attempts"],
+                                error=exc.message[:300],
+                            )
+                        )
                         await persist()
                         await asyncio.sleep(min(2 ** result["attempts"], 8))
                         continue
@@ -861,6 +920,35 @@ async def _run(session, job) -> None:
     failed_step: dict | None = None
     stop_reason: str | None = None
     parked: str | None = None
+    awaiting_ids: list[str] = []
+    by_id = {step["id"]: step for step in steps}
+    for step_id in exhausted:
+        # Interrupted more often than allowed: fail it instead of re-running
+        # a step that keeps taking its worker down.
+        result = results[step_id]
+        result["status"] = "failed"
+        result["error"] = (
+            f"Interrupted {result['recoveries']} time(s) by worker failures while running; "
+            "not re-run again"
+        )
+        del pending[step_id]
+        if by_id[step_id].get("on_error") == "continue":
+            result["continued"] = True
+            outputs[step_id] = ""
+        elif failed_step is None:
+            failed_step = result
+
+    # Human checkpoints: {step_id: approval_id} carried in the run config.
+    step_approvals: dict = dict(run_config.get("step_approvals") or {})
+    approval_repo = ApprovalRepository(session)
+
+    async def approval_state(step_id: str) -> str | None:
+        approval_id = step_approvals.get(step_id)
+        if approval_id is None:
+            return None
+        found = await approval_repo.get_status(int(approval_id))
+        return found[0] if found else None
+
     while pending and failed_step is None:
         control = await superseded()
         if control == "superseded":
@@ -888,33 +976,119 @@ async def _run(session, job) -> None:
         ]
         if not ready:  # unreachable for a validated DAG; never spin
             break
+        awaiting: list[dict] = []
+        rejected: list[dict] = []
+        runnable: list[dict] = []
         for step in ready:
+            if not step.get("requires_approval") or results[step["id"]].get("approval") == "approved":
+                runnable.append(step)
+                continue
+            state_ = await approval_state(step["id"])
+            if state_ == "approved":
+                results[step["id"]]["approval"] = "approved"
+                decisions.append(decision("step_approved", step=step["id"], approval_id=step_approvals[step["id"]]))
+                runnable.append(step)
+            elif state_ == "rejected":
+                rejected.append(step)
+            else:  # never asked, or the request expired: ask (again)
+                awaiting.append(step)
+        await session.commit()  # end the read transaction
+        for step in rejected:
             del pending[step["id"]]
-        await asyncio.gather(*(execute(step) for step in ready))
+            result = results[step["id"]]
+            result["status"], result["approval"] = "failed", "rejected"
+            result["error"] = "Rejected by the owner at its approval checkpoint"
+            step_approvals.pop(step["id"], None)  # a retry asks again
+            decisions.append(decision("step_rejected", step=step["id"]))
+            if step.get("on_error") == "continue":
+                result["continued"] = True
+                outputs[step["id"]] = ""
+            elif failed_step is None:
+                failed_step = result
+        if failed_step is not None:
+            break
+        if not runnable:
+            if not awaiting:
+                continue  # only rejected-and-continued steps this wave
+            # Everything that can run now waits for a human: park. Steps
+            # already completed keep their output; nothing is re-run.
+            for step in awaiting:
+                step_approvals[step["id"]] = await issue_step_approval(
+                    session, settings, run, step, wf_name=wf_name
+                )
+                results[step["id"]]["approval"] = "pending"
+                decisions.append(
+                    decision("step_awaiting_approval", step=step["id"], approval_id=step_approvals[step["id"]])
+                )
+            run_config["step_approvals"] = step_approvals
+            parked = RunStatus.paused.value
+            awaiting_ids = [step["id"] for step in awaiting]
+            break
+        for step in runnable:
+            del pending[step["id"]]
+        await asyncio.gather(*(execute(step) for step in runnable))
         failed_step = next(
             (
                 results[s["id"]]
-                for s in ready
+                for s in runnable
                 if results[s["id"]]["status"] == "failed" and not results[s["id"]].get("continued")
             ),
             None,
         )
+        decisions.append(
+            decision(
+                "checkpoint",
+                completed=[s["id"] for s in runnable if results[s["id"]]["status"] == "completed"],
+                failed=[s["id"] for s in runnable if results[s["id"]]["status"] == "failed"],
+                done=sum(1 for r in results.values() if r["status"] == "completed"),
+                total=len(steps),
+            )
+        )
+        await persist()
 
     if parked is not None:
         # Steps that never started stay pending (not skipped): they run on resume.
-        if await park(parked, [results[step["id"]] for step in steps]):
+        # ``awaiting_approval`` names the steps whose approval releases the
+        # run (empty for a user pause); resume_run refuses while one of
+        # them is still pending, so the checkpoint cannot be skipped.
+        extra = {"step_approvals": step_approvals, "awaiting_approval": awaiting_ids}
+        if await park(parked, [results[step["id"]] for step in steps], extra_config=extra):
             await session.commit()
         else:
             await session.rollback()
         return
 
+    downstream: set[str] = set()
+    if failed_step is not None:
+        frontier = [failed_step["id"]]
+        while frontier:
+            current = frontier.pop()
+            for step in steps:
+                if current in step.get("depends_on", []) and step["id"] not in downstream:
+                    downstream.add(step["id"])
+                    frontier.append(step["id"])
     for step_id in pending:
         results[step_id]["status"] = "skipped"
+        if failed_step is not None:
+            results[step_id]["skip_reason"] = (
+                f"upstream step '{failed_step['id']}' failed"
+                if step_id in downstream
+                else f"run stopped after step '{failed_step['id']}' failed"
+            )
+        elif stop_reason:
+            results[step_id]["skip_reason"] = f"run stopped: {stop_reason}"
 
     step_results = [results[step["id"]] for step in steps]
     succeeded = failed_step is None and not pending
     output = final_output(steps, outputs) if succeeded else None
     finalize_error: str | None = None
+    # Branches that failed and were carried past (on_error: continue).
+    partial_failures = [s["id"] for s in steps if results[s["id"]]["status"] == "failed"]
+    if succeeded and partial_failures and not (output or "").strip():
+        # Every final branch failed: nothing was produced, so this is not a
+        # success however many steps were allowed to fail.
+        succeeded, output = False, None
+        finalize_error = "No final step produced output; failed step(s): " + ", ".join(partial_failures)
     if is_goal and succeeded and research is not None:
         try:
             output, report_usage = await finalize_research(
@@ -950,9 +1124,11 @@ async def _run(session, job) -> None:
                 # The unverified draft stays on the run for the owner to
                 # read, but the run does not complete.
                 succeeded, finalize_error = False, verification_error
+    if failed_step:
+        decisions.append(decision("step_failed", step=failed_step["id"], error=failed_step["error"]))
+    if succeeded and partial_failures:
+        decisions.append(decision("partial_completion", failed_steps=partial_failures))
     if is_goal:
-        if failed_step:
-            decisions.append(decision("step_failed", step=failed_step["id"], error=failed_step["error"]))
         if succeeded and await remember_outcome(session, settings, run, output or ""):
             decisions.append(decision("memory_saved", project_id=run.project_id))
     cost_usd = await record_spend()
@@ -976,7 +1152,14 @@ async def _run(session, job) -> None:
         cost_usd=cost_usd,
         output=output,
         error=run_error_text,
-        **({"decisions": decisions} if is_goal else {}),
+        decisions=decisions,
+        # Approval ids stay on the record; nothing is awaited any more.
+        # A rejected step's approval is dropped from the map so a retry asks again.
+        **(
+            {"config": {**run_config, "step_approvals": step_approvals, "awaiting_approval": []}}
+            if run_config.get("step_approvals") is not None
+            else {}
+        ),
     )
     if changed and code_task is not None:
         settle_code_task(
@@ -1006,7 +1189,13 @@ async def _run(session, job) -> None:
             run.user_id,
             kind="workflow.completed" if succeeded else "workflow.failed",
             title=f"{wf_name} {'completed' if succeeded else 'failed'}",
-            body="" if succeeded else (failed_step or {}).get("error") or stop_reason or (finalize_error or "")[:500],
+            body=(
+                f"Completed without {len(partial_failures)} failed step(s): {', '.join(partial_failures)}"
+                if succeeded and partial_failures
+                else ""
+                if succeeded
+                else (failed_step or {}).get("error") or stop_reason or (finalize_error or "")[:500]
+            ),
             resource_type="workflow_run",
             resource_id=run.id,
         )
@@ -1018,7 +1207,9 @@ async def _merge_branches(steps, results, outputs, concatenated, run, critic, de
     review rather than glued together; the plain concatenation is the
     fallback if the merge cannot run."""
     depended_on = {dep for step in steps for dep in step.get("depends_on", [])}
-    sinks = [s for s in steps if s["id"] not in depended_on and s["id"] in outputs]
+    # Definition order (deterministic); a failed branch carried past with an
+    # empty output is not a result to merge.
+    sinks = [s for s in steps if s["id"] not in depended_on and outputs.get(s["id"])]
     if len(sinks) < 2:
         return concatenated
     merged = await Merger(critic.client, model=critic.model).merge(
@@ -1067,6 +1258,9 @@ async def _on_failure(session, job, status: str, error: str) -> None:
         # newer attempt.
         attempt=int(payload_attempt) if payload_attempt is not None else None,
         error=error,
+        # Nothing is executing any more: no step may stay shown as running.
+        step_results=end_open_steps(run.step_results, "interrupted"),
+        decisions=[*(run.decisions or []), decision("job_ended", status=status, error=error[:300])],
     )
     await ApprovalRepository(session).expire_for_workflow_run(run.id)
     if changed:

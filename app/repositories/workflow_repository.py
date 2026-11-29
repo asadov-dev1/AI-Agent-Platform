@@ -212,6 +212,38 @@ class WorkflowRepository:
         row = result.first()
         return None if row is None else int(row[0])
 
+    async def take_over(self, run_id: int, *, attempt: int, job_id: int) -> int | None:
+        """Crash recovery of a run left ``running``: the recovering worker
+        claims it under a NEW fencing token (returned) in one guarded
+        update, and the job's payload is moved to that token in the same
+        transaction. Whoever held the old token -- a slow-but-alive worker
+        the reaper gave up on, or a duplicate delivery -- is fenced out of
+        every later write, and a further recovery of the same job carries
+        the new token. None: the run is no longer ``running`` under
+        ``attempt`` (another worker took it over first, or it ended)."""
+        from app.domain.jobs.models import BackgroundJob
+
+        result = await self._session.execute(
+            update(WorkflowRun)
+            .where(
+                WorkflowRun.id == run_id,
+                WorkflowRun.status == RunStatus.running.value,
+                WorkflowRun.attempt == attempt,
+            )
+            .values(attempt=WorkflowRun.attempt + 1, job_id=job_id)
+            .returning(WorkflowRun.attempt)
+        )
+        row = result.first()
+        if row is None:
+            return None
+        new_attempt = int(row[0])
+        await self._session.execute(
+            update(BackgroundJob)
+            .where(BackgroundJob.id == job_id)
+            .values(payload=BackgroundJob.payload.op("||")(func.jsonb_build_object("attempt", new_attempt)))
+        )
+        return new_attempt
+
     async def request_pause(self, run_id: int) -> bool:
         result = await self._session.execute(
             update(WorkflowRun)

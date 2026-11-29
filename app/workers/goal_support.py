@@ -213,6 +213,16 @@ async def remember_outcome(session, settings: Settings, run, output: str) -> boo
         return False
 
 
+def end_open_steps(step_results: list | None, status: str) -> list:
+    """Step results of a run that stopped from outside (cancel, job
+    failure): steps that were running end as ``status``; pending ones stay
+    pending (a retry runs them); finished ones are untouched."""
+    return [
+        {**step, "status": status} if isinstance(step, dict) and step.get("status") == "running" else step
+        for step in (step_results or [])
+    ]
+
+
 PLAN_APPROVAL_TOOL = "goal.plan"
 
 
@@ -265,5 +275,47 @@ async def issue_plan_approval(session, settings: Settings, run, definition: dict
         body="A plan is ready. Review, edit and approve it to start execution.",
         resource_type="workflow_run",
         resource_id=run.id,
+    )
+    return approval.id
+
+
+STEP_APPROVAL_TOOL = "workflow.step"
+
+
+async def issue_step_approval(session, settings: Settings, run, step: dict, *, wf_name: str) -> int:
+    """Records the human checkpoint of one ``requires_approval`` step on the
+    approvals infrastructure (a tool_approvals row scoped to the run) and
+    tells the owner. The run parks; nothing waits for the human, and the
+    decision (POST /approvals/{id}/approve|reject) re-queues or fails it."""
+    from datetime import timedelta
+
+    from app.domain.approvals.models import ApprovalStatus
+    from app.repositories.approval_repository import ApprovalRepository
+    from app.services.notification_service import NotificationService
+
+    approval = await ApprovalRepository(session).add(
+        workflow_run_id=run.id,
+        user_id=run.user_id,
+        tool_id=STEP_APPROVAL_TOOL,
+        risk_level="medium",
+        arguments={
+            "run_id": run.id,
+            "step_id": step["id"],
+            "name": step.get("name") or step["id"],
+            "agent_id": step["agent_id"],
+            "prompt": step["prompt"][:1000],
+            "depends_on": step.get("depends_on", []),
+        },
+        status=ApprovalStatus.pending.value,
+        expires_at=datetime.now(timezone.utc)
+        + timedelta(seconds=settings.workflow_step_approval_ttl_seconds),
+    )
+    await NotificationService(session).notify(
+        run.user_id,
+        kind="approval.requested",
+        title=f"Approve step '{step.get('name') or step['id']}' of {wf_name}",
+        body="The run is paused before this step. Approve it to continue, or reject it to stop the run.",
+        resource_type="approval",
+        resource_id=approval.id,
     )
     return approval.id

@@ -95,6 +95,7 @@ export interface WorkflowStepDef {
   loop?: { until: StepCondition; max_iterations: number } | null;
   retries?: number;
   on_error?: 'fail' | 'continue';
+  requires_approval?: boolean;
   position?: { x: number; y: number } | null;
 }
 
@@ -134,8 +135,10 @@ export interface WorkflowStepResult {
   id: string;
   name: string;
   agent_id: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled' | 'interrupted';
   skip_reason?: string;
+  recoveries?: number;
+  approval?: 'pending' | 'approved' | 'rejected';
   attempts?: number;
   iterations?: number;
   loop_exhausted?: boolean;
@@ -162,7 +165,9 @@ export interface RunDecision {
     | 'plan' | 'plan_failed' | 'plan_awaiting_approval' | 'plan_edited' | 'plan_approved' | 'plan_rejected'
     | 'delegation' | 'redelegation' | 'review' | 'merge' | 'budget_stop' | 'step_failed'
     | 'resume' | 'resumed' | 'paused' | 'retry' | 'memory_saved'
-    | 'routing' | 'model_fallback' | 'context_compressed' | 'verification';
+    | 'routing' | 'model_fallback' | 'context_compressed' | 'verification'
+    | 'recovered' | 'checkpoint' | 'step_retry' | 'cancelled' | 'job_ended' | 'plan_invalid'
+    | 'partial_completion' | 'step_awaiting_approval' | 'step_decided' | 'step_approved' | 'step_rejected';
   step?: string;
   agent_id?: string;
   reason?: string;
@@ -193,6 +198,8 @@ export interface GoalRunConfig {
   critic_model?: string | null;
   plan_approval_id?: number;
   seconds_left?: number | null;
+  step_approvals?: Record<string, number>;
+  awaiting_approval?: string[];
 }
 
 export interface WorkflowRun {
@@ -218,6 +225,7 @@ export interface WorkflowRun {
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
+  partial?: boolean;
 }
 
 export interface EvaluationCase {

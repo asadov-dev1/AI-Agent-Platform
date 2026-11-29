@@ -23,7 +23,8 @@ owns the job lifecycle:
   from durable progress, as workflow runs do) is re-queued by the stale-job
   reaper, up to JOB_MAX_ATTEMPTS attempts; other jobs are failed. The
   attempt number fences a slow-but-alive old worker out of its successor's
-  heartbeat and completion.
+  heartbeat and completion -- and out of ``on_failure``: an attempt that
+  lost its lease to a newer claim stops without touching the domain row.
 """
 import asyncio
 import contextlib
@@ -127,6 +128,25 @@ async def run_job(job_id: int) -> str:
                     logger.warning("job_heartbeat_failed", exc_info=True, extra={"job_id": job_id})
                     continue
                 if not alive:
+                    # Not alive is either "stopped" (cancelled / failed by the
+                    # reaper) or "lease lost": the reaper re-queued this
+                    # presumed-dead attempt and a newer claim owns the job.
+                    # A lost lease must not run on_failure: the job row (and
+                    # its payload) now belong to the newer attempt, and
+                    # failing/cancelling the domain row would hit that
+                    # attempt's work, not this one's.
+                    try:
+                        async with new_worker_session_context() as hb_session:
+                            current = await JobRepository(hb_session).get(job_id)
+                            state["lease_lost"] = (
+                                current is not None
+                                and current.status in (JobStatus.queued.value, JobStatus.running.value)
+                                and current.attempts != attempt
+                            )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.warning("job_lease_probe_failed", exc_info=True, extra={"job_id": job_id})
                     state["cancelled"] = True
                     if owner is not None:
                         owner.cancel()
@@ -154,6 +174,9 @@ async def run_job(job_id: int) -> str:
             return JobStatus.completed.value
         except JobCancelled:
             await session.rollback()
+            if state.get("lease_lost"):
+                logger.warning("job_lease_lost", extra={"job_id": job_id, "job_type": job_type, "attempt": attempt})
+                return "skipped"
             logger.info("job_cancelled", extra={"job_id": job_id, "job_type": job_type})
             await _finish_failed(job_id, JobStatus.cancelled.value, "Cancelled")
             return JobStatus.cancelled.value
