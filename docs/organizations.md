@@ -9,7 +9,7 @@
 1. Repository predicate `org_visible()` (`app/repositories/org_scope.py`) gates workspace, project, project-member, file and conversation queries on *live membership of an active organization*. A stale membership row, a removed member, a suspended or deleted organization all lose access immediately.
 2. Adding someone to an org workspace/project through the legacy member routes requires them to be an org member.
 3. Removing a member deletes their workspace/project memberships and shares in the org and reassigns org-owned workspaces/projects to the owner.
-4. Chat in an org project (`OrganizationPolicyService.ensure_can_chat`): membership, write permission, MFA requirement, agent allowlist, team quota. Marketplace tool runs check the integration allowlist.
+4. Chat in an org project (`OrganizationPolicyService.ensure_can_chat`): membership, write permission, MFA requirement, agent allowlist, team quota. Marketplace tool runs check the integration allowlist. The agent allowlist is enforced again at execution time (`agent_policy_for_project`, read once per attempt): the chat worker fails an execution whose agent is no longer permitted and runs only permitted orchestration specialists; workflow and goal runs fail when a step agent is not permitted, and skip redelegation / verification remediation when the fallback agent is not permitted. The goal planner is offered only permitted agents.
 5. Shared agents/workflows/goals/knowledge go through `organization_shares`; shared agents are runnable (never exposing the system prompt), workflows are *copied* into the caller's account.
 
 ## Enterprise authentication

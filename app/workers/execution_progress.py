@@ -88,12 +88,20 @@ class ToolCallRecorder:
     permitted for the agent) has no start, only a ``tool_failed``.
     """
 
-    def __init__(self, progress: ExecutionProgress):
+    def __init__(self, progress: ExecutionProgress, recovery_count: int | None = None):
         self._progress = progress
+        # The claim's fencing token. When set, every tool start first checks
+        # that this attempt still owns a running execution, so a tool (and
+        # its side effects) never starts after the user cancelled or the
+        # reaper re-queued the execution -- the attempt stops right there
+        # (ExecutionLeaseLost) instead of at its next heartbeat.
+        self._recovery_count = recovery_count
         self._call_count = 0
         self._running: tuple[int, float] | None = None
 
     async def started(self, tool_id: str, arguments) -> None:
+        if self._recovery_count is not None:
+            await self._progress.assert_owned(self._recovery_count)
         self._call_count += 1
         self._running = (self._call_count, time.monotonic())
         await self._progress.emit(

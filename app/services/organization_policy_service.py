@@ -6,6 +6,7 @@ Quota semantics deliberately mirror the per-user QuotaService (NULL or
 to it: a message in an organization project must clear the user's own
 quota and the team's. Personal projects are never counted against a team.
 """
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -242,6 +243,21 @@ class OrganizationPolicyService:
         org = await self.org_of_project(project_id)
         if org is not None:
             await self.ensure_agent_allowed(org, agent_ref)
+
+    async def agent_policy_for_project(self, project_id: int | None) -> Callable[[str], bool]:
+        """A predicate telling whether an agent may run in ``project_id``,
+        evaluated once (one read of the policy) for an execution.
+
+        Execution paths choose agents after the send-time check -- the
+        orchestration specialists, workflow step agents, a goal planner's
+        delegations and their fallbacks -- so they ask this predicate
+        before running any of them. Personal projects and organizations
+        without an allowlist permit every agent."""
+        org = await self.org_of_project(project_id)
+        if org is None or org.agent_policy_mode != "allowlist":
+            return lambda _agent_ref: True
+        allowed = frozenset(await self._policies.subjects(org.id, "agent"))
+        return lambda agent_ref: agent_ref in allowed
 
     async def ensure_agent_allowed(self, org: Organization, agent_ref: str) -> None:
         if org.agent_policy_mode == "allowlist" and agent_ref not in await self._policies.subjects(org.id, "agent"):

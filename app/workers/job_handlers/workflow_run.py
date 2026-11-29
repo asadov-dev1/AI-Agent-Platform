@@ -256,6 +256,13 @@ async def _run(session, job) -> None:
     is_goal = run.trigger == "goal"
     workflow = await session.get(Workflow, run.workflow_id) if run.workflow_id else None
     project_id = workflow.project_id if workflow is not None else run.project_id
+    # Organization agent policy, read once for this attempt. Every agent the
+    # run executes -- stored steps, planner delegations, fallbacks, the
+    # verification remediation -- must pass it (workflow steps are chosen
+    # long before they run, so the creation-time picture is not enough).
+    from app.services.organization_policy_service import OrganizationPolicyService
+
+    agent_permitted = await OrganizationPolicyService(session).agent_policy_for_project(project_id)
     wf_name = (
         workflow.name
         if workflow is not None
@@ -428,7 +435,7 @@ async def _run(session, job) -> None:
                         llm, model=settings.goal_planner_model or default_model
                     ).plan(
                         run.goal or run.input,
-                        await catalog.list_usable(run.user_id),
+                        [a for a in await catalog.list_usable(run.user_id) if agent_permitted(a.id)],
                         max_steps=settings.workflow_max_steps,
                         max_revisions=int((run.budget or {}).get("max_revisions", 0)),
                         context=memory_text,
@@ -504,6 +511,16 @@ async def _run(session, job) -> None:
             run.id, RunStatus.failed.value, expected=(RunStatus.running.value,), attempt=attempt,
             error=f"Invalid plan: {graph_problem}",
             decisions=[*decisions, decision("plan_invalid", error=graph_problem)],
+        )
+        await session.commit()
+        return
+    denied_agents = sorted({step["agent_id"] for step in steps if not agent_permitted(step["agent_id"])})
+    if denied_agents:
+        problem = "Agent(s) not permitted by your organization's policy: " + ", ".join(denied_agents)
+        await repo.transition(
+            run.id, RunStatus.failed.value, expected=(RunStatus.running.value,), attempt=attempt,
+            error=problem,
+            decisions=[*decisions, decision("agent_not_permitted", agents=denied_agents)],
         )
         await session.commit()
         return
@@ -766,6 +783,7 @@ async def _run(session, job) -> None:
                         and is_goal
                         and not redelegated
                         and step["agent_id"] != fallback_agent
+                        and agent_permitted(fallback_agent)
                         and not budget.stop_reason(spent(), spent_cost())
                     ):
                         # The specialist's revision budget is spent and the
@@ -812,6 +830,7 @@ async def _run(session, job) -> None:
                         is_goal
                         and not redelegated
                         and step["agent_id"] != fallback_agent
+                        and agent_permitted(fallback_agent)
                         and "revisions" not in result
                     ):
                         # The specialist could not do it (provider/tool
@@ -911,6 +930,9 @@ async def _run(session, job) -> None:
                 f"requirement(s) not met:\n{report.feedback()}"
             )
             stop = budget.stop_reason(spent(), spent_cost())
+            if not agent_permitted(settings.goal_fallback_agent_id):
+                # Remediation runs the fallback agent; the policy forbids it.
+                stop = stop or "agent_not_permitted"
             if rounds >= settings.goal_verification_max_rounds or stop:
                 decisions.append(
                     decision("verification", outcome="failed", unmet=len(report.unmet), stopped=stop, **entry)

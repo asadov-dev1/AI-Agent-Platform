@@ -363,6 +363,34 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 )
         else:
             selected_agent = get_agent_by_id(message.selected_agent_id)
+
+        # Organization agent policy, re-read at execution time: the send-time
+        # check covered only the primary agent as the policy stood then.
+        # Agents chosen here (orchestration specialists) and a policy that
+        # changed since the message was sent are enforced with this.
+        from app.services.organization_policy_service import OrganizationPolicyService
+
+        agent_permitted = await OrganizationPolicyService(session).agent_policy_for_project(project_id)
+        if not agent_permitted(selected_agent.id):
+            completed_at = datetime.now(timezone.utc)
+            denial = "This agent is not permitted by your organization's policy"
+            await repo.fail_pending(message_id, denial)
+            await exec_repo.fail_execution(message_id, completed_at)
+            await progress.append(
+                "execution_failed",
+                {
+                    "error_type": "AgentNotPermitted",
+                    "error_message": denial,
+                    "failed_at": completed_at.isoformat(),
+                },
+            )
+            await session.commit()
+            await _record_metric(session, message_id, "failed", started_at, retry_count, message)
+            logger.warning(
+                "chat_task_agent_not_permitted",
+                extra={"message_id": message_id, "agent_id": selected_agent.id},
+            )
+            return
         # Token streaming: the selected agent's own completions are
         # requested incrementally and persisted as reply_delta events as
         # they arrive (see ReplyStreamRecorder). The orchestration path
@@ -390,11 +418,23 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
 
         # Persists tool_started / tool_completed / tool_failed events as
         # the agents run tools (see ToolCallRecorder).
-        on_tool_call = ToolCallRecorder(progress)
+        on_tool_call = ToolCallRecorder(progress, recovery_count)
 
         try:
             analysis = await _load_task_analysis_result(session, repo, message)
             orchestration_agent_ids = should_orchestrate(analysis) if analysis else []
+            permitted_ids = [a for a in orchestration_agent_ids if agent_permitted(a)]
+            if permitted_ids != orchestration_agent_ids:
+                logger.info(
+                    "multi_agent_orchestration_policy_filtered",
+                    extra={
+                        "message_id": message_id,
+                        "dropped": sorted(set(orchestration_agent_ids) - set(permitted_ids)),
+                    },
+                )
+            # Orchestration needs at least two contributors; with fewer
+            # permitted the selected agent answers alone.
+            orchestration_agent_ids = permitted_ids if len(permitted_ids) >= 2 else []
             if orchestration_agent_ids:
                 logger.info(
                     "multi_agent_orchestration_activated",

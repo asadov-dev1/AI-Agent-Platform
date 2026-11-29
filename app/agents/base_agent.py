@@ -13,6 +13,19 @@ logger = get_logger(__name__)
 # take before forcing a final answer. Prevents an uncontrolled
 # tool-call loop from a misbehaving/adversarial model response.
 _MAX_TOOL_ITERATIONS = 3
+# Bounds the tool calls ONE model turn may request. Calls beyond it are
+# answered "not executed" (every tool_call_id still gets a result, as the
+# provider contract requires) instead of fanning out without limit.
+_MAX_TOOL_CALLS_PER_ROUND = 8
+
+
+def tool_result_message(tool_id: str, output: str, succeeded: bool) -> str:
+    """What the model sees for one tool call. A failure is labelled as one,
+    so it can never be mistaken for the tool's data and the model can tell
+    the user what did not work and continue without it."""
+    if succeeded:
+        return output
+    return f"[tool '{tool_id}' failed -- tell the user if it matters, and continue without it]\n{output}"
 
 
 class BaseAgent:
@@ -146,7 +159,21 @@ class BaseAgent:
                 ],
             })
 
-            for call in response.tool_calls:
+            for position, call in enumerate(response.tool_calls):
+                if position >= _MAX_TOOL_CALLS_PER_ROUND:
+                    logger.warning("agent_tool_call_over_round_limit", extra={"tool_id": call.tool_id})
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": tool_result_message(
+                            call.tool_id,
+                            f"Not executed: at most {_MAX_TOOL_CALLS_PER_ROUND} tool calls per step.",
+                            False,
+                        ),
+                    })
+                    if on_tool_call is not None:
+                        await on_tool_call(call.tool_id, call.arguments, None, False)
+                    continue
                 if self._allowed_tool_ids is not None and call.tool_id not in self._allowed_tool_ids:
                     logger.warning(
                         "agent_tool_call_denied_by_permission",
@@ -171,7 +198,7 @@ class BaseAgent:
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.id,
-                    "content": result.output,
+                    "content": tool_result_message(call.tool_id, result.output, result.success),
                 })
                 if on_tool_call is not None:
                     await on_tool_call(call.tool_id, call.arguments, result.output, result.success)

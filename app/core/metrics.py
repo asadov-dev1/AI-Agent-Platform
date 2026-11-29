@@ -64,6 +64,21 @@ DB_POOL_WAIT_TIMEOUTS = Counter(
     "aiagent_db_pool_checkout_failures_total", "Pool checkouts that failed (exhaustion/timeout)",
     registry=OPS_REGISTRY,
 )
+# Agent tool calls (app/tools/executor.py). ``tool`` is a registered tool id
+# (anything else is reported as "unknown"); ``outcome`` is a fixed set.
+TOOL_CALLS = Counter(
+    "aiagent_tool_calls_total", "Agent tool calls by outcome", ["tool", "outcome"],
+    registry=OPS_REGISTRY,
+)
+TOOL_DURATION = Histogram(
+    "aiagent_tool_execution_duration_seconds", "Tool execute() wall time", ["tool", "outcome"],
+    buckets=_LATENCY, registry=OPS_REGISTRY,
+)
+TOOL_DISPATCH = Histogram(
+    "aiagent_tool_dispatch_duration_seconds",
+    "Executor overhead before a tool runs (lookup, validation, side-effect check; approval wait excluded)",
+    ["tool"], buckets=(0.0001, 0.0005, 0.001, 0.005, 0.025, 0.1, 0.5, 1), registry=OPS_REGISTRY,
+)
 SECURITY_EVENTS = Counter(
     "aiagent_security_events_total", "Security-relevant events observed in this process", ["event"],
     registry=OPS_REGISTRY,
