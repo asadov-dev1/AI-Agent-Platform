@@ -30,6 +30,7 @@ template with ``{{input}}`` and ``{{steps.<id>.output}}`` filled in.
   the run's usage is recorded once, costed per model actually used.
 """
 import dataclasses
+from collections.abc import Awaitable, Callable
 import asyncio
 import re
 import time
@@ -173,12 +174,27 @@ class _Rejected(Exception):
     """The critic rejected a step and no revision is left (or allowed)."""
 
 
+class _Superseded(Exception):
+    """The run was cancelled, or a newer attempt took it over, while this
+    worker was inside a step: stop without touching the run."""
+
+
 class _EvidenceRecorder:
     """on_tool_call callback collecting the platform's own tool-call
-    record, which the critic uses as authoritative evidence."""
+    record, which the critic uses as authoritative evidence.
 
-    def __init__(self) -> None:
+    With ``guard``, BaseAgent's ``started`` hook awaits it right before
+    each tool runs, so no tool (and none of its side effects) starts after
+    the run was cancelled or superseded; the wave-boundary check alone
+    would let a running step keep calling tools until it finished."""
+
+    def __init__(self, guard: Callable[[], Awaitable[None]] | None = None) -> None:
         self.items: list[ToolEvidence] = []
+        self._guard = guard
+
+    async def started(self, tool_id, arguments) -> None:
+        if self._guard is not None:
+            await self._guard()
 
     async def __call__(self, tool_id, arguments, output, succeeded) -> None:
         self.items.append(
@@ -216,6 +232,17 @@ def _merge_usage(*maps: dict) -> dict:
 
 
 async def _run(session, job) -> None:
+    try:
+        await _run_attempt(session, job)
+    except _Superseded:
+        # A tool was about to start after the run was cancelled or taken
+        # over. The run row belongs to the canceller / the newer attempt:
+        # nothing is written here.
+        await session.rollback()
+        logger.info("workflow_run_worker_superseded_before_tool", extra={"job_id": job.id})
+
+
+async def _run_attempt(session, job) -> None:
     settings = get_settings()
     repo = WorkflowRepository(session)
     run_id = job.payload.get("run_id")
@@ -345,6 +372,13 @@ async def _run(session, job) -> None:
         if current is None or current[0] != RunStatus.running.value or current[1] != attempt:
             return "superseded"
         return "pause" if current[2] else None
+
+    async def fence_tool_start() -> None:
+        """Before each tool call: stop if the run was cancelled or taken
+        over. A pause request is honoured at the next wave, as before."""
+        async with db_lock:
+            if await superseded() == "superseded":
+                raise _Superseded()
 
     async def record_spend() -> str:
         """Records this attempt's usage once (quota / usage history) and
@@ -700,7 +734,7 @@ async def _run(session, job) -> None:
             while True:  # one pass per delegation (at most one re-delegation)
                 try:
                     while True:
-                        recorder = _EvidenceRecorder()
+                        recorder = _EvidenceRecorder(fence_tool_start)
                         call = agent.respond_with_tools(
                             [{"role": "user", "content": prompt}],
                             _TOOL_REGISTRY,
@@ -940,7 +974,7 @@ async def _run(session, job) -> None:
                 return output, summary[:2000]
             decisions.append(decision("verification", outcome="unmet", unmet=len(report.unmet), **entry))
             rounds += 1
-            recorder = _EvidenceRecorder()
+            recorder = _EvidenceRecorder(fence_tool_start)
             agent = make_agent(
                 await catalog.resolve(settings.goal_fallback_agent_id, run.user_id), "Verification",
                 OperationLedger(operation_scope, f"verification:{rounds}"),
@@ -1079,7 +1113,15 @@ async def _run(session, job) -> None:
             break
         for step in runnable:
             del pending[step["id"]]
-        await asyncio.gather(*(execute(step) for step in runnable))
+        outcomes = await asyncio.gather(*(execute(step) for step in runnable), return_exceptions=True)
+        # Every parallel step has settled before a fence stop or a crash is
+        # acted on, so none keeps using the session in the background.
+        for outcome in outcomes:
+            if isinstance(outcome, _Superseded):
+                raise outcome
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
         failed_step = next(
             (
                 results[s["id"]]

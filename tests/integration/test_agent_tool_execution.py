@@ -30,7 +30,7 @@ from app.domain.conversations.models import Conversation, MessageRole, MessageSt
 from app.domain.jobs.models import BackgroundJob
 from app.domain.organizations.models import Organization, OrganizationPolicyEntry
 from app.domain.workflows.models import Workflow
-from app.domain.workspaces.models import Project, Workspace
+from app.domain.workspaces.models import Project, ProjectMember, Workspace
 from app.repositories.execution_event_repository import ExecutionEventRepository
 from app.repositories.execution_repository import ExecutionRepository
 from app.repositories.message_repository import MessageRepository
@@ -99,8 +99,8 @@ class Script:
 
 
 async def run_chat(session, script: Script, *, username: str, agent_id: str = "general_agent",
-                   project_id: int | None = None) -> int:
-    user = await create_user(session, username)
+                   project_id: int | None = None, user=None) -> int:
+    user = user or await create_user(session, username)
     conversation_id = await create_conversation(session, user)
     if project_id is not None:
         conversation = await session.get(Conversation, conversation_id)
@@ -288,6 +288,48 @@ async def test_no_tool_starts_after_the_execution_is_cancelled(independent_sessi
     assert execution.status == "cancelled"
 
 
+async def test_no_workflow_tool_starts_after_the_run_is_cancelled(
+    independent_session_client, independent_session, monkeypatch
+):
+    """The workflow/goal path checks cancel before each tool too, not only
+    between waves: a step's agent stops at its next tool start."""
+    client, session = independent_session_client, independent_session
+    headers = await register_and_login(client, "wf_cancel_fence")
+    definition = {"steps": [{"id": "s", "agent_id": "general_agent", "prompt": "do it"}]}
+    wf = await client.post("/api/v1/workflows", json={"name": "wf", "definition": definition}, headers=headers)
+    assert wf.status_code == 201, wf.text
+    run = await client.post(f"/api/v1/workflows/{wf.json()['id']}/runs", json={"input": "x"}, headers=headers)
+    assert run.status_code in (200, 201, 202), run.text
+    run_id = run.json()["id"]
+    job_id = (await session.execute(select(BackgroundJob.id).order_by(BackgroundJob.id.desc()))).scalars().first()
+    await session.rollback()
+
+    ran: list[str] = []
+    real_execute = CalculatorTool.execute
+
+    async def calculator_then_cancel(self, arguments):
+        ran.append(arguments["expression"])
+        if len(ran) == 1:  # the user cancels while the first tool runs
+            cancelled = await client.post(f"/api/v1/workflow-runs/{run_id}/cancel", headers=headers)
+            assert cancelled.json()["status"] == "cancelled", cancelled.text
+        return await real_execute(self, arguments)
+
+    monkeypatch.setattr(CalculatorTool, "execute", calculator_then_cancel)
+    script = Script([
+        [ToolCall(id="first", tool_id="calculator", arguments={"expression": "1 + 1"}),
+         ToolCall(id="second", tool_id="calculator", arguments={"expression": "2 + 2"})],
+        [ToolCall(id="third", tool_id="calculator", arguments={"expression": "3 + 3"})],
+    ])
+    p1, p2 = script.patches()
+    with p1, p2:
+        await run_job(job_id)
+
+    assert ran == ["1 + 1"]  # neither later tool started
+    done = (await client.get(f"/api/v1/workflow-runs/{run_id}", headers=headers)).json()
+    assert done["status"] == "cancelled", done  # the worker did not overwrite it
+    assert not any(d["kind"] == "job_ended" and d.get("status") == "failed" for d in done["decisions"])
+
+
 # ----- organization agent policy at execution time ----------------------------------
 
 
@@ -422,3 +464,217 @@ async def test_tool_metrics_count_outcomes(independent_session):
 
     assert value("ok") == ok_before + 1
     assert value("failed") == failed_before + 1
+
+
+# ----- organization agent policy in goal runs ----------------------------------------
+#
+# A goal run chooses its agents long after the send-time check: the planner
+# picks step agents, a failing step is handed to the fallback agent, and the
+# verification remediation runs the fallback agent too. Each must honour the
+# allowlist of the run's project.
+
+
+class _PlannerSpy:
+    """Goal Fake that keeps the planner's system prompt (its agent menu)."""
+
+    def __init__(self, fake):
+        self.fake, self.menus = fake, []
+        real = fake.complete
+
+        async def complete(client, messages, **kwargs):
+            if "planning engine" in messages[0]["content"]:
+                self.menus.append(messages[0]["content"] + messages[-1]["content"])
+            return await real(client, messages, **kwargs)
+
+        fake.complete = complete
+
+
+async def _goal_in_org(client, session, username, allowed, fake, **body):
+    """Start a goal run, move it into an allowlisted organization project,
+    run the job, and return the finished run."""
+    from tests.integration.test_goal_runs import _get, _start, scripted
+
+    headers = await register_and_login(client, username)
+    run, job_id = await _start(client, session, headers, **body)
+    owner_id = (await session.execute(
+        text("SELECT user_id FROM workflow_runs WHERE id = :id"), {"id": run["id"]})).scalar_one()
+    project_id = await org_project(session, owner_id, allowed)
+    await session.execute(
+        text("UPDATE workflow_runs SET project_id = :p WHERE id = :id"), {"p": project_id, "id": run["id"]})
+    await session.commit()
+    with scripted(fake):
+        await run_job(job_id)
+    return await _get(client, headers, run["id"])
+
+
+async def test_goal_planner_is_offered_only_policy_permitted_agents(
+    independent_session_client, independent_session
+):
+    from tests.integration.test_goal_runs import Fake
+
+    fake = Fake()  # plans research_agent -> writer_agent
+    spy = _PlannerSpy(fake)
+    done = await _goal_in_org(
+        independent_session_client, independent_session, "goal_pol_menu",
+        ["research_agent", "writer_agent", "general_agent"], fake,
+    )
+
+    assert done["status"] == "completed", done
+    menu = spy.menus[0]
+    assert "- research_agent:" in menu and "- writer_agent:" in menu
+    assert "- coder_agent:" not in menu and "- database_agent:" not in menu
+
+
+async def test_goal_plan_naming_a_forbidden_agent_never_runs_it(
+    independent_session_client, independent_session
+):
+    from tests.integration.test_goal_runs import Fake
+
+    fake = Fake()  # the plan uses writer_agent, which the policy forbids
+    done = await _goal_in_org(
+        independent_session_client, independent_session, "goal_pol_step",
+        ["research_agent", "general_agent"], fake,
+    )
+
+    assert done["status"] == "failed", done
+    assert fake.step_prompts == []  # no step agent ran at all
+
+
+async def test_goal_fallback_to_a_forbidden_agent_is_not_taken(
+    independent_session_client, independent_session
+):
+    from tests.integration.test_goal_control import ControlFake
+
+    # The research step fails; normally it is redelegated to general_agent.
+    fake = ControlFake(step_errors=["specialist tool crashed"])
+    done = await _goal_in_org(
+        independent_session_client, independent_session, "goal_pol_fallback",
+        ["research_agent", "writer_agent"], fake,
+    )
+
+    assert done["status"] == "failed", done
+    assert "specialist tool crashed" in done["error"]
+    assert not [d for d in done["decisions"] if d["kind"] == "redelegation"]
+    assert all(s["agent_id"] != "general_agent" for s in done["step_results"])
+
+
+async def test_goal_review_fallback_to_a_forbidden_agent_is_not_taken(
+    independent_session_client, independent_session
+):
+    from tests.integration.test_goal_runs import Fake
+
+    # The reviewer rejects the research step past its revision budget;
+    # normally the step then goes to general_agent.
+    rejected = {"passed": False, "feedback": "no sources"}
+    fake = Fake(verdicts=[rejected, rejected, rejected])
+    done = await _goal_in_org(
+        independent_session_client, independent_session, "goal_pol_review",
+        ["research_agent", "writer_agent"], fake,
+    )
+
+    assert done["status"] == "failed", done
+    assert not [d for d in done["decisions"] if d["kind"] == "redelegation"]
+    assert len(fake.step_prompts) == 2  # the original try and its one revision
+
+
+async def test_goal_verification_remediation_by_a_forbidden_agent_is_not_run(
+    independent_session_client, independent_session
+):
+    from tests.integration.test_goal_verification import VerifyFake, req, verification
+
+    fake = VerifyFake([req(met=False, gap="no sources cited"), req()])
+    done = await _goal_in_org(
+        independent_session_client, independent_session, "goal_pol_verify",
+        ["research_agent", "writer_agent"], fake,
+    )
+
+    assert done["status"] == "failed", done
+    (entry,) = verification(done)
+    assert entry["outcome"] == "failed" and entry["stopped"] == "agent_not_permitted"
+    assert len(fake.step_prompts) == 2  # research + write; no remediation pass
+
+
+# ----- research and browser tools through the real agent path -----------------------
+#
+# The chat worker, BaseAgent loop and ToolExecutor are real; only the external
+# boundary of each tool is replaced (the search provider's HTTP call, the
+# browser worker that would drive Chromium). Nothing leaves the test process.
+
+
+async def test_research_agent_web_search_reaches_the_model_through_the_worker(
+    independent_session, monkeypatch
+):
+    from app.core.config import get_settings
+    from app.tools import web_search_tool
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "research_search_provider", "searxng")
+    monkeypatch.setattr(settings, "research_search_url", "http://searxng.invalid")
+    asked: list[dict] = []
+
+    async def provider(url, *, params, headers, timeout):
+        asked.append({"url": url, "q": params["q"]})
+        return {"results": [{"title": "Isolated source", "url": "https://example.org/isolated",
+                             "content": "A scripted search result."}]}
+
+    monkeypatch.setattr(web_search_tool, "_get_json", provider)
+    script = Script([[ToolCall(id="s", tool_id="web_search", arguments={"query": "isolated topic"})]])
+
+    execution_id = await run_chat(independent_session, script, username="agent_web_search",
+                                  agent_id="research_agent")
+
+    assert asked == [{"url": "http://searxng.invalid/search", "q": "isolated topic"}]
+    assert "https://example.org/isolated" in script.tool_messages()["s"]
+    evs = await events(independent_session, execution_id)
+    assert [e.event_type for e in evs if e.event_type.startswith("tool_")] == ["tool_started", "tool_completed"]
+    assert evs[-1].payload["final_status"] == "completed"
+
+
+async def test_browser_agent_submits_a_scoped_action_through_the_worker(independent_session, monkeypatch):
+    from app.core.config import get_settings
+    from app.domain.browser.models import BrowserAction, BrowserSession
+    from app.tools import browser_tool
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "browser_enabled", True)
+    monkeypatch.setattr(settings, "browser_network", "browser-egress")
+    monkeypatch.setattr(settings, "browser_allowed_domains", "")
+    monkeypatch.setattr(settings, "browser_max_concurrent_per_user", 5)
+    submitted: list[int] = []
+
+    async def browser_worker(owner_id, action_id, timeout, poll=1.0):
+        # Stands in for the browser sandbox finishing the action.
+        submitted.append(action_id)
+        await independent_session.execute(
+            text("UPDATE browser_actions SET status = 'completed' WHERE id = :id"), {"id": action_id})
+        await independent_session.commit()
+        return await independent_session.get(BrowserAction, action_id)
+
+    monkeypatch.setattr(browser_tool, "wait_for_action", browser_worker)
+    monkeypatch.setattr(browser_tool, "describe_action", lambda action, session: "Page: Isolated shop")
+    script = Script([[ToolCall(id="b", tool_id="browser",
+                               arguments={"steps": [{"action": "navigate", "url": "https://example.com/"}]})]])
+
+    # Browser use needs a project-scoped conversation: a personal project.
+    owner = await create_user(independent_session, "agent_browser_owner")
+    workspace = Workspace(owner_id=owner.id, name="personal")
+    independent_session.add(workspace)
+    await independent_session.flush()
+    project = Project(workspace_id=workspace.id, owner_id=owner.id, name="p")
+    independent_session.add(project)
+    await independent_session.flush()
+    independent_session.add(ProjectMember(project_id=project.id, user_id=owner.id, role="owner"))
+    await independent_session.commit()
+
+    execution_id = await run_chat(independent_session, script, username="agent_browser",
+                                  agent_id="browser_agent", project_id=project.id, user=owner)
+
+    assert len(submitted) == 1, script.tool_messages()
+    assert script.tool_messages()["b"] == "Page: Isolated shop"
+    independent_session.expire_all()
+    action = await independent_session.get(BrowserAction, submitted[0])
+    session_row = await independent_session.get(BrowserSession, action.session_id)
+    assert action.requested_by == "agent"
+    assert session_row.scope_key.startswith("conv:")  # the agent's own task session, not the user's
+    evs = await events(independent_session, execution_id)
+    assert evs[-1].payload["final_status"] == "completed"
