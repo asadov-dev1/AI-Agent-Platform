@@ -184,10 +184,17 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
       const page = await listConversations(requestAuthenticated, { beforeId: reset ? undefined : conversations[conversations.length - 1]?.id, limit: 20, projectId: selectedProjectId });
       const next = mergeConversationList(reset ? [] : conversations, page);
       setConversations(next); setHasMoreConversations(page.length === 20);
-      if (reset && activeConversationId === null && window.location.pathname === '/chat' && next.length > 0) { setActiveConversationId(next[0].id); router.push(`/chat/${next[0].id}`); }
+      // Auto-open the newest conversation in place: state only, the URL
+      // stays /chat (a reload opens the newest again). Any URL change here
+      // -- router.push, or even the router-integrated history.replaceState --
+      // runs while a navigation the user already started (a sidebar link
+      // clicked while this list was loading) may still be in flight, and
+      // the App Router then drops that navigation. Explicit selection still
+      // navigates to /chat/<id>.
+      if (reset && activeConversationId === null && window.location.pathname === '/chat' && next.length > 0) setActiveConversationId(next[0].id);
     } catch (e) { setConversationError(e instanceof Error ? e.message : 'Could not load conversations.'); }
     finally { setIsLoadingConversations(false); }
-  }, [isAuthenticated, requestAuthenticated, activeConversationId, conversations, router, selectedProjectId]);
+  }, [isAuthenticated, requestAuthenticated, activeConversationId, conversations, selectedProjectId]);
 
   const loadConversationsRef = useRef(loadConversations);
   useEffect(() => { loadConversationsRef.current = loadConversations; }, [loadConversations]);
