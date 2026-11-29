@@ -100,7 +100,10 @@ def is_sensitive_path(path: str) -> bool:
 
 
 def is_ignored(path: str) -> bool:
-    return any(part in IGNORED_DIRS for part in PurePosixPath(path).parts[:-1])
+    parts = PurePosixPath(path).parts
+    # A worktree's ``.git`` is a FILE ("gitdir: <absolute host path>"): never
+    # repository content, and it must not reach a sandbox snapshot or the index.
+    return any(part in IGNORED_DIRS for part in parts[:-1]) or (bool(parts) and parts[-1] == ".git")
 
 
 def looks_binary(data: bytes) -> bool:

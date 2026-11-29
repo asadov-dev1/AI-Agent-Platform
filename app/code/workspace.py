@@ -187,7 +187,7 @@ def grep(base: Path, pattern, max_matches: int, max_bytes: int, subdir: str = ""
         for name in sorted(names):
             full = os.path.join(current, name)
             rel = os.path.relpath(full, base).replace(os.sep, "/")
-            if os.path.islink(full) or is_secret_file(rel):
+            if os.path.islink(full) or is_secret_file(rel) or is_ignored(rel):
                 continue
             try:
                 if os.path.getsize(full) > max_bytes:

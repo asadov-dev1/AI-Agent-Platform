@@ -184,3 +184,74 @@ async def test_expired_approval_cannot_be_approved_through_the_api(
     await session.commit()
     response = await client.post(f"/api/v1/approvals/{approval.id}/approve", headers=owner)
     assert response.status_code == 409
+
+
+async def _set_running(session, execution_id) -> None:
+    from sqlalchemy import text
+
+    await session.execute(
+        text("UPDATE executions SET status = 'running', recovery_count = 0 WHERE id = :id"),
+        {"id": execution_id},
+    )
+    await session.commit()
+
+
+async def test_cancel_during_the_wait_stops_the_attempt_without_events(
+    independent_session, fast_polling
+):
+    """Regression: the cancel endpoint expires the pending approval, and
+    the gate used to report that as "no answer in time" -- appending
+    ``approval_resolved`` (and, from the agent, ``tool_failed``) after
+    ``execution_cancelled`` and running another model round for a stopped
+    run. With the claim's fencing token the wait ends in
+    ExecutionLeaseLost and writes nothing."""
+    from sqlalchemy import text
+
+    from app.database.session import new_worker_session_context
+    from app.workers.execution_recovery import ExecutionLeaseLost
+
+    session = independent_session
+    user_id, execution_id = await _execution(session, "gate_cancel")
+    await _set_running(session, execution_id)
+
+    async with new_worker_session_context() as worker_session:
+        gate = ExecutionApprovalGate(
+            ExecutionProgress(worker_session, execution_id), execution_id, user_id, recovery_count=0
+        )
+        waiting = asyncio.create_task(gate(HttpFetchTool(), {"url": "https://example.com/"}))
+        _, status, _ = await _wait_for_pending(session, execution_id)
+        assert status == "pending"
+        # What the cancel endpoint commits: the execution and its approvals.
+        await session.execute(
+            text("UPDATE executions SET status = 'cancelled' WHERE id = :id"), {"id": execution_id}
+        )
+        assert await ApprovalRepository(session).expire_for_execution(execution_id) == 1
+        await session.commit()
+        with pytest.raises(ExecutionLeaseLost):
+            await asyncio.wait_for(waiting, timeout=5)
+
+    types = [t for t, _ in await _events(session, execution_id)]
+    assert types[-1] == "approval_requested" and "approval_resolved" not in types
+
+
+async def test_owned_execution_still_resolves_with_the_fence(independent_session, fast_polling):
+    """The fence only stops attempts that lost their execution: a running,
+    owned execution gets the owner's decision exactly as before."""
+    from app.database.session import new_worker_session_context
+
+    session = independent_session
+    user_id, execution_id = await _execution(session, "gate_owned")
+    await _set_running(session, execution_id)
+
+    async with new_worker_session_context() as worker_session:
+        gate = ExecutionApprovalGate(
+            ExecutionProgress(worker_session, execution_id), execution_id, user_id, recovery_count=0
+        )
+        waiting = asyncio.create_task(gate(HttpFetchTool(), {"url": "https://example.com/"}))
+        approval_id, _, _ = await _wait_for_pending(session, execution_id)
+        assert await ApprovalRepository(session).decide(approval_id, user_id, "approved", None)
+        await session.commit()
+        assert await asyncio.wait_for(waiting, timeout=5) == (True, "approved")
+
+    types = [t for t, _ in await _events(session, execution_id)]
+    assert types[-2:] == ["approval_requested", "approval_resolved"]

@@ -8,7 +8,9 @@ When an agent calls a tool that requires approval, the worker:
    there is something to decide;
 2. waits, polling the row, until the owner approves or rejects it
    (POST /api/v1/approvals/{id}/approve|reject) or the expiry passes;
-3. emits ``approval_resolved`` and tells the executor the outcome.
+3. emits ``approval_resolved`` and tells the executor the outcome -- unless
+   the execution was cancelled or re-queued meanwhile: the chat gate then
+   stops the attempt (ExecutionLeaseLost) without emitting anything.
 
 The wait uses short-lived sessions of its own, so no transaction is held
 open while a human thinks. The execution's heartbeat keeps running
@@ -51,6 +53,9 @@ class _ApprovalGate:
         self._workflow_run_id = workflow_run_id
         self._user_id = user_id
         self._context = context
+
+    async def _assert_owned(self) -> None:
+        """No-op by default; see ExecutionApprovalGate."""
 
     async def _emit(self, event_type: str, payload: dict) -> None:
         if self._progress is not None:
@@ -120,6 +125,11 @@ class _ApprovalGate:
                     )
                 await session.commit()
 
+        # The cancel endpoint expires a pending approval, so a cancelled
+        # execution reaches this point looking like "no answer". Stop the
+        # attempt here instead: no event after ``execution_cancelled`` and
+        # no further model round for a run the user stopped.
+        await self._assert_owned()
         await self._emit(
             "approval_resolved",
             {"approval_id": approval_id, "tool_id": tool.id, "status": status},
@@ -134,8 +144,16 @@ class _ApprovalGate:
 
 
 class ExecutionApprovalGate(_ApprovalGate):
-    def __init__(self, progress, execution_id: int, user_id: int):
+    def __init__(self, progress, execution_id: int, user_id: int, recovery_count: int | None = None):
         super().__init__(progress, user_id, execution_id=execution_id)
+        # The claim's fencing token (as in ToolCallRecorder): when set, the
+        # end of the wait raises ExecutionLeaseLost unless this attempt
+        # still owns a running execution.
+        self._recovery_count = recovery_count
+
+    async def _assert_owned(self) -> None:
+        if self._recovery_count is not None and self._progress is not None:
+            await self._progress.assert_owned(self._recovery_count)
 
 
 class WorkflowApprovalGate(_ApprovalGate):

@@ -295,7 +295,7 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
             else None
         )
         approval_gate = (
-            ExecutionApprovalGate(progress, message_id, owner_id)
+            ExecutionApprovalGate(progress, message_id, owner_id, recovery_count)
             if owner_id is not None
             else None
         )

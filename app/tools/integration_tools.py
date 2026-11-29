@@ -264,7 +264,17 @@ class IntegrationRunToolTool(Tool):
         except AppError as exc:
             raise ToolExecutionError(exc.message) from exc
         await record_operation_reference({"sandbox_id": sandbox_id})
-        result = await self._await_result(sandbox_id, context.user_id)
+        try:
+            result = await self._await_result(sandbox_id, context.user_id)
+        except asyncio.CancelledError:
+            # Cancelled (execution cancelled, tool timeout, lease lost): stop
+            # the run rather than leave it executing for nobody. Running out of
+            # the wait limit, or a polling error, is different: the run
+            # continues and is reconciled from its sandbox.
+            from app.services.code_exec_service import stop_abandoned_sandbox
+
+            await stop_abandoned_sandbox(sandbox_id, "Stopped: the agent run waiting for it was cancelled")
+            raise
         if result is not None:
             return result
         raise ToolOutcomeUncertain(f"The tool run is still going (sandbox {sandbox_id}); check it in the sandbox view.")

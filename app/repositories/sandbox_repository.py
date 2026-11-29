@@ -197,7 +197,9 @@ class SandboxRepository:
         )
         return result.rowcount == 1
 
-    async def terminate_sandbox(self, sandbox_id: int, completed_at: datetime) -> bool:
+    async def terminate_sandbox(
+        self, sandbox_id: int, completed_at: datetime, message: str = "Execution terminated by user"
+    ) -> bool:
         """Mark a queued or in-flight sandbox as terminated by the user.
 
         This only records the decision. The worker that owns the container
@@ -209,7 +211,7 @@ class SandboxRepository:
             .values(
                 status=SandboxStatus.terminated.value,
                 completed_at=completed_at,
-                stderr="Execution terminated by user",
+                stderr=message,
             )
         )
         return result.rowcount == 1

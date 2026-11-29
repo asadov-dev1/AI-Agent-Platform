@@ -144,3 +144,44 @@ async def test_listing_query_uses_the_composite_index_without_a_sort(db_session)
 
     assert "ix_conversations_user_id_id" in plan, plan
     assert "Sort" not in plan, plan
+
+
+async def test_org_project_conversations_resolve_their_own_organization(db_session):
+    """Regression: the conversation's organization subquery sits inside the
+    org-membership EXISTS, where auto-correlation added ``conversations`` to
+    its FROM. With two org-project conversations in the database every
+    lookup or listing of one failed ("more than one row returned by a
+    subquery"). Each conversation must be checked against its OWN org."""
+    from app.domain.organizations.models import Organization, OrganizationMember
+    from app.domain.workspaces.models import Project, Workspace
+
+    repo = ConversationRepository(db_session)
+    owners, conversations = [], []
+    for name in ("org_conv_a", "org_conv_b"):
+        user = await _user(db_session, name)
+        org = Organization(name=name, slug=name.replace("_", "-"), owner_id=user.id)
+        db_session.add(org)
+        await db_session.flush()
+        db_session.add(OrganizationMember(organization_id=org.id, user_id=user.id, role="owner"))
+        workspace = Workspace(owner_id=user.id, organization_id=org.id, name="w")
+        db_session.add(workspace)
+        await db_session.flush()
+        project = Project(workspace_id=workspace.id, owner_id=user.id, name="p")
+        db_session.add(project)
+        await db_session.flush()
+        conversations.append((await repo.create(user.id, title="c", project_id=project.id)).id)
+        owners.append((user.id, org.id))
+    await db_session.commit()
+
+    for (user_id, _), conversation_id in zip(owners, conversations):
+        assert (await repo.get_owned(conversation_id, user_id)).id == conversation_id
+        assert [c.id for c in await repo.list_page_for_user(user_id, before_id=None, limit=10)] == [conversation_id]
+
+    # Losing membership of its own organization hides it (and only it).
+    (user_a, org_a), _ = owners
+    from sqlalchemy import delete
+
+    await db_session.execute(delete(OrganizationMember).where(OrganizationMember.organization_id == org_a))
+    await db_session.commit()
+    assert await repo.get_owned(conversations[0], user_a) is None
+    assert (await repo.get_owned(conversations[1], owners[1][0])).id == conversations[1]

@@ -12,6 +12,10 @@ def _tenant_visible(user_id: int):
         select(Workspace.organization_id)
         .join(Project, Project.workspace_id == Workspace.id)
         .where(Project.id == Conversation.project_id)
+        # Explicit: this subquery is used inside org_visible's EXISTS, where
+        # auto-correlation would add ``conversations`` to its own FROM and
+        # return one row per project conversation of every user.
+        .correlate(Conversation)
         .scalar_subquery()
     )
     return or_(Conversation.project_id.is_(None), org_visible(org_of_conversation, user_id))

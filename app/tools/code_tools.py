@@ -20,7 +20,7 @@ from app.code.runner import PROFILES
 from app.database.session import new_worker_session_context
 from app.repositories.code_repository import CodeRepository
 from app.repositories.workspace_repository import ProjectMemberRepository
-from app.services.code_exec_service import CodeExecService, format_result, wait_for_sandbox
+from app.services.code_exec_service import CodeExecService, await_sandbox, format_result
 from app.services.code_intel_service import CodeIntelService
 from app.services.code_workspace_service import CodeWorkspaceService
 from app.tools.base import SideEffect, Tool, ToolContext, ToolExecutionError, ToolRiskLevel
@@ -299,6 +299,13 @@ class CodeRunTool(Tool):
     )
     risk_level = ToolRiskLevel.medium
     needs_context = True
+
+    @property
+    def execution_timeout(self) -> float:
+        # Submit + the sandbox wait + stopping an unfinished run. The default
+        # 5 s would cut every run off (and leave its container running).
+        return get_settings().code_run_wait_seconds + 15.0
+
     input_schema = _schema(
         {
             "profile": {"type": "string", "enum": list(PROFILES)},
@@ -320,5 +327,12 @@ class CodeRunTool(Tool):
             description = command.description
             sandbox_id = sandbox.id
             await session.commit()
-        result = await wait_for_sandbox(sandbox_id, get_settings().code_run_wait_seconds)
-        return UNTRUSTED_NOTE + "\n" + format_result(result, description)
+        result = await await_sandbox(sandbox_id, get_settings().code_run_wait_seconds, stop_on_expiry=True)
+        report = UNTRUSTED_NOTE + "\n" + format_result(result, description)
+        # A program that ran and exited (zero or not) is a result the model
+        # should read. A run that did not finish -- timed out, stopped, never
+        # launched (exit code -1: the platform could not run it) -- is a failed
+        # tool call.
+        if result is None or result.exit_code is None or result.exit_code < 0 or result.status not in ("completed", "failed"):
+            raise ToolExecutionError(report)
+        return report
