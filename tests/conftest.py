@@ -1,3 +1,10 @@
+# Must run before any application module reads its settings: under
+# pytest-xdist it points this worker at its own database and Redis indexes
+# (no-op for serial runs). See tests/worker_isolation.py.
+from tests import worker_isolation as _worker_isolation
+
+_worker_isolation.apply()
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -128,6 +135,9 @@ _TEST_TABLES = (
     "refresh_tokens",
     "users",
 )
+
+# A worker that died mid-test in an earlier parallel run may have left rows.
+_worker_isolation.empty_leftover_rows(_TEST_TABLES)
 
 
 # Every table ``TRUNCATE ... CASCADE`` reaches from _TEST_TABLES (the

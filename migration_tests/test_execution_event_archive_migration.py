@@ -12,6 +12,8 @@ non-system schema (tables, enum types, the ``vector`` extension, the
 ``alembic_version`` table) and recreates an empty ``public`` owned by
 ``pg_database_owner`` -- the same state ``CREATE DATABASE`` gives from
 template1. A session advisory lock serializes concurrent runs on the server.
+Parallel workers each use their own pair (``aiagent_test_gwK`` and
+``aiagent_migtest_gwK``), so they never wait on or reset each other.
 
 Checks: upgrade creates the table, columns, constraints and partial
 indexes (valid, with the intended predicates); existing event rows are
@@ -21,6 +23,7 @@ upgrade re-applies cleanly afterwards.
 """
 import asyncio
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,8 +34,13 @@ REPO = Path(__file__).resolve().parents[1]
 URL = os.environ.get("DATABASE_URL", "")
 REVISION, PREVIOUS = "b3d5f7a9c1e4", "a7c3e9d1f5b2"
 
+# ``aiagent_test`` (serial) or ``aiagent_test_gwK`` (pytest-xdist worker K,
+# see tests/worker_isolation.py); each worker gets its own scratch database.
+_TEST_DB = re.search(r"/(aiagent_test(?:_gw\d+)?)$", URL.rsplit("?", 1)[0])
+TEST_DB = _TEST_DB.group(1) if _TEST_DB else ""
+
 pytestmark = pytest.mark.skipif(
-    not URL.rsplit("?", 1)[0].endswith("/aiagent_test"),
+    not TEST_DB,
     reason="needs DATABASE_URL pointing at the isolated aiagent_test database",
 )
 
@@ -70,7 +78,7 @@ def _sql(db: str, *statements: str):
     return asyncio.run(run())
 
 
-SCRATCH_DB = "aiagent_migtest"
+SCRATCH_DB = TEST_DB.replace("aiagent_test", "aiagent_migtest", 1)
 _LOCK_KEY = 0x6D696774  # "migt": serializes runs sharing one server
 
 
@@ -103,7 +111,7 @@ def scratch_db():
     import asyncpg
 
     async def setup():
-        admin = await asyncpg.connect(_plain("aiagent_test"))
+        admin = await asyncpg.connect(_plain(TEST_DB))
         try:
             exists = await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", SCRATCH_DB)
             if not exists:

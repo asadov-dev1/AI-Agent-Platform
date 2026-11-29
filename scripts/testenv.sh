@@ -5,6 +5,12 @@
 # TRUNCATEs tables and FLUSHDBs Redis.
 #
 #   . scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q
+#
+# Parallel (pytest-xdist, at most 5 workers; 4 measured as the safe default
+# on the development host): each worker gets its own aiagent_test_gwK
+# database and Redis index pair, see tests/worker_isolation.py.
+#
+#   . scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -n 4
 _ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _PGIP=$(docker inspect ai-agent-platform-postgres-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
 _RDIP=$(docker inspect ai-agent-platform-redis-1 --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')

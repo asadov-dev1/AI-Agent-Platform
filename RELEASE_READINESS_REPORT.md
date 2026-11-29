@@ -1836,6 +1836,49 @@ No migration, no API change, no deployment, no host or live-data change.
   CI creates it inside its throwaway service container.
 - Real browsers, providers, containers and integrations were not used.
 
+## Safe parallel backend test execution (2026-11-29)
+
+Opt-in `pytest -n N` (pytest-xdist 3.8.0, hash-pinned in `requirements-dev.lock`; test tooling only, not in the production image). Serial `pytest tests migration_tests` is unchanged and remains the CI default.
+
+### Isolation model (`tests/worker_isolation.py`)
+| Resource | Serial | Worker `gwK` |
+|---|---|---|
+| Test database | `aiagent_test` | `aiagent_test_gwK` (created once under an advisory lock, `alembic upgrade head` on first use, never dropped) |
+| Migration scratch DB | `aiagent_migtest` | `aiagent_migtest_gwK` (own advisory lock domain, so workers never wait on each other) |
+| Redis cache / broker | 14 / 15 | `2+2K` / `3+2K` (live 0/1 and E2E 12/13 are untouched) |
+| Files | per-test `tmp_path` | unchanged (already per test) |
+
+- Hard cap of 5 workers (Redis index budget); more is refused, not silently shared. Parallel mode also refuses unless `DATABASE_URL` names `aiagent_test`.
+- Crash/interrupt recovery: each worker truncates the tables owned by the per-test cleanup (`_TEST_TABLES`) once at start if any row is present. Migration-seeded reference rows (e.g. `billing_plans`) are kept. The migration scratch DB is already reset before and after each test.
+- A first attempt truncated every table and wiped `billing_plans`: 25 failures ("Plan not found"). Fixed by limiting the cleanup to `_TEST_TABLES`; the later runs below include that fix.
+
+### Measurements (development host, 12 cores, 14 GiB RAM, NVMe; identical selection `tests migration_tests`, host Python 3.14)
+| Run | Wall | Result |
+|---|---|---|
+| serial | 940.9 s (15m41s) | 2023 passed |
+| `-n 2` | 628.8 s | 2023 passed (1.50x) |
+| `-n 4` run A | 415.0 s | 2023 passed (2.27x) |
+| `-n 4` run B | 343.3 s | 2023 passed (2.74x) |
+| `-n 4` first run (creates worker DBs) | 296.9 s | 2023 passed |
+
+Per-test JUnit outcomes of serial, `-n 2` and both `-n 4` runs are identical (2023 passed, none skipped, none different). Host load at `-n 4`: minimum MemAvailable 7.7 GiB, swap never above ~1.7 GiB used, at most 10 client connections on the 100-connection PostgreSQL server, I/O pressure (some, avg10) median ~10, max ~17. `-n 4` is the documented default; no larger value was benchmarked because Redis indexes cap at 5 and the disk is already the bottleneck.
+
+### Python 3.12 CI-equivalent gate (`scripts/ci_local_backend.sh`, throwaway containers)
+- Serial: exit 0, 1983 passed / 40 skipped, 1100.6 s tests (wall 1126 s); SDK/CLI/MCP 38 passed.
+- `PYTEST_WORKERS=4`: exit 0, 1983 passed / 40 skipped, 272.9 s tests (wall 290 s); SDK 38 passed. The skip lists are identical (missing images/node/systemd in the container).
+- Also: ruff E9/F63/F7 clean, workflow verification PASS, shell syntax OK, migration upgrade/check/downgrade -4/upgrade OK, `pip check` clean on 3.12.
+- Host Python 3.14: SDK tests 38 passed.
+
+### Crash check
+A committed `users` row was planted in `aiagent_test_gw0`, then `gw0` was SIGKILLed mid-run (`tests/integration`, `-n 4`). xdist reported the crash and replaced the worker (that one test failed, as expected for a killed test, 466 others passed). Afterwards a fresh `gw0` start found 0 rows and the serial DB was untouched.
+
+### Limitations
+- Worker databases persist on the dev server (like `aiagent_migtest`); drop them manually if unwanted.
+- Speed-up is bounded by disk I/O and the Docker-CLI tests; it is 2.3-2.7x at 4 workers, not linear. Timings vary by run (415 s vs 343 s).
+- Only 4 workers were gated; 5 is permitted but unmeasured.
+- Tests that use the real Docker daemon use unique names, but share the daemon with other workers.
+- `ci.yml` is unchanged (still serial); no remote exists, so hosted CI has not run this.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
@@ -1852,6 +1895,8 @@ scripts/e2e_image_stack.sh up                        # disposable image stack, 1
   (cd frontend && E2E_IMAGE_STACK_PROJECT=aiagent-e2eimg E2E_API_URL=http://127.0.0.1:18110 PLAYWRIGHT_PROD=1 npx playwright test)
 scripts/e2e_image_stack.sh logs && scripts/e2e_image_stack.sh down
 scripts/ci_local_backend.sh                          # ci.yml backend job on 3.12
+PYTEST_WORKERS=4 scripts/ci_local_backend.sh         # same, parallel
+. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -n 4   # parallel on 3.14
 .venv/bin/python scripts/bench_event_retention.py    # with scripts/testenv.sh; throwaway DB
 scripts/ci_docker_tests.sh                           # ci.yml docker-tests job
 python scripts/dependency_report.py --fail-on high   # pip-audit + npm audit on the locks

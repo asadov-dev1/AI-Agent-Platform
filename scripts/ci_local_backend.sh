@@ -7,6 +7,10 @@
 # the Dockerfile `test` target. Everything this script starts is removed on exit.
 #
 # Usage: scripts/ci_local_backend.sh [base-commit-for-migration-gate]
+#
+# PYTEST_WORKERS=N (optional, 1-5) runs the test step with pytest-xdist, one
+# database (aiagent_test_gwK) and Redis index pair per worker; see
+# tests/worker_isolation.py. Unset: serial, exactly as ci.yml runs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,8 +70,8 @@ in_ci python scripts/migration_gate.py --since "$BASE" \
 step "migrations: upgrade, check, downgrade -4, upgrade"
 in_ci sh -c 'alembic upgrade head && alembic check && alembic downgrade -4 && alembic upgrade head'
 
-step "tests"
-in_ci python -m pytest tests migration_tests -q -p no:cacheprovider -rs
+step "tests${PYTEST_WORKERS:+ (pytest-xdist, $PYTEST_WORKERS workers)}"
+in_ci python -m pytest tests migration_tests -q -p no:cacheprovider -rs ${PYTEST_WORKERS:+-n "$PYTEST_WORKERS"}
 
 step "Python SDK, CLI and MCP tests"
 in_ci env PYTHONPATH=/app/sdks/python python -m pytest sdks/python/tests -q -p no:cacheprovider
