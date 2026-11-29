@@ -24,6 +24,13 @@ verify publishers; every action is in `marketplace_moderation_events`
   normal workflow, integrations a connector driven by the platform's own
   SSRF-hardened HTTP client. Tool packages are `runtime: sandbox` only and
   are never executed in the API process.
+* An integration manifest may declare `idempotency_header` (a header name the
+  service deduplicates writes by, e.g. `Idempotency-Key`; reserved headers and
+  the auth header are refused). Agent writes (POST/PUT/PATCH/DELETE) made inside
+  a goal run or chat execution then carry a stable per-operation key in it, and
+  an interrupted write is re-sent with the same key. Without it, such a write is
+  held as `uncertain` instead of being repeated (docs/PLATFORM_FEATURES.md,
+  "Durable tool-level idempotency"). Omitted, content normalises as before.
 * Integration credentials are Fernet-encrypted (`MARKETPLACE_ENCRYPTION_KEY`,
   or HKDF-derived from `APP_SECRET_KEY`), write-only, bound to one install,
   invisible to publishers; install `config` rejects secret-shaped keys.

@@ -19,7 +19,8 @@ from typing import Any
 from app.core.exceptions import AppError
 from app.database.session import new_worker_session_context
 from app.domain.sandbox.models import SandboxStatus
-from app.tools.base import Tool, ToolContext, ToolExecutionError, ToolRiskLevel
+from app.tools.base import SideEffect, Tool, ToolContext, ToolExecutionError, ToolOutcomeUncertain, ToolRiskLevel
+from app.tools.idempotency import record_operation_reference
 
 # Service imports are deferred to call time: the marketplace services import the
 # tool registry (manifest validation), which imports this module.
@@ -117,17 +118,33 @@ class IntegrationCallTool(Tool):
                 summary["integration"] = "unknown install"
         return summary
 
+    async def side_effect_for(self, arguments: dict[str, Any], context: ToolContext | None) -> SideEffect:
+        return SideEffect.none if arguments.get("method") == "GET" else SideEffect.external
+
+    async def provider_idempotency(self, arguments: dict[str, Any], context: ToolContext | None) -> bool:
+        if context is None or arguments.get("method") == "GET":
+            return False
+        from app.services.integration_service import IntegrationService
+
+        async with new_worker_session_context() as session:
+            header = await IntegrationService(session).idempotency_header(int(arguments["install_id"]), context.user_id)
+            await session.rollback()  # _context() locks the install row
+        return header is not None
+
     async def execute(self, arguments: dict[str, Any], *args: Any) -> str:
         context: ToolContext = args[0]
-        from app.services.integration_service import IntegrationService
+        from app.services.integration_service import IntegrationOutcomeUnknown, IntegrationService
 
         try:
             async with new_worker_session_context() as session:
                 result = await IntegrationService(session).call(
                     int(arguments["install_id"]), context.user_id, arguments["method"], arguments["path"],
                     query=arguments.get("query"), body=arguments.get("body"), project_id=context.project_id,
+                    idempotency_key=arguments.get("_idempotency_key"),
                 )
                 await session.commit()
+        except IntegrationOutcomeUnknown as exc:
+            raise ToolOutcomeUncertain(exc.message) from exc
         except AppError as exc:
             raise ToolExecutionError(exc.message) from exc
         return _untrusted(f"{result['integration']} responded HTTP {result['status']}", result["body"])
@@ -163,11 +180,38 @@ class IntegrationRunToolTool(Tool):
                 summary["tool"] = "unknown install"
         return summary
 
+    # A package run is offline and confined, but each run is billed/recorded
+    # usage and its effect on the package's own state is unknown: not
+    # repeated blindly. An interrupted run is reconciled from its sandbox.
+    side_effect = SideEffect.external
+
+    async def reconcile(self, arguments: dict[str, Any], context: ToolContext | None,
+                        reference: dict[str, Any] | None) -> str | None:
+        sandbox_id = (reference or {}).get("sandbox_id")
+        if context is None or not isinstance(sandbox_id, int):
+            return None
+        return await self._await_result(sandbox_id, context.user_id)
+
+    async def _await_result(self, sandbox_id: int, user_id: int) -> str | None:
+        from app.repositories.sandbox_repository import SandboxRepository
+
+        waited = 0.0
+        while waited < _WAIT_SECONDS:
+            async with new_worker_session_context() as session:
+                row = await SandboxRepository(session).get_by_user_and_id(sandbox_id, user_id)
+                if row is None:
+                    return None
+                if row.status in _TERMINAL:
+                    out = (row.stdout or "").strip() or (row.stderr or "").strip() or "(no output)"
+                    return _untrusted(f"tool run {row.status}, exit code {row.exit_code}", out)
+            await asyncio.sleep(_POLL_SECONDS)
+            waited += _POLL_SECONDS
+        return None
+
     async def execute(self, arguments: dict[str, Any], *args: Any) -> str:
         context: ToolContext = args[0]
         if context.project_id is None:
             raise ToolExecutionError("Running a tool package needs a project; open this conversation in a project.")
-        from app.repositories.sandbox_repository import SandboxRepository
         from app.services.marketplace_tool_service import MarketplaceToolService
 
         try:
@@ -179,13 +223,8 @@ class IntegrationRunToolTool(Tool):
                 await session.commit()
         except AppError as exc:
             raise ToolExecutionError(exc.message) from exc
-        waited = 0.0
-        while waited < _WAIT_SECONDS:
-            async with new_worker_session_context() as session:
-                row = await SandboxRepository(session).get_fresh(sandbox_id)
-                if row is not None and row.status in _TERMINAL:
-                    out = (row.stdout or "").strip() or (row.stderr or "").strip() or "(no output)"
-                    return _untrusted(f"tool run {row.status}, exit code {row.exit_code}", out)
-            await asyncio.sleep(_POLL_SECONDS)
-            waited += _POLL_SECONDS
-        raise ToolExecutionError(f"The tool run is still going (sandbox {sandbox_id}); check it in the sandbox view.")
+        await record_operation_reference({"sandbox_id": sandbox_id})
+        result = await self._await_result(sandbox_id, context.user_id)
+        if result is not None:
+            return result
+        raise ToolOutcomeUncertain(f"The tool run is still going (sandbox {sandbox_id}); check it in the sandbox view.")

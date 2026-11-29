@@ -28,9 +28,11 @@ from app.domain.code.models import GitConnection
 from app.domain.developer.models import WebhookEndpoint
 from app.domain.marketplace.models import IntegrationCredential
 from app.domain.organizations.models import OrganizationSsoConfig, UserMfa
+from app.domain.tool_operations.models import ToolOperation
 from app.marketplace import secret_box
 from app.services.mfa_service import PURPOSE as MFA_PURPOSE
 from app.services.sso_service import SECRET_PURPOSE as SSO_PURPOSE
+from app.tools.idempotency import RESULT_PURPOSE as TOOL_RESULT_PURPOSE
 
 logger = get_logger(__name__)
 BATCH = 200
@@ -44,6 +46,8 @@ TARGETS = (
     ("user_mfa", UserMfa, "secret_encrypted", "user_id", lambda s, c: secret_box.rotate(s, c, MFA_PURPOSE)),
     ("sso_configs", OrganizationSsoConfig, "client_secret_encrypted", "organization_id",
      lambda s, c: secret_box.rotate(s, c, SSO_PURPOSE)),
+    ("tool_operations", ToolOperation, "result_sealed", "id",
+     lambda s, c: secret_box.rotate(s, c, TOOL_RESULT_PURPOSE)),
 )
 
 

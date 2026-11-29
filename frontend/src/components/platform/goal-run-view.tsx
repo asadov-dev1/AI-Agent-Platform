@@ -69,6 +69,8 @@ export function describeDecision(d: RunDecision): string {
     case 'step_decided': return `You ${d.approved ? 'approved' : 'rejected'} "${d.step}"`;
     case 'step_approved': return `"${d.step}" started after your approval`;
     case 'step_rejected': return `"${d.step}" not run: you rejected it`;
+    case 'operations_replayed': return `"${d.step}" reused ${String((d.operations as unknown[] | undefined)?.length ?? 0)} completed action(s) (${((d.tools as string[] | undefined) ?? []).join(', ')}) instead of repeating them`;
+    case 'operation_uncertain': return `"${d.step}" has ${String((d.operations as unknown[] | undefined)?.length ?? 0)} action(s) with an uncertain outcome (${((d.tools as string[] | undefined) ?? []).join(', ')}); they were not repeated and need your confirmation`;
     default: return d.kind;
   }
 }
@@ -198,6 +200,8 @@ export function GoalRunView({ run, agents, actions, approvalExpired }: {
                     {result?.revisions ? <span className="panel-muted">{result.revisions} revision(s)</span> : null}
                     {step.requires_approval ? <Badge value={`approval: ${result?.approval ?? 'required'}`} /> : null}
                     {result?.recoveries ? <span className="panel-muted">re-run after {result.recoveries} interruption(s)</span> : null}
+                    {result?.replayed_operations ? <span className="panel-muted">{result.replayed_operations} completed action(s) reused</span> : null}
+                    {result?.uncertain_operations?.length ? <span className="state-error">{result.uncertain_operations.length} action(s) with uncertain outcome</span> : null}
                     {result?.skip_reason ? <span className="panel-muted">skipped: {result.skip_reason}</span> : null}
                     {result?.error ? <span className="state-error">{result.error}</span> : null}
                   </div>

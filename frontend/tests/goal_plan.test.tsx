@@ -159,6 +159,22 @@ describe('GoalRunView', () => {
     expect(screen.getByText('partial')).toBeTruthy();
     expect(screen.getByText(/Completed without failed step\(s\): a/)).toBeTruthy();
   });
+  it('shows reused and uncertain tool operations', () => {
+    render(<GoalRunView agents={agents} actions={actions()} run={run({
+      status: 'completed', output: 'Done',
+      step_results: [
+        { id: 'a', name: 'a', agent_id: 'general_agent', status: 'completed', output: 'x', error: null, tokens: 1, latency_ms: 1, replayed_operations: 2, uncertain_operations: [9] },
+      ],
+      decisions: [
+        { at: '', kind: 'operations_replayed', step: 'a', operations: [3, 4], tools: ['integration_call'] },
+        { at: '', kind: 'operation_uncertain', step: 'a', operations: [9], tools: ['browser'] },
+      ],
+    })} />);
+    expect(screen.getByText('2 completed action(s) reused')).toBeTruthy();
+    expect(screen.getByText('1 action(s) with uncertain outcome')).toBeTruthy();
+    expect(screen.getByText(/"a" reused 2 completed action\(s\) \(integration_call\) instead of repeating them/)).toBeTruthy();
+    expect(screen.getByText(/"a" has 1 action\(s\) with an uncertain outcome \(browser\)/)).toBeTruthy();
+  });
 });
 
 describe('goal control API routes', () => {

@@ -48,6 +48,7 @@ from app.api.routes import (
     code,
     sandbox,
     sso,
+    tool_operations,
     usage,
     workflows,
     workspaces,
@@ -187,6 +188,7 @@ def create_app() -> FastAPI:
     app.include_router(files.project_files_router)
     app.include_router(files.router)
     app.include_router(approvals.router)
+    app.include_router(tool_operations.router)
     app.include_router(memory.router)
     app.include_router(knowledge.router)
     app.include_router(notifications.router)

@@ -67,6 +67,7 @@ from app.services.quota_service import QuotaService
 from app.services.usage_service import UsageService
 from app.services.workflow_service import WORKFLOW_RUN_JOB, WorkflowService
 from app.tools.base import ToolContext
+from app.tools.idempotency import OperationLedger, OperationScope
 from app.tools.registry import ToolRegistry
 from app.workers.approval_gate import WorkflowApprovalGate
 from app.schemas.workflows import dependency_graph_error
@@ -596,12 +597,20 @@ async def _run(session, job) -> None:
         total.total_tokens += usage.total_tokens
         result["tokens"] += usage.total_tokens
 
-    def make_agent(agent_def, step_name: str) -> BaseAgent:
+    # Side-effecting tool calls of this run are recorded durably, keyed per
+    # step and scoped to the run, its owner and this attempt's fencing token
+    # (app/tools/idempotency.py): a recovered, retried or re-dispatched step
+    # gets completed operations' stored results instead of repeating them.
+    operation_scope = OperationScope(user_id=run.user_id, attempt=attempt, workflow_run_id=run.id)
+
+    def make_agent(agent_def, step_name: str, ledger: OperationLedger) -> BaseAgent:
         return BaseAgent(
             llm,
             system_prompt=agent_def.system_prompt,
             allowed_tool_ids=agent_def.allowed_tool_ids,
-            tool_context=dataclasses.replace(context, agent_id=getattr(agent_def, "id", None)),
+            tool_context=dataclasses.replace(
+                context, agent_id=getattr(agent_def, "id", None), operations=ledger
+            ),
             approval_gate=WorkflowApprovalGate(
                 run.id, run.user_id, f"Workflow '{wf_name}', step '{step_name}'"
             ),
@@ -639,7 +648,8 @@ async def _run(session, job) -> None:
                             )
                         )
             result["model"] = model
-            agent = make_agent(agent_def, result["name"])
+            ledger = OperationLedger(operation_scope, step["id"])
+            agent = make_agent(agent_def, result["name"], ledger)
             review_spec = step.get("review")
             max_revisions = int(review_spec["max_revisions"]) if review_spec else 0
             render_outputs, step_memory = outputs, memory_text
@@ -765,7 +775,7 @@ async def _run(session, job) -> None:
                         redelegated = True
                         feedback = ((result.get("review") or {}).get("feedback")) or str(exc)
                         agent_def = await catalog.resolve(fallback_agent, run.user_id)
-                        agent = make_agent(agent_def, result["name"])
+                        agent = make_agent(agent_def, result["name"], ledger)
                         decisions.append(
                             decision(
                                 "redelegation", step=step["id"], from_agent=result["agent_id"],
@@ -793,6 +803,9 @@ async def _run(session, job) -> None:
                         )
                         await persist()
                         await asyncio.sleep(min(2 ** result["attempts"], 8))
+                        # The same prompt runs again: its tool calls map onto
+                        # the keys of the failed pass (completed ones replay).
+                        ledger.restart()
                         continue
                     fallback_agent = settings.goal_fallback_agent_id
                     if (
@@ -806,7 +819,8 @@ async def _run(session, job) -> None:
                         # on the record, instead of failing the whole goal.
                         redelegated = True
                         agent_def = await catalog.resolve(fallback_agent, run.user_id)
-                        agent = make_agent(agent_def, result["name"])
+                        agent = make_agent(agent_def, result["name"], ledger)
+                        ledger.restart()
                         decisions.append(
                             decision(
                                 "redelegation",
@@ -844,6 +858,20 @@ async def _run(session, job) -> None:
                     result["output"] = reply
                     break
             result["latency_ms"] = int((time.monotonic() - started) * 1000)
+            if ledger.replayed:
+                result["replayed_operations"] = len(ledger.replayed)
+                decisions.append(decision(
+                    "operations_replayed", step=step["id"],
+                    operations=[o["operation_id"] for o in ledger.replayed][:20],
+                    tools=sorted({o["tool_id"] for o in ledger.replayed}),
+                ))
+            if ledger.uncertain:
+                result["uncertain_operations"] = [o["operation_id"] for o in ledger.uncertain][:20]
+                decisions.append(decision(
+                    "operation_uncertain", step=step["id"],
+                    operations=[o["operation_id"] for o in ledger.uncertain][:20],
+                    tools=sorted({o["tool_id"] for o in ledger.uncertain}),
+                ))
             if (
                 result["status"] == "failed"
                 and step.get("on_error") == "continue"
@@ -891,7 +919,10 @@ async def _run(session, job) -> None:
             decisions.append(decision("verification", outcome="unmet", unmet=len(report.unmet), **entry))
             rounds += 1
             recorder = _EvidenceRecorder()
-            agent = make_agent(await catalog.resolve(settings.goal_fallback_agent_id, run.user_id), "Verification")
+            agent = make_agent(
+                await catalog.resolve(settings.goal_fallback_agent_id, run.user_id), "Verification",
+                OperationLedger(operation_scope, f"verification:{rounds}"),
+            )
             prompt = (
                 f"<goal>\n{run.goal or run.input}\n</goal>\n"
                 f"<current_output>\n{output[:6000]}\n</current_output>\n"

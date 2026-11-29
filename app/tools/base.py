@@ -25,7 +25,7 @@ There is deliberately no "run arbitrary code" tool here; code execution
 exists only as the separate, container-isolated sandbox feature.
 """
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -36,6 +36,25 @@ class ToolRiskLevel(str, Enum):
     high = "high"
 
 
+class SideEffect(str, Enum):
+    """What executing a tool call again would do (app/tools/idempotency.py).
+
+    * ``none`` -- read-only: never recorded, re-runs freely.
+    * ``repeatable`` -- changes state, but running the SAME call again
+      leaves the same state (overwrite a file, save a deduplicated memory,
+      re-run a confined test). Recorded so a completed call is not re-run;
+      an interrupted one is simply run again.
+    * ``external`` -- an effect that must not be repeated blindly (an HTTP
+      POST, a form submission). An interrupted call becomes ``uncertain``
+      unless the provider deduplicates by idempotency key or the tool can
+      reconcile it from a recorded reference.
+    """
+
+    none = "none"
+    repeatable = "repeatable"
+    external = "external"
+
+
 class ToolExecutionError(Exception):
     """Raised when a tool's execute() fails for any reason.
 
@@ -43,6 +62,13 @@ class ToolExecutionError(Exception):
     re-raise as this type so the executor never needs to know about
     tool-specific exception types.
     """
+
+
+class ToolOutcomeUncertain(ToolExecutionError):
+    """The call failed in a way that does not prove the side effect did not
+    happen (e.g. the request was sent but no response arrived). The
+    idempotency ledger records the operation as ``uncertain`` instead of
+    ``failed``, so it is never retried blindly."""
 
 
 @dataclass(frozen=True)
@@ -63,6 +89,10 @@ class ToolContext:
     # The task a browser session belongs to ("conv:<id>", "wfrun:<id>"); set
     # by the worker, so a task can only ever reach its own browser session.
     browser_scope: str | None = None
+    # Durable idempotency ledger of the step / execution this call belongs to
+    # (app.tools.idempotency.OperationLedger). None: calls are not recorded
+    # (contexts that are never re-run, such as evaluations).
+    operations: Any = field(default=None, compare=False, repr=False)
 
 
 class Tool(ABC):
@@ -83,6 +113,31 @@ class Tool(ABC):
     # ``_approved=True`` in the arguments of a call a human approved -- added
     # AFTER schema validation, so a model can never supply it itself.
     accepts_approval_flag: bool = False
+    # Idempotency (app/tools/idempotency.py). Default: read-only, unrecorded.
+    side_effect: SideEffect = SideEffect.none
+
+    async def side_effect_for(self, arguments: dict[str, Any], context: "ToolContext | None") -> SideEffect:
+        """The side-effect class of ONE call (e.g. an HTTP GET is ``none``
+        while a POST is ``external``). Must not raise for valid arguments."""
+        return self.side_effect
+
+    async def provider_idempotency(self, arguments: dict[str, Any], context: "ToolContext | None") -> bool:
+        """True when the system this call reaches deduplicates requests by
+        an idempotency key. The executor then passes the operation's stable
+        key as ``_idempotency_key`` (added AFTER schema validation, so a
+        model cannot supply it) and may safely re-send an interrupted call."""
+        return False
+
+    async def reconcile(
+        self, arguments: dict[str, Any], context: "ToolContext | None", reference: dict[str, Any] | None
+    ) -> str | None:
+        """Finds out what an interrupted call actually did, from the
+        reference it recorded mid-call (see ``record_operation_reference``)
+        or from the target's current state. Returns the call's result when
+        the effect is known to have completed; ``None`` when it cannot tell
+        (the operation then stays ``uncertain``). Raises ToolExecutionError
+        when the effect is known NOT to have happened (it may run again)."""
+        return None
 
     async def approval_needed(self, arguments: dict[str, Any], context: "ToolContext | None") -> bool:
         return self.requires_approval

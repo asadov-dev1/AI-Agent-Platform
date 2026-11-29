@@ -20,7 +20,8 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.database.session import new_worker_session_context
 from app.services.browser_service import BrowserService, describe_action, wait_for_action
-from app.tools.base import Tool, ToolContext, ToolExecutionError, ToolRiskLevel
+from app.tools.base import SideEffect, Tool, ToolContext, ToolExecutionError, ToolRiskLevel
+from app.tools.idempotency import record_operation_reference
 
 _STEP_SCHEMA = {
     "type": "object",
@@ -83,6 +84,30 @@ class BrowserTool(Tool):
         except AppError:
             return False  # invalid batch: execute() reports why; nothing runs
 
+    async def side_effect_for(self, arguments, context) -> SideEffect:
+        # A batch that needs approval (submits, purchases, messages) must not
+        # be replayed blindly; navigation and reading leave the same state
+        # when repeated.
+        return SideEffect.external if await self.approval_needed(arguments, context) else SideEffect.repeatable
+
+    async def reconcile(self, arguments, context, reference) -> str | None:
+        """An interrupted batch: if its action row was recorded, its real
+        outcome is in that row (the browser worker ran it independently)."""
+        action_id = (reference or {}).get("browser_action_id")
+        if context is None or not isinstance(action_id, int):
+            return None
+        settings = get_settings()
+        try:
+            result = await wait_for_action(context.user_id, action_id, settings.browser_wait_seconds)
+            if result is None or result.status in ("queued", "running"):
+                return None
+            async with new_worker_session_context() as db:
+                session = await BrowserService(db).get_session(context.user_id, result.session_id, context.browser_scope)
+                await db.commit()
+            return describe_action(result, session)
+        except AppError:
+            return None
+
     async def approval_summary(self, arguments, context) -> dict:
         try:
             async with new_worker_session_context() as db:
@@ -115,6 +140,7 @@ class BrowserTool(Tool):
                 )
                 action_id = action.id
                 await db.commit()
+            await record_operation_reference({"browser_action_id": action_id})
             result = await wait_for_action(context.user_id, action_id, settings.browser_wait_seconds)
             if result is None:
                 raise ToolExecutionError("The browser action disappeared.")

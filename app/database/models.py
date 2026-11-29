@@ -65,3 +65,4 @@ from app.domain.billing.models import (  # noqa: F401
 )
 from app.domain.ops.models import AuditSeal, OpsAlertEvent, OpsAlertRule  # noqa: F401
 from app.domain.extension.models import ExtensionConnection, ExtensionPairing  # noqa: F401
+from app.domain.tool_operations.models import ToolOperation  # noqa: F401

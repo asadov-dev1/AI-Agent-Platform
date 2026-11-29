@@ -110,8 +110,9 @@ No migration (all state is in existing JSONB columns of `workflow_runs` and in
   previous worker is fenced out of every write. The generic job runner no longer
   runs `on_failure` for an attempt whose lease was taken by a newer claim (before,
   such a worker cancelled the run under its successor).
-* **Interrupted steps**: a step recorded `running` at recovery re-runs
-  (at-least-once) and gets `recoveries`; after `WORKFLOW_STEP_MAX_RECOVERIES`
+* **Interrupted steps**: a step recorded `running` at recovery re-runs and gets
+  `recoveries` (its side-effecting tool calls are deduplicated by the
+  idempotency ledger, see "Durable tool-level idempotency" below); after `WORKFLOW_STEP_MAX_RECOVERIES`
   interruptions it is failed with that reason instead of re-run. Completed steps
   are never re-run (resume, retry, recovery, approval).
 * **Graph check at execution**: a stored definition is re-checked for unknown
@@ -157,6 +158,73 @@ No migration (all state is in existing JSONB columns of `workflow_runs` and in
 Not done / limits: pause is cooperative (between waves); parked runs are not
 auto-expired; verified only with mocked wire transport and scripted LLMs, no live
 provider call; no Playwright E2E for the new UI.
+
+
+### Durable tool-level idempotency
+
+Migration `d4e6f8a0b2c3` (table `tool_operations`). Code: `app/tools/idempotency.py`
+(ledger), `app/tools/executor.py` (integration point),
+`app/repositories/tool_operation_repository.py`, `app/api/routes/tool_operations.py`.
+
+* **What is recorded**: every call of a tool whose `side_effect_for()` is not
+  `none`, made in a goal/workflow run step or a chat execution. Classification:
+  `repeatable` -- `memory_save`, `code_write_file`, `code_run`, browser batches that
+  need no approval; `external` -- `code_edit_file`, `integration_run_tool`,
+  `integration_call` with POST/PUT/PATCH/DELETE, browser batches that need approval.
+  Read-only tools (search, read, calculator, `http_fetch`, `integration_call` GET)
+  never touch the ledger. Evaluations carry no ledger.
+* **Key**: `sha256(v1 | user | run or execution | step | tool | sha256(canonical
+  args) | ordinal)`; the ordinal counts identical calls within one pass of a step,
+  and a provider retry or provider-failure re-delegation of the step restarts the
+  pass. Never random. The scope's fencing token (`run.attempt` /
+  `execution.recovery_count`) is stored as `attempt`; an older attempt cannot act
+  on a row a newer one claimed.
+* **Lifecycle**: `pending` (intent committed) -> `executing` (committed just before
+  the call) -> `completed` (result sealed with an app-key-derived key, purpose
+  `tool-operation-result`) / `failed` (definite tool failure; may run again) /
+  `uncertain`. The approval gate runs only for calls that will execute; a replay
+  asks no approval because nothing runs.
+* **On a later dispatch of the same key**: completed -> stored result returned,
+  tool not called; failed/pending -> runs again; executing within the call's
+  timeout + 5 s -> waits for it (concurrent duplicate or slow predecessor);
+  executing past that -> `repeatable` runs again, a call with a provider key is
+  re-sent with the same key, otherwise `Tool.reconcile()` checks the recorded
+  reference (browser action id, sandbox id) or target state (file contents for
+  `code_edit_file`); if it cannot tell, the row becomes `uncertain`.
+* **Uncertain** operations are never executed again automatically. The agent is
+  told the outcome is unknown, the run records an `operation_uncertain` decision
+  (and the step `uncertain_operations`), and the owner settles it with
+  `POST /api/v1/tool-operations/{id}/resolve` `{"outcome": "completed"|"not_executed"}`
+  (owner only, 404 for others, 409 unless uncertain, audited as
+  `tool_operation.resolved`). `GET /api/v1/tool-operations?status=&workflow_run_id=&execution_id=`
+  lists the owner's records (redacted argument summary, never the stored result).
+  Both routes require an interactive login (not on the API-key surface).
+* **Ambiguous failures**: a tool raises `ToolOutcomeUncertain` when it cannot know
+  whether its effect happened. `integration_call` does so for a write that was sent
+  but got no answer (`ConnectorHttpError.sent`); a timeout, cancellation or
+  unexpected error of an `external` call is also recorded as uncertain.
+* **Provider-native idempotency**: an integration manifest may declare
+  `idempotency_header` (e.g. `Idempotency-Key`; reserved and auth headers are
+  refused). Agent writes then carry the operation key in that header, and an
+  interrupted write is re-sent with it instead of being held uncertain.
+* **Lost result write**: if the effect happened but the result cannot be written
+  (three tries), the agent still gets the real result, the row stays `executing`,
+  and the next dispatch reconciles or marks it uncertain -- never "failed".
+* Frontend: goal run view shows `operations_replayed` / `operation_uncertain`
+  decisions and per-step counts.
+
+Limits: exactly-once is NOT guaranteed for arbitrary external systems. Without
+provider idempotency or a reconciliation path, an interrupted external call is
+at-most-once (held as uncertain, not repeated); a model that chooses different
+arguments on the re-run produces a different operation; `repeatable` calls may run
+twice after an interruption (by definition harmless). No UI yet for resolving
+uncertain operations (API only). Results are capped at 100 000 characters.
+Results are sealed under `APP_SECRET_KEY`'s rotation ring and re-encrypted by
+`python -m app.maintenance.rotate_secrets --apply` (target `tool_operations`); a
+result sealed under a key that has left the ring is unreadable (the replay then
+says so and still does not re-run the call). Records are kept for the life of
+their run / execution (deleted with it by FK cascade); there is no separate
+retention job.
 
 
 ## AI Research Lab (Phase 3)

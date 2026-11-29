@@ -1256,12 +1256,68 @@ Gates:
 Limitations:
 - A step interrupted mid-execution is still at-least-once: tool side effects it
   committed before the crash can repeat when it re-runs (now bounded and recorded).
-  Exactly-once would need per-tool idempotency keys.
+  Addressed for side-effecting tools by "Durable tool-level idempotency" below.
 - Goal-run history is the run row's `decisions` log, not chat `execution_events`
   (those are keyed to chat messages); goal runs have no SSE stream -- the UI polls.
 - The in-step tool approval gate (`WorkflowApprovalGate`) still waits inside the
   worker up to `APPROVAL_TIMEOUT_SECONDS`; only step-level checkpoints park.
 - Not deployed.
+
+## Durable tool-level idempotency (2026-11-29)
+
+Commit: see the commit that adds this section (`git log --grep "tool-level idempotency"`).
+Scope: the existing `ToolExecutor` path used by goal/workflow steps and chat
+executions; no second execution system. Migration `d4e6f8a0b2c3` (new table
+`tool_operations`; additive, no existing data touched).
+
+Implemented:
+- Ledger `app/tools/idempotency.py`: stable operation key
+  `sha256(v1|user|run-or-execution|step|tool|args digest|ordinal)`, fencing
+  attempt stored per row; states pending -> executing -> completed / failed /
+  uncertain, each a compare-and-set (`app/repositories/tool_operation_repository.py`).
+- Tool contract: `side_effect_for()` (none / repeatable / external),
+  `provider_idempotency()`, `reconcile()`, `ToolOutcomeUncertain`,
+  `record_operation_reference()`. Classified: memory_save, code_write_file,
+  code_run, non-sensitive browser (repeatable); code_edit_file,
+  integration_run_tool, integration writes, approval-needing browser batches
+  (external). Read-only tools are never recorded.
+- Recovery: completed -> stored (sealed) result replayed, no approval asked;
+  in-flight -> waited for; interrupted repeatable -> re-run; provider key ->
+  re-sent with the same key; else reconcile from reference/target state, else
+  `uncertain` (never repeated automatically).
+- Integrations: optional manifest `idempotency_header`; writes carry the key;
+  `safe_http` distinguishes not-sent from sent-without-answer.
+- Owner reconciliation API: `GET /api/v1/tool-operations`,
+  `POST /api/v1/tool-operations/{id}/resolve` (owner only, audited, interactive
+  login only). Run decisions `operations_replayed` / `operation_uncertain`,
+  rendered in the goal-run view. Sealed results added to `rotate_secrets`.
+
+Tests: `tests/integration/test_tool_idempotency.py` (31, real PostgreSQL):
+recovery replay, crash at 6 persistence boundaries, slow predecessor,
+4-way concurrent dispatch, lost result write (+ reconciliation), provider key,
+failed retry, uncertain from tool/timeout/cancel, approval (no re-approval on
+replay, denial records nothing), API resolve + IDOR, cross-user/run key scope,
+scope-mismatch fail-closed, read-only unaffected, key rotation, and 3 goal-run
+end-to-end tests through the real job/recovery path. Plus 4 integration-tool
+tests, 5 connector unit tests, migration round trip + gate. Mutation check: with
+the ledger disabled in the executor, 24 of 27 ledger tests fail.
+
+Gates:
+- 3.14 `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider`: 1931 passed, exit 0
+- 3.12 `scripts/ci_local_backend.sh`: 1891 passed, 40 skipped (Docker-CLI), exit 0
+- `cd frontend && npx vitest run`: 189 passed; `npx tsc --noEmit` exit 0; `npm run lint` 0 errors (14 pre-existing warnings)
+- Playwright, isolated stack :8110: goals-page, platform-pages, hydration-check: 4 passed
+
+Limitations (honest scope):
+- NOT exactly-once for arbitrary external systems. Without provider
+  idempotency or a reconciliation path an interrupted external call is
+  at-most-once: held `uncertain` until the owner resolves it.
+- `idempotency_header` is trusted as declared; the platform cannot verify the
+  service really deduplicates.
+- A re-run whose model picks different arguments is a different operation.
+- `repeatable` tools may run twice after an interruption (harmless by design).
+- No UI for resolving uncertain operations yet (API only); not in SDKs.
+- Not deployed; no live provider used.
 
 ## Commands to reproduce (all disposable / isolated)
 

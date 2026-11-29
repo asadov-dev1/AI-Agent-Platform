@@ -138,6 +138,10 @@ export interface WorkflowStepResult {
   status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled' | 'interrupted';
   skip_reason?: string;
   recoveries?: number;
+  /** Side-effecting tool calls answered from the idempotency ledger. */
+  replayed_operations?: number;
+  /** Tool operations whose outcome is unknown (see /api/v1/tool-operations). */
+  uncertain_operations?: number[];
   approval?: 'pending' | 'approved' | 'rejected';
   attempts?: number;
   iterations?: number;
@@ -167,7 +171,8 @@ export interface RunDecision {
     | 'resume' | 'resumed' | 'paused' | 'retry' | 'memory_saved'
     | 'routing' | 'model_fallback' | 'context_compressed' | 'verification'
     | 'recovered' | 'checkpoint' | 'step_retry' | 'cancelled' | 'job_ended' | 'plan_invalid'
-    | 'partial_completion' | 'step_awaiting_approval' | 'step_decided' | 'step_approved' | 'step_rejected';
+    | 'partial_completion' | 'step_awaiting_approval' | 'step_decided' | 'step_approved' | 'step_rejected'
+    | 'operations_replayed' | 'operation_uncertain';
   step?: string;
   agent_id?: string;
   reason?: string;

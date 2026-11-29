@@ -68,6 +68,10 @@ def read_state(settings: Settings, state: str) -> dict:
         raise ValidationAppError("Invalid or expired OAuth state") from exc
 
 
+
+class IntegrationOutcomeUnknown(ConflictError):
+    """A write was sent but no answer arrived: the service may have applied it."""
+
 class IntegrationService:
     def __init__(self, session: AsyncSession, settings: Settings | None = None):
         self._session = session
@@ -267,6 +271,7 @@ class IntegrationService:
     async def call(
         self, install_id: int, user_id: int, method: str, path: str, *,
         query: dict | None = None, body: object | None = None, project_id: int | None = None,
+        idempotency_key: str | None = None,
     ) -> dict:
         """One authenticated request to an installed integration, made BY
         THE PLATFORM through the hardened connector client. Credentials are
@@ -294,14 +299,24 @@ class IntegrationService:
             clean = {str(k)[:60]: str(v)[:300] for k, v in list(query.items())[:20]}
             url += "?" + urlencode(clean)
         headers = await self._auth_headers(install, content)
+        if idempotency_key and method != "GET" and content.get("idempotency_header"):
+            headers = {**headers, content["idempotency_header"]: idempotency_key}
         try:
             result = await safe_http.request(method, url, headers=headers, json_body=body)
         except safe_http.ConnectorHttpError as exc:
+            if exc.sent and method != "GET":
+                raise IntegrationOutcomeUnknown(str(exc)[:200]) from exc
             raise ConflictError(str(exc)[:200]) from exc
         await MarketplaceInstallService(self._session, self._settings).record_usage(
             listing, install.version_id, user_id, "integration_call"
         )
         return {"status": result.status, "body": result.body, "integration": listing.name}
+
+    async def idempotency_header(self, install_id: int, user_id: int) -> str | None:
+        """The header the user's installed integration deduplicates writes
+        by, as its manifest declares (None: no provider idempotency)."""
+        _install, _listing, content = await self._context(install_id, user_id)
+        return content.get("idempotency_header") or None
 
     async def health_check(self, install_id: int, user_id: int) -> dict:
         install, _, content = await self._context(install_id, user_id)

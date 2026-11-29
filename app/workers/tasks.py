@@ -67,6 +67,7 @@ from app.services.agent_catalog_service import AgentCatalogService
 from app.services.memory_service import MemoryService, format_memories_for_prompt
 from app.services.usage_service import UsageService
 from app.tools.base import ToolContext
+from app.tools.idempotency import OperationLedger, OperationScope
 from app.workers.approval_gate import ExecutionApprovalGate
 from app.tools.registry import ToolRegistry
 from app.workers.async_bridge import run_async
@@ -281,6 +282,14 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 conversation_id=message.conversation_id,
                 execution_id=message_id,
                 browser_scope=f"conv:{message.conversation_id}",
+                # Side-effecting tool calls are recorded durably under this
+                # execution and claim (recovery_count is the fencing token), so
+                # a Celery retry or a recovery re-run replays completed ones
+                # instead of repeating them (app/tools/idempotency.py).
+                operations=OperationLedger(
+                    OperationScope(user_id=owner_id, attempt=recovery_count, execution_id=message_id),
+                    "chat",
+                ),
             )
             if owner_id is not None
             else None

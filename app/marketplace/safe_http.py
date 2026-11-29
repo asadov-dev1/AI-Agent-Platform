@@ -13,7 +13,13 @@ _MAX_BYTES = 64 * 1024
 
 
 class ConnectorHttpError(Exception):
-    pass
+    """``sent`` is False only when the request certainly never reached the
+    service (refused URL/address, connection not established); otherwise the
+    service may have received and acted on it."""
+
+    def __init__(self, message: str, *, sent: bool = False):
+        super().__init__(message)
+        self.sent = sent
 
 
 @dataclass(frozen=True)
@@ -56,5 +62,7 @@ async def request(
                         del received[_MAX_BYTES:]
                         break
                 return HttpResult(response.status_code, bytes(received).decode("utf-8", errors="replace"))
-    except httpx.HTTPError as exc:
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         raise ConnectorHttpError("The service could not be reached") from exc
+    except httpx.HTTPError as exc:
+        raise ConnectorHttpError("The service did not answer the request", sent=True) from exc

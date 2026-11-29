@@ -16,7 +16,7 @@ from app.memory.types import SourceRef
 from app.repositories.knowledge_repository import KnowledgeRepository, normalize_name
 from app.services.knowledge_graph_service import KnowledgeGraphService
 from app.services.memory_service import MemoryService
-from app.tools.base import Tool, ToolContext, ToolExecutionError, ToolRiskLevel
+from app.tools.base import SideEffect, Tool, ToolContext, ToolExecutionError, ToolRiskLevel
 
 _MAX_LINES = 40
 
@@ -66,6 +66,8 @@ class MemorySearchTool(Tool):
 
 class MemorySaveTool(Tool):
     id = "memory_save"
+    # Saving the same fact again is deduplicated by MemoryService.save.
+    side_effect = SideEffect.repeatable
     description = (
         "Saves one durable fact, preference or decision to long-term memory so it is "
         "available in future conversations. Use only for information the user stated or "

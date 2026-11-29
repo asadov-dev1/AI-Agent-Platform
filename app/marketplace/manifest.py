@@ -107,10 +107,19 @@ class HealthCheck(_Strict):
     expected_status: list[int] = Field(default_factory=lambda: [200], min_length=1, max_length=10)
 
 
+_RESERVED_HEADERS = {"authorization", "host", "content-type", "content-length", "cookie", "user-agent",
+                     "transfer-encoding", "connection"}
+
+
 class IntegrationContent(_Strict):
     base_url: str = Field(max_length=300)
     auth: IntegrationAuth
     health_check: HealthCheck = Field(default_factory=HealthCheck)
+    # The request header the service deduplicates writes by (e.g.
+    # "Idempotency-Key"). When declared, agent writes (POST/PUT/PATCH/DELETE)
+    # carry a stable per-operation key in it, and an interrupted write is
+    # re-sent with the same key instead of being held as uncertain.
+    idempotency_header: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{1,40}$")
 
 
 def validate_public_https_url(url: str, what: str) -> str:
@@ -193,6 +202,11 @@ def validate_package(kind: str, content: dict, declared: list[str], min_platform
     elif kind == "integration":
         body = _parse(IntegrationContent, content)
         host = validate_public_https_url(body.base_url, "base_url")
+        if body.idempotency_header is not None and (
+            body.idempotency_header.lower() in _RESERVED_HEADERS
+            or body.idempotency_header.lower() == body.auth.header.lower()
+        ):
+            raise ValidationAppError("idempotency_header must not be a reserved or authentication header")
         if body.auth.type == "oauth2":
             if body.auth.oauth is None:
                 raise ValidationAppError("oauth2 auth requires an oauth block")
@@ -201,6 +215,9 @@ def validate_package(kind: str, content: dict, declared: list[str], min_platform
         elif body.auth.oauth is not None:
             raise ValidationAppError("oauth block is only valid for oauth2 auth")
         normalized = body.model_dump()
+        if normalized.get("idempotency_header") is None:
+            # Absent stays absent: existing packages normalise exactly as before.
+            normalized.pop("idempotency_header", None)
         derived = {f"network:{host}"}
         if body.auth.type != "none":
             derived.add("secret:credentials")
