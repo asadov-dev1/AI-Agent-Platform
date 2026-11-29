@@ -1,9 +1,17 @@
 """Real-PostgreSQL round trip of revision b3d5f7a9c1e4 (event retention).
 
-Runs the whole Alembic chain into a THROWAWAY database created next to the
-test database (``aiagent_migtest_<random>``), so neither ``aiagent_test``
-nor any live database is migrated. Skipped unless DATABASE_URL points at a
-database named ``aiagent_test`` (the isolated test setup and CI).
+Runs the whole Alembic chain into a DEDICATED scratch database next to the
+test database (``aiagent_migtest``), so neither ``aiagent_test`` nor any
+live database is migrated. Skipped unless DATABASE_URL points at a database
+named ``aiagent_test`` (the isolated test setup and CI).
+
+The scratch database is created once and never dropped: ``DROP DATABASE``
+forces a server-wide checkpoint, which on a shared server stalls for a long
+time. Instead every test starts and ends with a reset that drops every
+non-system schema (tables, enum types, the ``vector`` extension, the
+``alembic_version`` table) and recreates an empty ``public`` owned by
+``pg_database_owner`` -- the same state ``CREATE DATABASE`` gives from
+template1. A session advisory lock serializes concurrent runs on the server.
 
 Checks: upgrade creates the table, columns, constraints and partial
 indexes (valid, with the intended predicates); existing event rows are
@@ -15,7 +23,6 @@ import asyncio
 import os
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
 import pytest
@@ -63,14 +70,75 @@ def _sql(db: str, *statements: str):
     return asyncio.run(run())
 
 
+SCRATCH_DB = "aiagent_migtest"
+_LOCK_KEY = 0x6D696774  # "migt": serializes runs sharing one server
+
+
+def _reset_scratch(conn) -> None:
+    """Return the scratch database to a freshly created state."""
+    async def run():
+        assert (await conn.fetchval("SELECT current_database()")) == SCRATCH_DB
+        schemas = await conn.fetch(
+            "SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' "
+            "AND nspname <> 'information_schema'"
+        )
+        for row in schemas:
+            await conn.execute(f'DROP SCHEMA "{row["nspname"]}" CASCADE')
+        await conn.execute("CREATE SCHEMA public AUTHORIZATION pg_database_owner")
+        await conn.execute("GRANT USAGE ON SCHEMA public TO PUBLIC")
+        left = await conn.fetchval(
+            "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "        WHERE n.nspname = 'public') "
+            "     + (SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace "
+            "        WHERE n.nspname = 'public') "
+            "     + (SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql')"
+        )
+        assert left == 0, f"scratch reset left {left} objects"
+
+    return run()
+
+
 @pytest.fixture()
 def scratch_db():
-    name = f"aiagent_migtest_{uuid.uuid4().hex[:10]}"
-    _sql("aiagent_test", f'CREATE DATABASE "{name}"')
+    import asyncpg
+
+    async def setup():
+        admin = await asyncpg.connect(_plain("aiagent_test"))
+        try:
+            exists = await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", SCRATCH_DB)
+            if not exists:
+                try:
+                    await admin.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
+                except asyncpg.DuplicateDatabaseError:
+                    pass  # created by a concurrent run
+        finally:
+            await admin.close()
+        conn = await asyncpg.connect(_plain(SCRATCH_DB))
+        await conn.execute("SELECT pg_advisory_lock($1)", _LOCK_KEY)
+        await _reset_scratch(conn)  # also recovers from a run that died mid-test
+        return conn
+
+    async def teardown(conn):
+        try:
+            # A failed test can leave a connection holding locks; end it.
+            await conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = $1 AND pid <> pg_backend_pid() "
+                "AND wait_event IS DISTINCT FROM 'advisory'", SCRATCH_DB,  # spare queued runs
+            )
+            await _reset_scratch(conn)
+        finally:
+            await conn.close()  # releases the advisory lock
+
+    loop = asyncio.new_event_loop()  # one loop: the connection is bound to it
     try:
-        yield name
+        conn = loop.run_until_complete(setup())
+        try:
+            yield SCRATCH_DB
+        finally:
+            loop.run_until_complete(teardown(conn))
     finally:
-        _sql("aiagent_test", f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        loop.close()
 
 
 def _seed(db: str) -> None:

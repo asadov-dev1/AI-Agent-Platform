@@ -130,12 +130,70 @@ _TEST_TABLES = (
 )
 
 
+# Every table ``TRUNCATE ... CASCADE`` reaches from _TEST_TABLES (the
+# foreign-key closure) and the sequences RESTART IDENTITY restarts: the
+# sequences owned by a column of one of those tables (serial or identity).
+_CASCADE_SET_SQL = """
+WITH RECURSIVE closure(oid) AS (
+    SELECT c.oid FROM pg_class c
+    WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY(:names)
+    UNION
+    SELECT k.conrelid FROM pg_constraint k JOIN closure ON k.confrelid = closure.oid
+    WHERE k.contype = 'f'
+)
+SELECT
+    (SELECT array_agg(format('%I', c.relname)) FROM closure JOIN pg_class c USING (oid)) AS tables,
+    (SELECT array_agg(s.relname::text ORDER BY s.relname)
+       FROM pg_depend d JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+      WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+        AND d.deptype IN ('a', 'i') AND d.refobjid IN (SELECT oid FROM closure)) AS sequences
+"""
+_cascade_set: tuple[list[str], list[str]] | None = None
+
+
 async def _truncate_test_data() -> None:
+    """Leave every application table empty with identities restarted --
+    the state of ``TRUNCATE <_TEST_TABLES> RESTART IDENTITY CASCADE``.
+
+    That TRUNCATE gives every table and index in the cascade a new file,
+    and PostgreSQL fsyncs each rebuilt index: hundreds of fsyncs per call,
+    which on a busy disk cost seconds, and it runs before AND after every
+    test that commits. When the whole cascade set is already empty (always
+    true after the previous test cleaned up) the same end state is reached
+    by restarting the sequences alone, so the TRUNCATE is skipped. Rows in
+    any table of the set -- or a schema change -- take the TRUNCATE path
+    exactly as before.
+    """
+    global _cascade_set
     factory = get_session_factory()
     async with factory() as session:
-        await session.execute(
-            text(f"TRUNCATE {', '.join(_TEST_TABLES)} RESTART IDENTITY CASCADE")
-        )
+        if _cascade_set is None:
+            row = (await session.execute(text(_CASCADE_SET_SQL), {"names": list(_TEST_TABLES)})).one()
+            _cascade_set = (list(row.tables or []), list(row.sequences or []))
+        tables, sequences = _cascade_set
+        if len(tables) < len(_TEST_TABLES):  # a listed table is missing: let TRUNCATE report it
+            occupied = True
+        else:
+            occupied = (
+                await session.execute(
+                    text("SELECT " + " OR ".join(f"EXISTS (SELECT 1 FROM {t})" for t in tables))
+                )
+            ).scalar_one()
+        if occupied:
+            await session.execute(
+                text(f"TRUNCATE {', '.join(_TEST_TABLES)} RESTART IDENTITY CASCADE")
+            )
+        elif sequences:
+            # setval(seq, start, false): the next nextval() returns START,
+            # which is what RESTART IDENTITY does.
+            await session.execute(
+                text(
+                    "SELECT setval(s.oid, q.start_value, false) FROM pg_class s "
+                    "JOIN pg_sequences q ON q.schemaname = 'public' AND q.sequencename = s.relname "
+                    "WHERE s.relnamespace = 'public'::regnamespace AND s.relname = ANY(:seqs)"
+                ),
+                {"seqs": sequences},
+            )
         await session.commit()
 
 

@@ -1725,6 +1725,117 @@ All executed on the committed code (`9d05c75`; the backend is identical to `4f4f
   suite on aiagent_test (TRUNCATE deadlock). That full run was stopped and
   discarded; the gate below is a clean rerun.
 
+## Test-suite database cleanup and an approval-gate cancel defect (2026-11-29)
+
+No migration, no API change, no deployment, no host or live-data change.
+
+### Why full runs were slow -- measured, not assumed
+- The premise was checkpoints from the migration tests' `DROP DATABASE`.
+  That cost is real (below), but it was not what dominated. Sampling
+  `pg_stat_activity` during a full 3.14 run: 38 of 40 samples were the per-test
+  cleanup `TRUNCATE <43 tables> RESTART IDENTITY CASCADE` waiting on
+  `IO/DataFileImmediateSync`. Host `/proc/pressure/io`: `full avg10=78`.
+  `checkpoints_req` did not move during that run. TRUNCATE gives every table and
+  index in the cascade a new file, and PostgreSQL 16 fsyncs every rebuilt index.
+  `tests/conftest.py` runs it before AND after every test that commits.
+- Migration tests: each of the 3 created and dropped a database
+  (`aiagent_migtest_<random>`). Measured on the shared development server: every
+  `DROP DATABASE` requested a checkpoint (`checkpoints_req` 38 -> 41 over 3
+  create/drop pairs). The first pair took 8.3 s, later ones 0.16 s. The cost
+  depends on how much the whole server, live database included, has left unflushed.
+
+### Changes
+- `migration_tests/test_execution_event_archive_migration.py` (`scratch_db`,
+  shared by all three migration tests): one dedicated database `aiagent_migtest`,
+  created once if missing and never dropped. Every test starts AND ends with a
+  reset: drop every non-system schema (CASCADE: tables, enum types, the `vector`
+  extension, `alembic_version`), then recreate `public` owned by
+  `pg_database_owner` with `USAGE` for `PUBLIC`. That is the state
+  `CREATE DATABASE` gives from template1. The reset asserts it left nothing
+  behind. A session advisory lock serializes concurrent runs. Teardown ends
+  stray connections from a failed test, but not a run queued on the lock. The
+  whole Alembic chain still runs into an empty database, so the coverage is
+  unchanged. A schema per test was rejected: the tests' catalog queries filter
+  by table name only, `aiagent_test.public` holds the same tables, and the
+  migrations assume `public`.
+- `tests/conftest.py` `_truncate_test_data`: computes once the TRUNCATE's
+  foreign-key closure and the sequences it restarts. If every table in that
+  closure is already empty, it restarts those sequences with
+  `setval(seq, start_value, false)` and skips the TRUNCATE. That is the same end
+  state, with no new files and no fsync. If any table in the closure has rows,
+  the original TRUNCATE runs unchanged. The original TRUNCATE also runs if a
+  listed table is missing, so the error is reported as before. `DELETE` was
+  rejected because 7 tables have tombstone triggers on delete.
+- Defect fixed, `app/workers/approval_gate.py` and `app/workers/tasks.py`:
+  cancelling a chat execution while a tool approval is pending expires the
+  approval. The gate reported that as "no answer in time". The worker then
+  appended `approval_resolved` and `tool_failed` AFTER `execution_cancelled`
+  and ran one more model round for the stopped run, before its guarded final
+  write discarded the result. `ExecutionApprovalGate` now takes the claim's
+  `recovery_count` and calls `ExecutionProgress.assert_owned` when the wait
+  ends. A cancelled or re-queued attempt then stops with `ExecutionLeaseLost`
+  and writes nothing. This is the same fence `ToolCallRecorder.started` and
+  `ReplyStreamRecorder` already use. Found because
+  `test_another_user_cannot_decide_and_cancel_while_waiting_sends_nothing`
+  failed 4 of 6 times on a lightly loaded host. It passed 12 of 12 after the fix.
+- Also committed: the earlier uncommitted work on agent sandbox and integration
+  tools. `code_run`/`integration_run_tool` stop a sandbox run their waiter
+  abandoned (`stop_sandbox`, `await_sandbox`). `code_run` gets an execution
+  timeout that covers its wait. `.git` files are excluded from code
+  workspaces. The conversation organization subquery is explicitly correlated,
+  with a regression test. `tests/integration/test_agent_sandbox_integration_tools.py`
+  covers 14 scenarios through the real agent loop. This resolves the
+  "NOT DONE" limitation in the previous section, within that file's stated
+  doubles: scripted LLM, scripted `docker` CLI, faked `safe_http`.
+
+### Evidence (development host, 2026-11-29)
+- Migration tests, 3.14: `pytest migration_tests`: 12 passed in 15.6 s, exit 0.
+  `checkpoints_req` 38 -> 38.
+- Recovery: (1) a leftover full head schema plus a stray schema (104 tables)
+  was reset, and the test passed with 0 objects left behind. (2) An injected
+  failure, with another connection holding `ACCESS EXCLUSIVE` on `executions`,
+  left 0 objects and 0 connections behind. (3) Databases on the server before
+  and after: `aiagent`, `aiagent_e2e`, `aiagent_test`, plus the new
+  `aiagent_migtest`. Nothing else was touched.
+- Cleanup equivalence: after a committing subset (39 passed), no table had live
+  rows, 87 sequences were restarted, and only `billing_plans_id_seq` (seeded
+  reference data outside the TRUNCATE closure, which the old cleanup did not
+  touch either) was advanced.
+- Gate regression tests (`tests/integration/test_tool_approvals.py`): cancel
+  during the wait -> `ExecutionLeaseLost`, no `approval_resolved`. With the
+  fence removed, this test fails (`DID NOT RAISE`). An owned execution still
+  resolves (`(True, "approved")`). File: 7 passed. Related suites
+  (sandbox/integration agent tools, tool and workflow approvals, agent tool
+  execution, tool/task/key idempotency, uncertain operations): 105 passed.
+- Full 3.14 with the new cleanup, before the gate fix: 2013 passed in 1182.8 s,
+  exit 0, `checkpoints_req` 41 -> 41. The comparable run with the old cleanup
+  was stopped unfinished at 1360.8 s. Both ran while a 3.12 run was loading the
+  same disk, so the wall times are not a clean A/B. The `TRUNCATE` waits
+  disappeared from the samples, and IO pressure fell from 78-82 to about 15.
+- An orphaned 3.12 run (old fixture, old cleanup; its wrapper script had been
+  killed) was left to finish and its output captured: 1 failed (the gate
+  defect above), 1972 passed, 40 skipped, 2875 s.
+- Final gates on the committed tree (file hashes checked unchanged across both runs):
+  - 3.14 `. scripts/testenv.sh && .venv/bin/python -m pytest tests migration_tests -q -p no:cacheprovider -rs`:
+    2015 passed in 1601.5 s, exit 0, `checkpoints_req` 41 -> 41.
+  - 3.12 `scripts/ci_local_backend.sh HEAD` (Python 3.12.15): ruff E9/F63/F7,
+    workflow consistency, shell parse, migration safety gate, and migrations
+    upgrade / check / downgrade -4 / upgrade all exit 0. Tests: 1975 passed,
+    40 skipped (the same Node SDK / Docker-image / systemd skips as before),
+    0 failed. SDK/CLI/MCP: 38 passed. Script exit 0, 1537 s.
+  - The two gates ran at the same time on one disk, so the wall times include
+    that contention.
+
+### Limitations
+- The cleanup shortcut helps only when the cascade set is empty. The "after"
+  cleanup of a test that committed rows still pays the full TRUNCATE.
+- Full-suite wall time on this host is still dominated by test work and disk
+  contention. The historical ~110 s figure does not hold for the current
+  ~2000-test suite.
+- `aiagent_migtest` persists on the development server (empty between tests).
+  CI creates it inside its throwaway service container.
+- Real browsers, providers, containers and integrations were not used.
+
 ## Commands to reproduce (all disposable / isolated)
 
 ```bash
