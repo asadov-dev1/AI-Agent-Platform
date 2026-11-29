@@ -1205,7 +1205,7 @@ Limitations:
 
 ## Planning and goal execution reliability (2026-11-29)
 
-Scope: the existing goal-run / workflow-run executor
+Commit: `387d302`. Scope: the existing goal-run / workflow-run executor
 (`app/workers/job_handlers/workflow_run.py`); no new orchestration system, no
 migration (state in existing `workflow_runs` JSONB columns and `tool_approvals`).
 
