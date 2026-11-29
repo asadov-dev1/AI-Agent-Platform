@@ -1480,7 +1480,7 @@ in the test tooling.
 
 ## Long-term memory retrieval quality (2026-11-29)
 
-Commit: `__COMMIT__`. Improves the existing Phase 5 memory system in place
+Commit: `978cadf`. Improves the existing Phase 5 memory system in place
 (no new store, no migration, no API/SDK schema change; `MemoryHit` unchanged).
 Details and metrics: `docs/MEMORY_RETRIEVAL_EVALUATION.md`.
 
