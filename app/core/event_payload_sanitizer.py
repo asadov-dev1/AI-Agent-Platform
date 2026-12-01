@@ -233,6 +233,7 @@ def _configured_secret_literals() -> tuple[str, ...]:
     return _secret_literals(
         *settings.secret_key_ring(),
         settings.openrouter_api_key,
+        settings.groq_api_key,
         settings.database_url,
         settings.redis_url,
         settings.celery_broker_url,

@@ -50,6 +50,8 @@ def build_critic_client(settings: Settings) -> LLMClient | None:
         update={
             "openrouter_api_key": settings.goal_critic_api_key,
             "openrouter_base_url": settings.goal_critic_base_url,
+            # Every critic call goes to the critic's endpoint.
+            "groq_api_key": "",
             # The primary provider's fallback chain names models this
             # endpoint may not serve.
             "model_fallbacks": "{}",

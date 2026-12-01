@@ -86,6 +86,7 @@ def routed(monkeypatch):
     monkeypatch.setattr(s, "model_for_high_complexity", "strong")
     monkeypatch.setattr(s, "openrouter_model", "mid")
     monkeypatch.setattr(s, "allowed_models_extra", "")
+    monkeypatch.setattr(s, "groq_api_key", "")
     monkeypatch.setattr(
         s, "model_pricing",
         '{"cheap": {"input_per_token": 0.000001, "output_per_token": 0.000001},'
@@ -100,6 +101,7 @@ def test_single_model_is_not_routed(monkeypatch):
     for field in ("model_for_low_complexity", "model_for_medium_complexity", "model_for_high_complexity", "openrouter_model"):
         monkeypatch.setattr(s, field, "only")
     monkeypatch.setattr(s, "allowed_models_extra", "")
+    monkeypatch.setattr(s, "groq_api_key", "")
     decision = AdaptiveModelRouter(s).choose(task_type="coding")
     assert decision.model == "only" and not decision.routed
 

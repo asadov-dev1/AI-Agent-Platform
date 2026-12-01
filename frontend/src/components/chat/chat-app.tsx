@@ -24,6 +24,8 @@ import type { FileItem } from '@/types/platform';
 import { listExecutionEvents } from '@/lib/api/executions';
 import type { ConversationItem, MessageItem, ExecutionEventItem, ProjectItem, SandboxItem, SandboxEventItem } from '@/types/api';
 
+const PROVIDER_LABELS: Record<string, string> = { openrouter: 'OpenRouter', groq: 'Groq' };
+
 function mergeConversationList(existing: ConversationItem[], incoming: ConversationItem[]): ConversationItem[] {
   const next = new Map<number, ConversationItem>();
   for (const item of [...existing, ...incoming]) { next.set(item.id, item); }
@@ -182,7 +184,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   // One stable element each: swapping in a separate "Loading…" select remounted it (flicker, lost focus).
   const getModelDisplayName = useCallback((id: string) => { const m = models.find(m => m.model_id === id); return m?.display_name ?? id; }, [models]);
   const getAgentDisplayName = useCallback((id: string) => { const a = agents.find(a => a.agent_id === id); return a?.display_name ?? id; }, [agents]);
-  const modelSelect = <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading models…' : activeProject?.default_model ? `Project default (${getModelDisplayName(activeProject.default_model)})` : 'Auto model'}</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
+  const modelSelect = <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading models…' : activeProject?.default_model ? `Project default (${getModelDisplayName(activeProject.default_model)})` : 'Auto model'}</option>{Array.from(new Set(models.map(m => m.provider ?? 'openrouter'))).map(provider => <optgroup key={provider} label={PROVIDER_LABELS[provider] ?? provider}>{models.filter(m => (m.provider ?? 'openrouter') === provider).map(m => <option key={m.model_id} value={m.model_id} title={m.input_per_token_usd == null ? 'Pricing not configured' : undefined}>{m.display_name}</option>)}</optgroup>)}</select>;
 
   const agentSelect = <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading agents…' : activeProject?.default_agent_id ? `Project default (${getAgentDisplayName(activeProject.default_agent_id)})` : 'Any agent'}</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
 

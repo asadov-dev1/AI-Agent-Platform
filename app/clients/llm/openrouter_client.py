@@ -42,6 +42,10 @@ class _StreamAssembler:
         """Folds one parsed chunk in; returns its answer-text fragment."""
         if not isinstance(chunk, dict):
             raise ProviderError("LLM provider returned a malformed stream chunk")
+        x_groq = chunk.get("x_groq")
+        if isinstance(x_groq, dict) and isinstance(x_groq.get("usage"), dict):
+            # Groq reports streaming token usage under x_groq.usage.
+            self.usage = x_groq["usage"]
         if chunk.get("error"):
             # OpenRouter reports a failure that happens after the 200
             # status line (upstream error mid-generation) as a chunk.
@@ -105,8 +109,15 @@ class _StreamAssembler:
         return data
 
 
+GROQ_PREFIX = "groq/"
+
+
 class OpenRouterClient:
-    """LLMClient implementation backed by OpenRouter's chat completions API."""
+    """LLMClient implementation for OpenAI-compatible chat completions.
+
+    Calls go to OpenRouter, except a model id "groq/<name>" which goes to
+    Groq (as "<name>", with the Groq key) when a Groq key is configured.
+    Each provider has its own circuit breaker and metric label."""
 
     # Accepts ``on_text`` (see LLMClient in app/clients/llm/base.py).
     supports_streaming = True
@@ -119,23 +130,48 @@ class OpenRouterClient:
         self._model = settings.openrouter_model
         self._base_url = settings.openrouter_base_url
         self._timeout = settings.llm_request_timeout_seconds
-        self._breaker = get_breaker(
-            "openrouter", settings.circuit_failure_threshold, settings.circuit_reset_timeout_seconds
-        )
+        self._breakers = {
+            "openrouter": get_breaker(
+                "openrouter", settings.circuit_failure_threshold, settings.circuit_reset_timeout_seconds
+            ),
+            "groq": get_breaker(
+                "groq", settings.circuit_failure_threshold, settings.circuit_reset_timeout_seconds
+            ),
+        }
+        self._groq_api_key = settings.groq_api_key
+        self._groq_base_url = settings.groq_base_url
         self._total_timeout = (
             total_timeout_seconds
             if total_timeout_seconds is not None
             else settings.llm_request_total_timeout_seconds
         )
 
+    def _route(self, payload: dict) -> tuple[str, str, str, dict]:
+        """(provider, url, api_key, payload) for this call's model."""
+        model = payload.get("model") or ""
+        if model.startswith(GROQ_PREFIX):
+            if not self._groq_api_key:
+                error = ProviderError("Model provider is not configured")
+                error.upstream_status = 400
+                raise error
+            return (
+                "groq",
+                self._groq_base_url,
+                self._groq_api_key,
+                {**payload, "model": model[len(GROQ_PREFIX):]},
+            )
+        return "openrouter", self._base_url, self._api_key, payload
+
     async def _call(self, payload: dict, on_text: TextStream | None = None) -> dict:
         """Breaker + metrics around one provider call. Only failures that say
         the PROVIDER is unhealthy (timeout, network, 5xx, malformed) trip the
         circuit; 429 and 4xx are about the request/quota, not provider health."""
+        provider = self._route(payload)[0]
+        breaker = self._breakers[provider]
         try:
-            self._breaker.before_call()
+            breaker.before_call()
         except CircuitOpenError as exc:
-            PROVIDER_REQUESTS.labels("openrouter", "circuit_open").inc()
+            PROVIDER_REQUESTS.labels(provider, "circuit_open").inc()
             raise ProviderCircuitOpenError(
                 f"LLM provider is temporarily unavailable (retry in {int(exc.retry_after) + 1}s)"
             ) from exc
@@ -146,18 +182,18 @@ class OpenRouterClient:
             else:
                 data = await self._stream(payload, on_text)
         except ProviderRateLimitError:
-            self._breaker.record_success()  # reachable and answering
-            PROVIDER_REQUESTS.labels("openrouter", "rate_limited").inc()
+            breaker.record_success()  # reachable and answering
+            PROVIDER_REQUESTS.labels(provider, "rate_limited").inc()
             raise
         except ProviderError as exc:
             status = getattr(exc, "upstream_status", None)
             if status is not None and 400 <= status < 500:
-                self._breaker.record_success()
-                PROVIDER_REQUESTS.labels("openrouter", "client_error").inc()
+                breaker.record_success()
+                PROVIDER_REQUESTS.labels(provider, "client_error").inc()
             else:
-                self._breaker.record_failure()
+                breaker.record_failure()
                 PROVIDER_REQUESTS.labels(
-                    "openrouter", "timeout" if isinstance(exc, ProviderTimeoutError) else "error"
+                    provider, "timeout" if isinstance(exc, ProviderTimeoutError) else "error"
                 ).inc()
             raise
         except Exception:
@@ -166,15 +202,16 @@ class OpenRouterClient:
             # after the provider answered 200. Count the provider as
             # healthy so a half-open probe is not left unresolved.
             if on_text is not None:
-                self._breaker.record_success()
+                breaker.record_success()
             raise
         finally:
-            PROVIDER_LATENCY.labels("openrouter").observe(time.perf_counter() - started)
-        self._breaker.record_success()
-        PROVIDER_REQUESTS.labels("openrouter", "ok").inc()
+            PROVIDER_LATENCY.labels(provider).observe(time.perf_counter() - started)
+        breaker.record_success()
+        PROVIDER_REQUESTS.labels(provider, "ok").inc()
         return data
 
     async def _post(self, payload: dict) -> dict:
+        provider, url, api_key, payload = self._route(payload)
         # Two distinct bounds. ``self._timeout`` is httpx's PER-OPERATION
         # timeout (connect / each read / each write): a provider that keeps
         # trickling bytes resets it on every chunk and can hold the request
@@ -187,30 +224,30 @@ class OpenRouterClient:
             async with asyncio.timeout(self._total_timeout):
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
                     response = await client.post(
-                        self._base_url,
-                        headers=inject_headers({"Authorization": f"Bearer {self._api_key}"}),
+                        url,
+                        headers=inject_headers({"Authorization": f"Bearer {api_key}"}),
                         json=payload,
                     )
         except TimeoutError as exc:
             logger.warning(
-                "openrouter_total_deadline_exceeded",
-                extra={"deadline_seconds": self._total_timeout},
+                "llm_provider_total_deadline_exceeded",
+                extra={"deadline_seconds": self._total_timeout, "provider": provider},
             )
             raise ProviderTimeoutError(
                 "LLM provider request exceeded its total deadline"
             ) from exc
         except httpx.TimeoutException as exc:
-            logger.warning("openrouter_timeout")
+            logger.warning("llm_provider_timeout")
             raise ProviderTimeoutError("LLM provider request timed out") from exc
         except httpx.HTTPError as exc:
-            logger.warning("openrouter_network_error", exc_info=True)
+            logger.warning("llm_provider_network_error", exc_info=True)
             raise ProviderError("LLM provider network error") from exc
 
         if response.status_code == 429:
             raise ProviderRateLimitError("LLM provider rate limit exceeded")
 
         if response.status_code >= 400:
-            logger.warning("openrouter_error_status", extra={"status": response.status_code})
+            logger.warning("llm_provider_error_status", extra={"status": response.status_code, "provider": provider})
             error = ProviderError(f"LLM provider returned status {response.status_code}")
             error.upstream_status = response.status_code
             raise error
@@ -232,6 +269,7 @@ class OpenRouterClient:
         ``on_text`` (e.g. the worker learning its execution was
         cancelled) are not provider failures and propagate unchanged.
         """
+        provider, url, api_key, payload = self._route(payload)
         body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
         assembler = _StreamAssembler()
         started = time.perf_counter()
@@ -242,15 +280,15 @@ class OpenRouterClient:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
                     async with client.stream(
                         "POST",
-                        self._base_url,
-                        headers=inject_headers({"Authorization": f"Bearer {self._api_key}"}),
+                        url,
+                        headers=inject_headers({"Authorization": f"Bearer {api_key}"}),
                         json=body,
                     ) as response:
                         if response.status_code == 429:
                             raise ProviderRateLimitError("LLM provider rate limit exceeded")
                         if response.status_code >= 400:
                             logger.warning(
-                                "openrouter_error_status", extra={"status": response.status_code}
+                                "llm_provider_error_status", extra={"status": response.status_code, "provider": provider}
                             )
                             error = ProviderError(
                                 f"LLM provider returned status {response.status_code}"
@@ -279,7 +317,7 @@ class OpenRouterClient:
                             if text:
                                 if first_text:
                                     first_text = False
-                                    PROVIDER_TTFT.labels("openrouter").observe(
+                                    PROVIDER_TTFT.labels(provider).observe(
                                         time.perf_counter() - started
                                     )
                                 await on_text.delta(text)
@@ -287,17 +325,17 @@ class OpenRouterClient:
             if not deadline.expired():
                 raise  # not our deadline: e.g. raised by on_text
             logger.warning(
-                "openrouter_total_deadline_exceeded",
-                extra={"deadline_seconds": self._total_timeout},
+                "llm_provider_total_deadline_exceeded",
+                extra={"deadline_seconds": self._total_timeout, "provider": provider},
             )
             raise ProviderTimeoutError(
                 "LLM provider request exceeded its total deadline"
             ) from exc
         except httpx.TimeoutException as exc:
-            logger.warning("openrouter_timeout")
+            logger.warning("llm_provider_timeout")
             raise ProviderTimeoutError("LLM provider request timed out") from exc
         except httpx.HTTPError as exc:
-            logger.warning("openrouter_network_error", exc_info=True)
+            logger.warning("llm_provider_network_error", exc_info=True)
             raise ProviderError("LLM provider network error") from exc
 
         if not (done or assembler.finished):

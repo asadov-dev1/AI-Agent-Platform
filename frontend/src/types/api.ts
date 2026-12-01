@@ -53,6 +53,9 @@ export interface AuthTokens {
 export interface ModelCatalogEntry {
   model_id: string;
   display_name: string;
+  provider?: 'openrouter' | 'groq' | string;
+  input_per_token_usd?: string | null;
+  output_per_token_usd?: string | null;
 }
 
 export interface AgentCatalogEntry {

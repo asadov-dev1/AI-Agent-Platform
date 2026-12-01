@@ -67,6 +67,15 @@ class Settings(BaseSettings):
     openrouter_api_key: str
     openrouter_model: str = "deepseek/deepseek-chat"
     openrouter_base_url: str = "https://openrouter.ai/api/v1/chat/completions"
+    # Groq (OpenAI-compatible). Served through the same LLMClient
+    # (OpenRouterClient dispatches by model id): a model id "groq/<name>"
+    # is sent to GROQ_BASE_URL as "<name>" with GROQ_API_KEY. GROQ_MODELS
+    # (comma-separated Groq model names) join the selectable allow-list
+    # only when GROQ_API_KEY is set. Groq models have no built-in price:
+    # unless listed in MODEL_PRICING they are recorded as unpriced.
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1/chat/completions"
+    groq_models: str = "llama-3.3-70b-versatile,llama-3.1-8b-instant"
     # PER-OPERATION network timeout (connect / each read / each write).
     # It does NOT bound a whole request: a provider that keeps trickling
     # bytes (OpenRouter sends keep-alive whitespace while a model is
@@ -868,6 +877,13 @@ class Settings(BaseSettings):
     @property
     def resolved_embedding_api_key(self) -> str:
         return self.embedding_api_key or self.openrouter_api_key
+
+    @property
+    def groq_model_ids(self) -> list[str]:
+        """Selectable Groq model ids ("groq/<name>"); empty without a key."""
+        if not self.groq_api_key:
+            return []
+        return [f"groq/{m.strip()}" for m in self.groq_models.split(",") if m.strip()]
 
 
 _PRICING_KEYS = ("input_per_token", "output_per_token")

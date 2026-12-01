@@ -48,6 +48,7 @@ async def test_catalog_models_returns_safe_fields_only(client):
         assert set(model.keys()) == {
             "model_id",
             "display_name",
+            "provider",
             "tiers",
             "is_default",
             "input_per_token_usd",
@@ -59,7 +60,8 @@ async def test_catalog_models_returns_safe_fields_only(client):
 
     # Verify internal fields are NOT exposed
     for model in models:
-        assert "provider" not in model
+        # Only the provider NAME is exposed (no URL, key or routing internals).
+        assert model["provider"] in {"openrouter", "groq"}
         assert "tier" not in model
         assert "capabilities" not in model
         assert "context_window" not in model

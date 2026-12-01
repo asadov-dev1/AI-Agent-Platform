@@ -263,3 +263,69 @@ async def test_agent_streams_only_with_a_streaming_capable_client():
     agent = BaseAgent(inner, reply_stream=Recorder())
     text, _ = await agent.respond(MESSAGES)  # must not pass on_text to a non-streaming client
     assert text == "plain"
+
+
+# --- Groq provider dispatch ------------------------------------------------
+
+def _groq_settings():
+    return get_settings().model_copy(update={"groq_api_key": "gsk-test-key"})
+
+
+async def test_groq_model_goes_to_groq_with_groq_key_and_bare_model():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "hi"}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+        })
+
+    settings = _groq_settings()
+    with patch("httpx.AsyncClient", return_value=_client(handler)):
+        text, usage = await OpenRouterClient(settings).complete(
+            MESSAGES, model="groq/llama-3.3-70b-versatile"
+        )
+    assert text == "hi" and usage.total_tokens == 3
+    assert seen["url"] == settings.groq_base_url
+    assert seen["auth"] == "Bearer gsk-test-key"
+    assert seen["body"]["model"] == "llama-3.3-70b-versatile"
+
+
+async def test_groq_streaming_reads_x_groq_usage():
+    chunks = [
+        _text_chunk("he"),
+        {"choices": [{"index": 0, "delta": {"content": "y"}, "finish_reason": "stop"}],
+         "x_groq": {"usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}}},
+    ]
+    sink = Recorder()
+    with patch("httpx.AsyncClient", return_value=_client(lambda r: httpx.Response(200, content=_sse(*chunks)))):
+        text, usage = await OpenRouterClient(_groq_settings()).complete(
+            MESSAGES, model="groq/llama-3.1-8b-instant", on_text=sink
+        )
+    assert text == "hey" and usage.total_tokens == 6
+    assert sink.log == ["begin", "he", "y", "end"]
+
+
+async def test_groq_model_without_key_is_a_client_error_and_never_sent():
+    def handler(request):  # pragma: no cover - must not be called
+        raise AssertionError("request sent")
+
+    settings = get_settings().model_copy(update={"groq_api_key": ""})
+    with patch("httpx.AsyncClient", return_value=_client(handler)):
+        with pytest.raises(ProviderError) as info:
+            await OpenRouterClient(settings).complete(MESSAGES, model="groq/llama-3.1-8b-instant")
+    assert info.value.upstream_status == 400
+
+
+def test_groq_models_selectable_only_with_key():
+    from app.agents.model_router import ModelRouter
+
+    with_key = ModelRouter(_groq_settings())
+    assert with_key.is_allowed_model("groq/llama-3.3-70b-versatile")
+    entry = next(e for e in with_key.catalog() if e["model_id"] == "groq/llama-3.3-70b-versatile")
+    assert entry["provider"] == "groq" and entry["input_per_token_usd"] is None
+    without = ModelRouter(get_settings().model_copy(update={"groq_api_key": ""}))
+    assert not without.is_allowed_model("groq/llama-3.3-70b-versatile")

@@ -28,7 +28,9 @@ class ModelRouter:
         }
         self._default = settings.openrouter_model
         extra = {m.strip() for m in settings.allowed_models_extra.split(",") if m.strip()}
-        self._allowed_models = set(self._by_complexity.values()) | {self._default} | extra
+        self._allowed_models = (
+            set(self._by_complexity.values()) | {self._default} | extra | set(settings.groq_model_ids)
+        )
         self._settings = settings
 
     def catalog(self) -> list[dict]:
@@ -42,6 +44,7 @@ class ModelRouter:
             entries.append(
                 {
                     "model_id": model_id,
+                    "provider": "groq" if model_id.startswith("groq/") else "openrouter",
                     "tiers": [
                         level.value
                         for level, tier_model in self._by_complexity.items()

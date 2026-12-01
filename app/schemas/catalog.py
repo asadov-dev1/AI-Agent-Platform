@@ -4,6 +4,7 @@ from pydantic import BaseModel
 class ModelCatalogEntry(BaseModel):
     model_id: str
     display_name: str
+    provider: str = "openrouter"
     tiers: list[str] = []
     is_default: bool = False
     input_per_token_usd: str | None = None
