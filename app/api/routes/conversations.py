@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
@@ -13,7 +13,12 @@ from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
 from app.repositories.workspace_repository import ProjectRepository
 from app.schemas.chat import MessageResponse
-from app.schemas.conversations import ConversationCreateRequest, ConversationResponse
+from app.schemas.conversations import (
+    ConversationCreateRequest,
+    ConversationResponse,
+    ConversationUpdateRequest,
+)
+from app.services.audit_service import AuditService
 from app.services.conversation_service import ConversationService
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
@@ -77,6 +82,57 @@ async def list_conversations(
             current_user.id, before_id=before_id, limit=limit
         )
     return [ConversationResponse.model_validate(c) for c in conversations]
+
+
+@router.patch("/{conversation_id}", response_model=ConversationResponse)
+async def rename_conversation(
+    conversation_id: ConversationIdPath,
+    payload: ConversationUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("conversation_create", _settings.rate_limit_conversation_create_per_minute)
+    ),
+) -> ConversationResponse:
+    service = _service(session)
+    existing = await service.get_owned_conversation(conversation_id, current_user.id)
+    if existing.project_id is not None:
+        await OrganizationPolicyService(session).ensure_can_write(
+            current_user.id, existing.project_id
+        )
+    conversation = await service.rename_conversation(
+        conversation_id, current_user.id, payload.title
+    )
+    await session.commit()
+    return ConversationResponse.model_validate(conversation)
+
+
+@router.delete("/{conversation_id}", status_code=204)
+async def delete_conversation(
+    conversation_id: ConversationIdPath,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("conversation_create", _settings.rate_limit_conversation_create_per_minute)
+    ),
+) -> Response:
+    service = _service(session)
+    existing = await service.get_owned_conversation(conversation_id, current_user.id)
+    if existing.project_id is not None:
+        await OrganizationPolicyService(session).ensure_can_write(
+            current_user.id, existing.project_id
+        )
+    await service.delete_conversation(conversation_id, current_user.id)
+    await AuditService(session).record(
+        "conversation.deleted",
+        actor_user_id=current_user.id,
+        resource_type="conversation",
+        resource_id=conversation_id,
+        request=request,
+    )
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.get("/{conversation_id}/messages", response_model=list[MessageResponse])

@@ -32,10 +32,10 @@ class UsageRecord(Base):
     # What conversation/message this usage is tied to. message_id is
     # unique: the worker records usage exactly once per completed message.
     conversation_id: Mapped[int | None] = mapped_column(
-        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=True, index=True
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
     message_id: Mapped[int | None] = mapped_column(
-        ForeignKey("messages.id", ondelete="CASCADE"), nullable=True, index=True, unique=True
+        ForeignKey("messages.id", ondelete="SET NULL"), nullable=True, index=True, unique=True
     )
 
     # Which model was used

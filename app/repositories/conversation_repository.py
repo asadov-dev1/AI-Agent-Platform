@@ -1,7 +1,7 @@
-from sqlalchemy import or_, select
+from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.conversations.models import Conversation
+from app.domain.conversations.models import Conversation, Execution
 from app.domain.workspaces.models import Project, Workspace
 from app.repositories.org_scope import org_visible
 
@@ -46,6 +46,45 @@ class ConversationRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def lock_owned(self, conversation_id: int, user_id: int) -> Conversation | None:
+        """Like get_owned, but takes a row lock (FOR UPDATE) so a concurrent
+        message insert (whose FK check needs FOR KEY SHARE on this row)
+        waits until the caller's transaction ends."""
+        result = await self._session.execute(
+            select(Conversation)
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.user_id == user_id,
+                _tenant_visible(user_id),
+            )
+            .with_for_update(of=Conversation)
+        )
+        return result.scalar_one_or_none()
+
+    async def has_open_execution(self, conversation_id: int) -> bool:
+        result = await self._session.execute(
+            select(
+                exists().where(
+                    Execution.conversation_id == conversation_id,
+                    Execution.status.in_(("pending", "running")),
+                )
+            )
+        )
+        return bool(result.scalar())
+
+    async def set_title(self, conversation: Conversation, title: str | None) -> Conversation:
+        conversation.title = title
+        await self._session.flush()
+        return conversation
+
+    async def delete(self, conversation_id: int) -> None:
+        """Deletes the conversation; messages, executions and their events
+        go with it through ON DELETE CASCADE. usage_records keep their rows
+        (FK SET NULL) so quota and billing totals are unchanged."""
+        await self._session.execute(
+            delete(Conversation).where(Conversation.id == conversation_id)
+        )
 
     async def list_page_for_user(
         self, user_id: int, before_id: int | None, limit: int

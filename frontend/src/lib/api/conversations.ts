@@ -38,3 +38,13 @@ export async function createConversation(request: AuthenticatedRequest, payload:
     json: { title: payload.title },
   });
 }
+export async function renameConversation(request: AuthenticatedRequest, conversationId: number, title: string | null): Promise<ConversationItem> {
+  return request<ConversationItem>(`/api/v1/conversations/${conversationId}`, {
+    method: 'PATCH',
+    json: { title },
+  });
+}
+
+export async function deleteConversation(request: AuthenticatedRequest, conversationId: number): Promise<void> {
+  await request<unknown>(`/api/v1/conversations/${conversationId}`, { method: 'DELETE' });
+}

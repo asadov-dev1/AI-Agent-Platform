@@ -1769,3 +1769,8 @@ body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-ins
 /* Installed PWA / native shells: keep the composer clear of the home indicator. */
 .composer-panel { padding-bottom: max(1.35rem, calc(0.75rem + env(safe-area-inset-bottom))); }
 @media (display-mode: standalone) { .skip-link { top: calc(0.5rem + env(safe-area-inset-top)); } }
+
+.conversation-row-wrap { display: flex; flex-direction: column; }
+.conversation-row-actions { display: flex; gap: 0.25rem; justify-content: flex-end; padding: 0 0.5rem 0.25rem; }
+.conversation-row-actions .button-quiet { font-size: 0.75rem; padding: 0.125rem 0.5rem; }
+.conversation-row-editing { display: flex; flex-direction: column; gap: 0.375rem; }

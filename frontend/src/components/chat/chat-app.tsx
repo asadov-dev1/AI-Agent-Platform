@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 
 import { AppShell } from '@/components/layout/app-shell';
 import { useAuth } from '@/components/providers/auth-provider';
-import { createConversation, listConversations } from '@/lib/api/conversations';
+import { createConversation, deleteConversation, listConversations, renameConversation } from '@/lib/api/conversations';
 import { listMessages, sendMessage } from '@/lib/api/messages';
 import { subscribeToMessageStream } from '@/lib/sse/message-stream';
 import { mergeStreamingReplies, type StreamingReply } from '@/lib/sse/reply-stream';
@@ -47,6 +47,10 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const { selectedProjectId } = useWorkspaceProject();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [editingConversationId, setEditingConversationId] = useState<number | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [conversationActionBusy, setConversationActionBusy] = useState<number | null>(null);
+  const [conversationActionError, setConversationActionError] = useState<string | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<number | null>(initialConversationId ?? null);
   const [isLoadingConversations, setIsLoadingConversations] = useState(true);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
@@ -430,6 +434,30 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void handleSend(); } };
 
+  const submitRename = async (id: number) => {
+    const title = editingTitle.trim();
+    setConversationActionBusy(id);
+    setConversationActionError(null);
+    try {
+      const updated = await renameConversation(requestAuthenticated, id, title.length > 0 ? title : null);
+      setConversations(cs => cs.map(c => (c.id === id ? updated : c)));
+      setEditingConversationId(null);
+    } catch (e) { setConversationActionError(e instanceof Error ? e.message : 'Could not rename conversation.'); }
+    finally { setConversationActionBusy(null); }
+  };
+
+  const removeConversation = async (c: ConversationItem) => {
+    if (!window.confirm(`Delete “${c.title ?? 'Untitled conversation'}” and all its messages? This cannot be undone.`)) return;
+    setConversationActionBusy(c.id);
+    setConversationActionError(null);
+    try {
+      await deleteConversation(requestAuthenticated, c.id);
+      setConversations(cs => cs.filter(x => x.id !== c.id));
+      if (activeConversationId === c.id) { setActiveConversationId(null); router.push('/chat'); }
+    } catch (e) { setConversationActionError(e instanceof Error ? e.message : 'Could not delete conversation.'); }
+    finally { setConversationActionBusy(null); }
+  };
+
   const visibleConversation = conversations.find(c => c.id === activeConversationId) ?? null;
   const filterText = conversationFilter.trim().toLowerCase();
   const shownConversations = filterText
@@ -450,6 +478,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
               placeholder="Search loaded conversations" aria-label="Search conversations" />
           ) : null}
           <div className="conversation-list">
+            {conversationActionError && <div className="state-error" role="alert">{conversationActionError}</div>}
             {isLoadingConversations && conversations.length === 0 ? (
               <div className="loading-state">Loading conversations…</div>
             ) : conversationError ? (
@@ -459,7 +488,19 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
             ) : shownConversations.length === 0 ? (
               <div className="empty-state conversation-empty">No loaded conversation matches “{conversationFilter}”.</div>
             ) : (
-              shownConversations.map((c) => (
+              shownConversations.map((c) => editingConversationId === c.id ? (
+                <form key={c.id} className="conversation-row conversation-row-editing"
+                  onSubmit={(e) => { e.preventDefault(); void submitRename(c.id); }}>
+                  <input className="input" autoFocus value={editingTitle} maxLength={255}
+                    aria-label="Conversation title" onChange={(e) => setEditingTitle(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Escape') setEditingConversationId(null); }} />
+                  <div className="conversation-row-actions">
+                    <button type="submit" className="button-quiet" disabled={conversationActionBusy === c.id}>Save</button>
+                    <button type="button" className="button-quiet" onClick={() => setEditingConversationId(null)}>Cancel</button>
+                  </div>
+                </form>
+              ) : (
+                <div key={c.id} className="conversation-row-wrap">
                 <button
                   key={c.id}
                   type="button"
@@ -473,6 +514,15 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                   </div>
                   <p className="conversation-row-date" suppressHydrationWarning>{new Date(c.created_at).toLocaleString()}</p>
                 </button>
+                <div className="conversation-row-actions">
+                  <button type="button" className="button-quiet" disabled={conversationActionBusy === c.id}
+                    aria-label={`Rename ${c.title ?? 'untitled conversation'}`}
+                    onClick={() => { setEditingConversationId(c.id); setEditingTitle(c.title ?? ''); }}>Rename</button>
+                  <button type="button" className="button-quiet" disabled={conversationActionBusy === c.id}
+                    aria-label={`Delete ${c.title ?? 'untitled conversation'}`}
+                    onClick={() => void removeConversation(c)}>Delete</button>
+                </div>
+                </div>
               ))
             )}
           </div>

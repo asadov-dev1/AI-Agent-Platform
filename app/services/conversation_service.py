@@ -1,4 +1,4 @@
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.domain.conversations.models import Conversation, Message
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.message_repository import MessageRepository
@@ -47,3 +47,22 @@ class ConversationService:
     ) -> list[Message]:
         await self.get_owned_conversation(conversation_id, user_id)
         return await self._messages.list_page(conversation_id, after_id=after_id, limit=limit)
+
+    async def rename_conversation(
+        self, conversation_id: int, user_id: int, title: str | None
+    ) -> Conversation:
+        conversation = await self.get_owned_conversation(conversation_id, user_id)
+        return await self._conversations.set_title(conversation, title)
+
+    async def delete_conversation(self, conversation_id: int, user_id: int) -> Conversation:
+        """Refuses while a reply is still being generated: the worker would
+        otherwise lose its execution row mid-run. Cancel it first."""
+        conversation = await self._conversations.lock_owned(conversation_id, user_id)
+        if conversation is None:
+            raise NotFoundError("Conversation not found")
+        if await self._conversations.has_open_execution(conversation_id):
+            raise ConflictError(
+                "A reply is still being generated in this conversation; cancel it before deleting"
+            )
+        await self._conversations.delete(conversation_id)
+        return conversation
