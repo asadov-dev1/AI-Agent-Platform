@@ -1907,3 +1907,55 @@ scripts/frontend_release_build.sh HEAD https://api.test:8444 .release/fe
 scripts/desktop_deb_verify.sh .release/desk/*.deb .release/fe             # disposable container
 PYTHONPATH=sdks/python .venv/bin/python -m pytest sdks/python/tests tests/integration/test_sdk_e2e.py tests/integration/test_ts_sdk_e2e.py -q
 ```
+
+## Production readiness: final gap closure (2026-12-01)
+
+Local only: no push, deploy, production access or host change. The live
+`aiagent` database was not touched.
+
+### Code-level blocker closed: full migration rollback was never verified
+
+CI and `scripts/ci_local_backend.sh` only ran `alembic downgrade -4`, so
+downgrades of the older 47 revisions were never run. Checked on a disposable
+`aiagent_rollback_check` database in the development Postgres (created, then
+dropped):
+
+| Step | Result |
+|---|---|
+| `alembic upgrade head` (empty -> `e5f7a9b1c3d4`, 51 revisions) | exit 0 |
+| `alembic downgrade base` | exit 0; only `alembic_version` left (1 table) |
+| `alembic upgrade head` again | exit 0 |
+| `alembic check` | exit 0, "No new upgrade operations detected." |
+
+Change: the `ci.yml` backend migration step and `ci_local_backend.sh` now run
+`upgrade head, check, downgrade base, upgrade head, check`, so every
+revision's downgrade is exercised on each run.
+Regression: `pytest migration_tests tests/unit/test_migration_gate.py
+tests/unit/test_code_logic.py tests/unit/test_dependency_report.py
+tests/unit/test_ci_workflows_parse.py` -> **103 passed**. YAML parses; `bash -n` clean.
+Limitation: this checks schema rollback on an empty database only. Downgrades
+that drop tables lose their data by design (for example `c2a4e6f8b1d3`), so
+production rollback is still restore-from-backup (§5), not a downgrade.
+Hosted CI: NOT RUN (no remote).
+
+### Remaining production blockers (re-checked against the repository)
+
+No other open blocker can be fixed in code without an approval. All of these
+remain **open**:
+
+| # | Blocker | Implemented | Locally tested | Independently verified | Deployed |
+|---|---|---|---|---|---|
+| 1 | CI never ran (no remote) | yes (workflows) | yes (`ci_local_backend.sh`) | no | n/a |
+| 2 | Migration not rehearsed on production data/size | n/a | synthetic up to 1M rows (§4) | no | no |
+| 3 | No production backup key; no scheduled, monitored encrypted backups | yes (`backup_crypt`, key-id check) | yes (§6) | no | no |
+| 4 | Existing live backups unencrypted (one 664 dump) | plan only (§13.5) | n/a | no | no |
+| 5 | Deployed images predate fixes (instance-scoped reaper, alerting) | yes | yes | no | **no** |
+| 6 | Host memory pressure / instability (§13.6) | n/a (host) | measured | no | no |
+| 7 | Android / iOS builds unverified (no JDK 21 jlink, no Xcode) | client code | no | no | no |
+| 8 | C4 confinement proven on dev host only | yes | yes (dev host) | no | dev host only |
+| 9 | Firefox extension CORS policy | needs decision | Chrome only | no | no |
+| 10 | Windows/macOS installers and signing | no | no | no | no |
+
+Verdict unchanged: **NOT PRODUCTION-READY.** Items 1-5 are critical and need
+your approval (remote hosting, production read access, key custodians, a
+deploy window).

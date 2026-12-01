@@ -67,8 +67,8 @@ step "migration safety gate since $BASE"
 in_ci python scripts/migration_gate.py --since "$BASE" \
   || { echo "(gate needs git inside the image; re-running on host python)"; python3 scripts/migration_gate.py --since "$BASE"; }
 
-step "migrations: upgrade, check, downgrade -4, upgrade"
-in_ci sh -c 'alembic upgrade head && alembic check && alembic downgrade -4 && alembic upgrade head'
+step "migrations: upgrade, check, downgrade base, upgrade, check"
+in_ci sh -c 'alembic upgrade head && alembic check && alembic downgrade base && alembic upgrade head && alembic check'
 
 step "tests${PYTEST_WORKERS:+ (pytest-xdist, $PYTEST_WORKERS workers)}"
 in_ci python -m pytest tests migration_tests -q -p no:cacheprovider -rs ${PYTEST_WORKERS:+-n "$PYTEST_WORKERS"}

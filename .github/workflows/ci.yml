@@ -69,12 +69,13 @@ jobs:
           BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then BASE="$(git rev-parse HEAD~1 2>/dev/null || true)"; fi
           if [ -n "$BASE" ]; then python scripts/migration_gate.py --since "$BASE"; else echo "no base commit; skipping"; fi
-      - name: Migrations apply cleanly and match the models
+      - name: Migrations apply cleanly, match the models, and roll back fully
         run: |
           alembic upgrade head
           alembic check
-          alembic downgrade -4
+          alembic downgrade base
           alembic upgrade head
+          alembic check
       - uses: actions/setup-node@v4
         with:
           node-version: 22
