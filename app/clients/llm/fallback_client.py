@@ -44,11 +44,15 @@ class FallbackLLMClient:
         inner: LLMClient,
         settings: Settings,
         on_fallback: FallbackListener | None = None,
+        fallback_override: list[str] | None = None,
     ):
         self._inner = inner
         self._settings = settings
         self._default_model = settings.openrouter_model
         self._on_fallback = on_fallback
+        # The user's own ordered chain (Provider Management), already
+        # filtered by the allow-list; None keeps the platform chain.
+        self._fallback_override = fallback_override
         self.usage_by_model: dict[str, LLMUsage] = {}
         self.fallback_count = 0
 
@@ -66,6 +70,8 @@ class FallbackLLMClient:
 
     def _candidates(self, model: str | None) -> list[str]:
         primary = model or self._default_model
+        if self._fallback_override is not None:
+            return [primary, *(m for m in self._fallback_override if m != primary)]
         return [primary, *self._settings.fallbacks_for(primary)]
 
     def _record(self, model: str, usage: LLMUsage) -> None:

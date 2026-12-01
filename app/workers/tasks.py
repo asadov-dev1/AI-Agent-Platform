@@ -409,8 +409,14 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                 {"failed_model": failed_model, "next_model": next_model, "reason": error_code},
             )
 
+        from app.services.provider_settings_service import load_effective_preferences
+
+        user_prefs = await load_effective_preferences(session, settings, owner_id)
         llm_client = FallbackLLMClient(
-            OpenRouterClient(settings), settings, on_fallback=on_model_fallback
+            OpenRouterClient(settings),
+            settings,
+            on_fallback=on_model_fallback,
+            fallback_override=user_prefs.fallback_models,
         )
 
         # Use the agent selected by ChatService/AgentSelector at send

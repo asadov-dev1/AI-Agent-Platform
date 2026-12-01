@@ -319,7 +319,13 @@ async def _run_attempt(session, job) -> None:
         code_task.status, code_task.error = "running", None  # a retry/resume of the same run
 
     router = ModelRouter(settings)
-    default_model = settings.model_for_medium_complexity
+    # Provider Management: the run owner's default model (if still
+    # permitted) replaces the platform default; a step's explicit model
+    # still wins. Their fallback chain, if set, replaces the platform one.
+    from app.services.provider_settings_service import load_effective_preferences
+
+    user_prefs = await load_effective_preferences(session, settings, run.user_id)
+    default_model = user_prefs.default_model or settings.model_for_medium_complexity
 
     async def on_model_fallback(failed: str, next_model: str, code: str) -> None:
         # Graceful degradation is on the record: which model was skipped
@@ -328,9 +334,16 @@ async def _run_attempt(session, job) -> None:
         if is_goal and sum(1 for d in decisions if d["kind"] == "model_fallback") < _MAX_FALLBACK_DECISIONS:
             decisions.append(decision("model_fallback", failed_model=failed, next_model=next_model, reason=code))
 
-    llm = FallbackLLMClient(OpenRouterClient(settings), settings, on_fallback=on_model_fallback)
+    llm = FallbackLLMClient(
+        OpenRouterClient(settings),
+        settings,
+        on_fallback=on_model_fallback,
+        fallback_override=user_prefs.fallback_models,
+    )
     model_router = None
-    if is_goal and settings.model_routing_enabled and len(router.catalog()) > 1:
+    # A chosen user default is an explicit preference: adaptive routing
+    # only decides for users who left the choice to the platform.
+    if is_goal and user_prefs.default_model is None and settings.model_routing_enabled and len(router.catalog()) > 1:
         # Routing only matters with several permitted models; then the
         # user's own review outcomes per model inform the quality score.
         model_router = AdaptiveModelRouter(

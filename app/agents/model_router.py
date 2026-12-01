@@ -33,6 +33,10 @@ class ModelRouter:
         )
         self._settings = settings
 
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
     def catalog(self) -> list[dict]:
         """Every model a caller may select, with the routing tier(s) it
         serves, its configured price and its fallback chain. Pricing is

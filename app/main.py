@@ -43,6 +43,7 @@ from app.api.routes import (
     ops,
     organizations,
     prometheus,
+    providers,
     realtime,
     research,
     code,
@@ -167,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(auth_security.router)
     app.include_router(catalog.router)
+    app.include_router(providers.router)
     app.include_router(conversations.router)
     app.include_router(chat.router)
     app.include_router(realtime.router)

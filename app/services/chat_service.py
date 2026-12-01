@@ -213,8 +213,22 @@ class ChatService:
             await self._org_policy.ensure_agent_for_project(
                 conversation.project_id, selected_agent.id
             )
+        # The user's own default (Provider Management) sits below every
+        # explicit/project/agent choice and above automatic routing.
+        user_default_model = None
+        if not preferred_model and not agent_default_model:
+            from app.services.provider_settings_service import load_effective_preferences
+
+            user_default_model = (
+                await load_effective_preferences(self._session, self._model_router.settings, user_id)
+            ).default_model
+            if user_default_model:
+                model_selection = "user_default"
         selected_model = (
-            preferred_model or agent_default_model or self._model_router.select(analysis_result)
+            preferred_model
+            or agent_default_model
+            or user_default_model
+            or self._model_router.select(analysis_result)
         )
 
         pending_reply = await self._messages.add(

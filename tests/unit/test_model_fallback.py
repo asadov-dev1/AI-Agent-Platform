@@ -149,3 +149,15 @@ def test_model_catalog_reports_tiers_pricing_and_fallbacks(settings, monkeypatch
     assert entry["tiers"] == ["high"]
     assert entry["input_per_token_usd"] == "0.5"
     assert entry["fallbacks"] == ["second", "third"]
+
+
+def test_user_fallback_override_replaces_platform_chain():
+    from types import SimpleNamespace
+
+    from app.clients.llm.fallback_client import FallbackLLMClient
+
+    settings = SimpleNamespace(openrouter_model="a", fallbacks_for=lambda m: ["platform"])
+    client = FallbackLLMClient(object(), settings, fallback_override=["b", "a", "c"])
+    assert client._candidates("a") == ["a", "b", "c"]
+    assert FallbackLLMClient(object(), settings, fallback_override=[])._candidates(None) == ["a"]
+    assert FallbackLLMClient(object(), settings)._candidates("a") == ["a", "platform"]
