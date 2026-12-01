@@ -81,6 +81,7 @@ from app.workers.goal_support import (
     issue_plan_approval,
     issue_step_approval,
     recall_project_context,
+    recall_project_knowledge,
     remember_outcome,
 )
 from app.repositories.job_repository import JobRepository
@@ -439,8 +440,17 @@ async def _run_attempt(session, job) -> None:
         )
         await session.commit()
 
+    # Project knowledge base: retrieved once per attempt for goal runs and
+    # plain workflows alike, then shared by planner and every step.
+    knowledge_text, knowledge_hits = await recall_project_knowledge(settings, run, project_id)
+    if knowledge_hits and not any(d["kind"] == "project_knowledge_retrieved" for d in decisions):
+        decisions.append(decision("project_knowledge_retrieved", project_id=project_id, chunks=knowledge_hits))
     if is_goal:
         memory_text, memory_hits = await recall_project_context(session, settings, run)
+        if knowledge_text:
+            # Flows into the planner context and each step preamble, and is
+            # budgeted by fit_step_context alongside memory.
+            memory_text = f"{memory_text}\n\n{knowledge_text}" if memory_text else knowledge_text
         if not (run.definition or {}).get("steps"):
             # Planning phase: decompose, delegate and persist the plan
             # once. A resumed attempt finds it and skips this block.
@@ -728,6 +738,8 @@ async def _run_attempt(session, job) -> None:
                     build_step_preamble(run.goal or run.input, steps, results, step["id"], step_memory)
                     + base_prompt
                 )
+            elif knowledge_text and "<project_knowledge>" not in base_prompt:
+                base_prompt = f"{knowledge_text}\n\n--- Your task ---\n{base_prompt}"
             prompt = base_prompt
             revisions = 0
             redelegated = False

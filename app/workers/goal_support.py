@@ -30,6 +30,10 @@ from app.services.cross_project_memory_service import (
     format_cross_project_for_prompt,
 )
 from app.services.memory_service import MemoryService, format_memories_for_prompt
+from app.services.project_knowledge_service import (
+    ProjectKnowledgeService,
+    format_knowledge_for_prompt,
+)
 
 logger = get_logger(__name__)
 
@@ -145,6 +149,42 @@ async def recall_project_context(session, settings: Settings, run) -> tuple[str,
         text = f"{text}\n\n{related[0]}" if text else related[0]
         count += related[1]
     return text, count
+
+
+async def recall_project_knowledge(settings: Settings, run, project_id: int | None) -> tuple[str, int]:
+    """Passages from the project's knowledge base relevant to the run's goal
+    or input, as a delimited reference section. ``project_id`` comes from the
+    workflow/run rows, never model output; ProjectKnowledgeService re-checks
+    project membership and organization visibility for ``run.user_id``.
+    Retrieved once per attempt and shared by every step (no per-step
+    re-query). Runs in its own session so a failure cannot disturb the
+    caller's. Never raises: knowledge is an aid, not a dependency."""
+    if project_id is None or run.user_id is None:
+        return "", 0
+    from app.database.session import new_worker_session_context
+
+    query = run.goal or run.input or ""
+    try:
+        async with new_worker_session_context() as knowledge_session:
+            hits = await ProjectKnowledgeService(knowledge_session, settings).retrieve_for_prompt(
+                project_id, run.user_id, query
+            )
+            await knowledge_session.commit()
+    except Exception:
+        logger.warning("project_knowledge_retrieval_failed", exc_info=True, extra={"run_id": run.id})
+        return "", 0
+    if not hits:
+        return "", 0
+    logger.info(
+        "project_knowledge_retrieved",
+        extra={
+            "run_id": run.id,
+            "project_id": project_id,
+            "chunks": len(hits),
+            "file_ids": sorted({h.file_id for h in hits}),
+        },
+    )
+    return format_knowledge_for_prompt(hits, settings.knowledge_context_chars), len(hits)
 
 
 async def recall_related_projects(session, settings: Settings, run) -> tuple[str, int] | None:
