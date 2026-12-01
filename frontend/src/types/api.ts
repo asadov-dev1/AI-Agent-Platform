@@ -95,6 +95,11 @@ export interface ProjectItem {
   workspace_id: number;
   name: string;
   description: string | null;
+  /** Standing project context given to every agent in this project's chats. */
+  instructions?: string | null;
+  /** Used when a message names no agent / model; null = automatic. */
+  default_agent_id?: string | null;
+  default_model?: string | null;
   owner_id: number;
   created_at: string;
   updated_at: string;

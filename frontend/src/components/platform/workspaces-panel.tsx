@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
@@ -11,6 +12,7 @@ import {
   removeWorkspaceMember, updateProject, updateWorkspace,
 } from '@/lib/api/workspaces';
 import { useAction, useLoader } from '@/lib/use-loader';
+import { useChatCatalogs } from '@/lib/use-chat-catalogs';
 import type { ProjectItem, ProjectRole, WorkspaceItem, WorkspaceRole } from '@/types/api';
 
 const canManage = (role: string | undefined) => role === 'owner' || role === 'admin';
@@ -90,15 +92,56 @@ function MembersCard<R extends string>({ title, scopeKey, roles, load, add, remo
 }
 
 const WS_ROLES: readonly WorkspaceRole[] = ['owner', 'admin', 'member'];
+function AgentSetupForm({ project, busy, onSave, onCancel }: {
+  project: ProjectItem; busy: boolean;
+  onSave: (v: { instructions: string | null; default_agent_id: string | null; default_model: string | null }) => void;
+  onCancel: () => void;
+}): ReactElement {
+  const { models, agents, isLoading } = useChatCatalogs();
+  const [instructions, setInstructions] = useState(project.instructions ?? '');
+  const [agentId, setAgentId] = useState(project.default_agent_id ?? '');
+  const [model, setModel] = useState(project.default_model ?? '');
+  const id = `p${project.id}-setup`;
+  return (
+    <form className="panel-form" onSubmit={(e: FormEvent) => {
+      e.preventDefault();
+      onSave({ instructions: instructions.trim() || null, default_agent_id: agentId || null, default_model: model || null });
+    }}>
+      <label className="field-label" htmlFor={`${id}-instructions`}>Project instructions</label>
+      <textarea id={`${id}-instructions`} className="text-input" rows={6} maxLength={8000} value={instructions}
+        placeholder="Context every agent should know in this project: goals, conventions, audience, tone…"
+        onChange={(e) => setInstructions(e.target.value)} />
+      <p className="panel-muted">{instructions.length}/8000. Given to agents as reference context in every chat of this project.</p>
+      <label className="field-label" htmlFor={`${id}-agent`}>Default agent</label>
+      <select id={`${id}-agent`} className="text-input" value={agentId} disabled={isLoading} onChange={(e) => setAgentId(e.target.value)}>
+        <option value="">Automatic selection</option>
+        {agentId && !agents.some((a) => a.agent_id === agentId) ? <option value={agentId}>{agentId} (unavailable)</option> : null}
+        {agents.map((a) => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}
+      </select>
+      <label className="field-label" htmlFor={`${id}-model`}>Default model</label>
+      <select id={`${id}-model`} className="text-input" value={model} disabled={isLoading} onChange={(e) => setModel(e.target.value)}>
+        <option value="">Automatic routing</option>
+        {model && !models.some((m) => m.model_id === model) ? <option value={model}>{model} (unavailable)</option> : null}
+        {models.map((m) => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}
+      </select>
+      <div className="panel-row">
+        <button type="submit" className="button-primary panel-button-sm" disabled={busy}>Save setup</button>
+        <button type="button" className="button-quiet panel-button-sm" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 const PROJECT_ROLES: readonly ProjectRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-function ProjectRow({ project, selected, onSelect, onChanged }: {
-  project: ProjectItem; selected: boolean; onSelect: () => void; onChanged: () => Promise<void>;
+function ProjectRow({ project, selected, onSelect, onChanged, onDeleted }: {
+  project: ProjectItem; selected: boolean; onSelect: () => void; onChanged: () => Promise<void>; onDeleted: () => Promise<void>;
 }): ReactElement {
   const { requestAuthenticated } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   const { busy, act } = useAction(setError);
   const manage = canManage(project.member_role);
   return (
@@ -109,6 +152,11 @@ function ProjectRow({ project, selected, onSelect, onChanged }: {
           onSave={(name, description) => void act(async () => {
             await updateProject(requestAuthenticated, project.id, { name, description }); setEditing(false); await onChanged();
           })} />
+      ) : settingUp ? (
+        <AgentSetupForm project={project} busy={busy} onCancel={() => setSettingUp(false)}
+          onSave={(config) => void act(async () => {
+            await updateProject(requestAuthenticated, project.id, config); setSettingUp(false); await onChanged();
+          })} />
       ) : (
         <>
           <div className="panel-row">
@@ -116,6 +164,9 @@ function ProjectRow({ project, selected, onSelect, onChanged }: {
             {selected ? <Badge value="active" /> : null}
           </div>
           {project.description ? <p>{project.description}</p> : null}
+          <p className="panel-muted">
+            Agent: {project.default_agent_id ?? 'automatic'} · Model: {project.default_model ?? 'automatic'} · {project.instructions ? 'Has project instructions' : 'No project instructions'}
+          </p>
           <p className="panel-muted">Updated {formatDate(project.updated_at)}</p>
           <div className="panel-row">
             <button type="button" className="button-secondary panel-button-sm" disabled={selected} onClick={onSelect}>
@@ -124,10 +175,12 @@ function ProjectRow({ project, selected, onSelect, onChanged }: {
             <button type="button" className="button-quiet panel-button-sm" aria-expanded={showMembers} onClick={() => setShowMembers((v) => !v)}>
               Members
             </button>
+            <Link href={`/chat`} className="button-quiet panel-button-sm" onClick={onSelect}>Open chats</Link>
             {manage ? <button type="button" className="button-quiet panel-button-sm" onClick={() => setEditing(true)}>Edit</button> : null}
+            {manage ? <button type="button" className="button-quiet panel-button-sm" onClick={() => setSettingUp(true)}>Agent setup</button> : null}
             {project.member_role === 'owner' ? (
               <button type="button" className="button-quiet panel-button-sm" disabled={busy}
-                onClick={() => { if (window.confirm(`Delete project "${project.name}"? This cannot be undone.`)) void act(async () => { await deleteProject(requestAuthenticated, project.id); await onChanged(); }); }}>
+                onClick={() => { if (window.confirm(`Delete project "${project.name}"? This cannot be undone.`)) void act(async () => { await deleteProject(requestAuthenticated, project.id); await onDeleted(); }); }}>
                 Delete
               </button>
             ) : null}
@@ -201,7 +254,8 @@ function WorkspaceDetail({ workspace, onChanged, onDeleted }: {
           {(projects.data ?? []).map((p) => (
             <ProjectRow key={p.id} project={p} selected={selectedProjectId === p.id}
               onSelect={() => setSelectedProjectId(p.id)}
-              onChanged={async () => { if (selectedProjectId === p.id) setSelectedProjectId(null); await projects.reload(); }} />
+              onChanged={projects.reload}
+              onDeleted={async () => { if (selectedProjectId === p.id) setSelectedProjectId(null); await projects.reload(); }} />
           ))}
         </ul>
       </Card>

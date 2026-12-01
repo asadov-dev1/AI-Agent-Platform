@@ -23,6 +23,9 @@ class WorkspaceResponse(BaseModel):
     id: int
     name: str
     description: Optional[str]
+    instructions: Optional[str] = None
+    default_agent_id: Optional[str] = None
+    default_model: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     owner_id: int
@@ -54,6 +57,11 @@ class ProjectCreateRequest(BaseModel):
 class ProjectUpdateRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     description: Optional[str] = Field(default=None, max_length=1000)
+    # Project context and agent configuration. Omitted = unchanged;
+    # explicit null or "" = cleared.
+    instructions: Optional[str] = Field(default=None, max_length=8000)
+    default_agent_id: Optional[str] = Field(default=None, max_length=64)
+    default_model: Optional[str] = Field(default=None, max_length=128)
 
 
 class ProjectMemberAddRequest(BaseModel):
@@ -66,6 +74,9 @@ class ProjectResponse(BaseModel):
     workspace_id: int
     name: str
     description: Optional[str]
+    instructions: Optional[str] = None
+    default_agent_id: Optional[str] = None
+    default_model: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     owner_id: int

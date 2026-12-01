@@ -84,6 +84,18 @@ async def list_conversations(
     return [ConversationResponse.model_validate(c) for c in conversations]
 
 
+@router.get("/{conversation_id}", response_model=ConversationResponse)
+async def get_conversation(
+    conversation_id: ConversationIdPath,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ConversationResponse:
+    """One owned conversation (404 otherwise): lets a client opening a chat
+    by link learn which project it belongs to."""
+    conversation = await _service(session).get_owned_conversation(conversation_id, current_user.id)
+    return ConversationResponse.model_validate(conversation)
+
+
 @router.patch("/{conversation_id}", response_model=ConversationResponse)
 async def rename_conversation(
     conversation_id: ConversationIdPath,

@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -115,6 +116,13 @@ class Project(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # Project context: standing instructions given to every agent that runs
+    # in this project's conversations (as delimited reference data).
+    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Agent/model used when a message in this project names none. Both are
+    # re-validated on every send; NULL = automatic selection.
+    default_agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    default_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

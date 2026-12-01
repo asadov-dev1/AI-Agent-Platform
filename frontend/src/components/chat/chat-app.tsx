@@ -5,7 +5,9 @@ import { useRouter } from 'next/navigation';
 
 import { AppShell } from '@/components/layout/app-shell';
 import { useAuth } from '@/components/providers/auth-provider';
-import { createConversation, deleteConversation, listConversations, renameConversation } from '@/lib/api/conversations';
+import Link from 'next/link';
+import { createConversation, deleteConversation, getConversation, listConversations, renameConversation } from '@/lib/api/conversations';
+import { getProject } from '@/lib/api/workspaces';
 import { listMessages, sendMessage } from '@/lib/api/messages';
 import { subscribeToMessageStream } from '@/lib/sse/message-stream';
 import { mergeStreamingReplies, type StreamingReply } from '@/lib/sse/reply-stream';
@@ -20,7 +22,7 @@ import { useSpeechPlayback, useVoiceRecorder } from '@/components/chat/use-voice
 import { MediaPrivacy, MediaTools } from '@/components/chat/media-tools';
 import type { FileItem } from '@/types/platform';
 import { listExecutionEvents } from '@/lib/api/executions';
-import type { ConversationItem, MessageItem, ExecutionEventItem, SandboxItem, SandboxEventItem } from '@/types/api';
+import type { ConversationItem, MessageItem, ExecutionEventItem, ProjectItem, SandboxItem, SandboxEventItem } from '@/types/api';
 
 function mergeConversationList(existing: ConversationItem[], incoming: ConversationItem[]): ConversationItem[] {
   const next = new Map<number, ConversationItem>();
@@ -44,7 +46,13 @@ function mergeExecutionEvents(existing: ExecutionEventItem[], incoming: Executio
 export function ChatApp({ initialConversationId }: { initialConversationId?: number | null }): ReactElement {
   const router = useRouter();
   const { isAuthenticated, status, requestAuthenticated, getAccessToken, refreshSession } = useAuth();
-  const { selectedProjectId } = useWorkspaceProject();
+  const { selectedProjectId, setSelectedProjectId } = useWorkspaceProject();
+  const [loadedProject, setLoadedProject] = useState<ProjectItem | null>(null);
+  const activeProject = loadedProject && loadedProject.id === selectedProjectId ? loadedProject : null;
+  // Project of the open conversation once known (undefined = not yet known).
+  const activeConversationProjectRef = useRef<number | null | undefined>(undefined);
+  const loadSeqRef = useRef(0);
+  const lastProjectIdRef = useRef<number | null>(selectedProjectId);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [editingConversationId, setEditingConversationId] = useState<number | null>(null);
@@ -172,20 +180,23 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   }, [requestAuthenticated, activeExecutionId]);
 
   // One stable element each: swapping in a separate "Loading…" select remounted it (flicker, lost focus).
-  const modelSelect = <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading models…' : 'Auto model'}</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
-
-  const agentSelect = <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading agents…' : 'Any agent'}</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
-
   const getModelDisplayName = useCallback((id: string) => { const m = models.find(m => m.model_id === id); return m?.display_name ?? id; }, [models]);
   const getAgentDisplayName = useCallback((id: string) => { const a = agents.find(a => a.agent_id === id); return a?.display_name ?? id; }, [agents]);
+  const modelSelect = <select value={preferredModel} onChange={e => setPreferredModel(e.target.value)} className="composer-select" aria-label="Preferred model" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading models…' : activeProject?.default_model ? `Project default (${getModelDisplayName(activeProject.default_model)})` : 'Auto model'}</option>{models.map(m => <option key={m.model_id} value={m.model_id}>{m.display_name}</option>)}</select>;
+
+  const agentSelect = <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading agents…' : activeProject?.default_agent_id ? `Project default (${getAgentDisplayName(activeProject.default_agent_id)})` : 'Any agent'}</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
+
 
   const scrollToBottom = useCallback(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, []);
 
   const loadConversations = useCallback(async (reset = false) => {
     if (!isAuthenticated) return;
     setIsLoadingConversations(true); setConversationError(null);
+    // Switching projects can overlap loads: only the newest one applies.
+    const seq = ++loadSeqRef.current;
     try {
       const page = await listConversations(requestAuthenticated, { beforeId: reset ? undefined : conversations[conversations.length - 1]?.id, limit: 20, projectId: selectedProjectId });
+      if (seq !== loadSeqRef.current) return;
       const next = mergeConversationList(reset ? [] : conversations, page);
       setConversations(next); setHasMoreConversations(page.length === 20);
       // Auto-open the newest conversation in place: state only, the URL
@@ -196,12 +207,62 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
       // the App Router then drops that navigation. Explicit selection still
       // navigates to /chat/<id>.
       if (reset && activeConversationId === null && window.location.pathname === '/chat' && next.length > 0) setActiveConversationId(next[0].id);
-    } catch (e) { setConversationError(e instanceof Error ? e.message : 'Could not load conversations.'); }
-    finally { setIsLoadingConversations(false); }
+    } catch (e) { if (seq === loadSeqRef.current) setConversationError(e instanceof Error ? e.message : 'Could not load conversations.'); }
+    finally { if (seq === loadSeqRef.current) setIsLoadingConversations(false); }
   }, [isAuthenticated, requestAuthenticated, activeConversationId, conversations, selectedProjectId]);
 
   const loadConversationsRef = useRef(loadConversations);
   useEffect(() => { loadConversationsRef.current = loadConversations; }, [loadConversations]);
+
+  // The active project's context and agent configuration (shown in the
+  // header and as the composer's defaults; the server applies them).
+  useEffect(() => {
+    if (!isAuthenticated || !selectedProjectId) return;
+    let cancelled = false;
+    void getProject(requestAuthenticated, selectedProjectId)
+      .then((p) => { if (!cancelled) setLoadedProject(p); })
+      .catch(() => { if (!cancelled) setLoadedProject(null); });
+    return () => { cancelled = true; };
+  // requestAuthenticated changes on token refresh; the project does not.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, selectedProjectId]);
+
+  // Opening a chat (also by link) makes its project the active one, so the
+  // list, files, sandbox and agent defaults all follow the conversation.
+  useEffect(() => {
+    activeConversationProjectRef.current = undefined;
+    if (!isAuthenticated || activeConversationId === null) return;
+    let cancelled = false;
+    const apply = (conv: ConversationItem) => {
+      if (cancelled) return;
+      activeConversationProjectRef.current = conv.project_id;
+      if (conv.project_id !== null) setSelectedProjectId(conv.project_id);
+    };
+    const known = conversations.find((c) => c.id === activeConversationId);
+    if (known) apply(known);
+    else void getConversation(requestAuthenticated, activeConversationId).then(apply).catch(() => { /* messages load reports errors */ });
+    return () => { cancelled = true; };
+  // Runs per opened conversation only.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, activeConversationId]);
+
+  // Switching project (sidebar or workspaces page) re-scopes the chat list;
+  // a conversation from another project is closed rather than shown under it.
+  useEffect(() => {
+    if (lastProjectIdRef.current === selectedProjectId) return;
+    lastProjectIdRef.current = selectedProjectId;
+    if (!isAuthenticated) return;
+    const openProject = activeConversationProjectRef.current;
+    const t = window.setTimeout(() => {
+      if (openProject !== undefined && selectedProjectId !== null && openProject !== selectedProjectId) {
+        setActiveConversationId(null); setMessageMap({}); setExecutionEvents([]); setActiveExecutionId(null);
+        if (window.location.pathname !== '/chat') router.replace('/chat');
+      }
+      setAttachedFileIds([]);
+      void loadConversationsRef.current(true);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [isAuthenticated, selectedProjectId, router]);
 
   useEffect(() => { if (status === 'loading') return; if (!isAuthenticated) { router.replace('/login'); return; } const t = window.setTimeout(() => void loadConversationsRef.current(true), 0); return () => window.clearTimeout(t); }, [isAuthenticated, router, status]);
 
@@ -547,7 +608,13 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
               {showConversations ? 'Hide chats' : `Chats${conversations.length ? ` (${conversations.length})` : ''}`}
             </button>
             <div className="active-conversation-header-content">
-              <p className="eyebrow">Active conversation</p>
+              <p className="eyebrow">
+                {activeProject ? (
+                  <>Project: <Link href="/workspaces" title="Project settings and agent setup">{activeProject.name}</Link>{activeProject.instructions ? ' · project context on' : ''}</>
+                ) : (
+                  <>All chats · <Link href="/workspaces">choose a project</Link></>
+                )}
+              </p>
               <h1 className="active-conversation-title">
                 {visibleConversation?.title ?? (activeConversationId ? 'Untitled conversation' : 'Select a conversation')}
               </h1>
@@ -587,7 +654,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                     <div>
                       <p className="message-empty-title">Start the conversation</p>
                       <p className="message-empty-copy">
-                        {activeConversationId ? 'Describe a task below. Pick an agent or model if you want to steer the routing; otherwise it is chosen automatically.' : 'Choose a conversation on the left or start a new chat.'}
+                        {activeConversationId ? activeProject?.default_agent_id || activeProject?.default_model ? 'Describe a task below. This project\'s default agent and model are used unless you pick others.' : 'Describe a task below. Pick an agent or model if you want to steer the routing; otherwise it is chosen automatically.' : 'Choose a conversation on the left or start a new chat.'}
                       </p>
                     </div>
                   </div>

@@ -104,7 +104,7 @@ export async function getProject(request: AuthenticatedRequest, projectId: numbe
   });
 }
 
-export async function updateProject(request: AuthenticatedRequest, projectId: number, payload: { name?: string; description?: string | null }): Promise<ProjectItem> {
+export async function updateProject(request: AuthenticatedRequest, projectId: number, payload: { name?: string; description?: string | null; instructions?: string | null; default_agent_id?: string | null; default_model?: string | null }): Promise<ProjectItem> {
   return request(`/api/v1/projects/${projectId}`, {
     method: 'PATCH',
     json: payload,

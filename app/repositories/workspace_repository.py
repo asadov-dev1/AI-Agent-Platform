@@ -286,6 +286,7 @@ class ProjectRepository:
         project_id: int,
         name: str | None = None,
         description: str | None = None,
+        config: dict[str, str | None] | None = None,
     ) -> Project | None:
         project = await self.get_by_id(project_id)
         if project is None:
@@ -295,8 +296,15 @@ class ProjectRepository:
             project.name = name
         if description is not None:
             project.description = description
+        # Context/agent fields: only keys present are written (None clears).
+        for key, value in (config or {}).items():
+            if key in ("instructions", "default_agent_id", "default_model"):
+                setattr(project, key, value)
 
         await self._session.flush()
+        # updated_at is set by the database on UPDATE (onupdate=func.now())
+        # and expired by the flush: load it now, not lazily in a sync context.
+        await self._session.refresh(project)
         return project
 
     async def delete(self, project_id: int) -> bool:

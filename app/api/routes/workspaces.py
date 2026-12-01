@@ -1,12 +1,14 @@
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.model_router import ModelRouter
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.params import BeforeIdQuery
 from app.api.dependencies.rate_limit import rate_limiter
 from app.core.config import get_settings
 from app.database.session import get_db_session
 from app.domain.users.models import User
+from app.services.agent_catalog_service import AgentCatalogService
 from app.repositories.workspace_repository import (
     ProjectMemberRepository,
     ProjectRepository,
@@ -317,6 +319,29 @@ async def get_project(
     return ProjectResponse.model_validate(project, context={"member_role": member_role})
 
 
+async def _validated_project_config(
+    session: AsyncSession, payload: ProjectUpdateRequest, user_id: int
+) -> dict[str, str | None]:
+    """The project-context fields the client sent, normalised ("" -> None)
+    and checked: the default agent must be one the caller can use and the
+    default model one the operator permits. ChatService re-checks both on
+    every send, so a later policy change can never be bypassed."""
+    config: dict[str, str | None] = {}
+    for key in ("instructions", "default_agent_id", "default_model"):
+        if key in payload.model_fields_set:
+            value = getattr(payload, key)
+            config[key] = value.strip() or None if isinstance(value, str) else None
+    agent_ref = config.get("default_agent_id")
+    if agent_ref is not None and not await AgentCatalogService(session, _settings).is_usable_agent_ref(
+        agent_ref, user_id
+    ):
+        raise ValidationAppError(f"Unknown agent id: {agent_ref}")
+    model = config.get("default_model")
+    if model is not None and not ModelRouter(_settings).is_allowed_model(model):
+        raise ValidationAppError(f"Model not permitted: {model}")
+    return config
+
+
 @project_router.patch("/{project_id}", response_model=ProjectResponse)
 async def update_project(
     project_id: int,
@@ -328,10 +353,12 @@ async def update_project(
     if project is None:
         raise NotFoundError("Project not found")
 
+    config = await _validated_project_config(session, payload, current_user.id)
     updated = await _project_service(session).update(
         project_id,
         name=payload.name,
         description=payload.description,
+        config=config,
     )
     # Validate before commit to avoid MissingGreenlet error
     response = ProjectResponse.model_validate(updated, context={"member_role": "owner"})

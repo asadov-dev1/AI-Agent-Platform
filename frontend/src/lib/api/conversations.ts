@@ -48,3 +48,7 @@ export async function renameConversation(request: AuthenticatedRequest, conversa
 export async function deleteConversation(request: AuthenticatedRequest, conversationId: number): Promise<void> {
   await request<unknown>(`/api/v1/conversations/${conversationId}`, { method: 'DELETE' });
 }
+
+export async function getConversation(request: AuthenticatedRequest, conversationId: number): Promise<ConversationItem> {
+  return request<ConversationItem>(`/api/v1/conversations/${conversationId}`, { method: 'GET' });
+}

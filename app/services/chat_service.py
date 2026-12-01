@@ -7,6 +7,7 @@ from app.agents.task_analyzer import TaskAnalyzer, TaskAnalysisError
 from app.core.exceptions import ValidationAppError
 from app.core.logging import get_logger, request_id_var
 from app.domain.conversations.models import Message, MessageRole, MessageStatus
+from app.domain.workspaces.models import Project
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.execution_event_repository import ExecutionEventRepository
 from app.repositories.execution_repository import ExecutionRepository
@@ -95,6 +96,31 @@ class ChatService:
             from app.core.exceptions import NotFoundError
 
             raise NotFoundError("Conversation not found")
+
+        # Project configuration: a message that names no agent/model uses the
+        # project's defaults. They were valid when saved but are re-checked
+        # here (a custom agent may be unusable by this member, a model may
+        # have been withdrawn); an invalid default falls back to automatic
+        # selection instead of failing the send.
+        agent_selection = "manual" if preferred_agent_id is not None else "automatic"
+        model_selection = "manual" if preferred_model else "automatic"
+        if conversation.project_id is not None and (preferred_agent_id is None or not preferred_model):
+            project = await self._session.get(Project, conversation.project_id)
+            if project is not None:
+                default_agent = project.default_agent_id
+                if preferred_agent_id is None and default_agent and (
+                    is_known_agent_id(default_agent)
+                    or (
+                        self._agent_catalog is not None
+                        and await self._agent_catalog.is_usable_agent_ref(default_agent, user_id)
+                    )
+                ):
+                    preferred_agent_id = default_agent
+                    agent_selection = "project_default"
+                default_model = project.default_model
+                if not preferred_model and default_model and self._model_router.is_allowed_model(default_model):
+                    preferred_model = default_model
+                    model_selection = "project_default"
 
         # Validate the manual agent override eagerly, before any writes --
         # an unknown agent id is a client error, not something to
@@ -235,9 +261,9 @@ class ChatService:
                 "role": "primary",
                 "agent_id": selected_agent.id,
                 "agent_name": selected_agent.display_name,
-                "agent_selection": "manual" if preferred_agent_id is not None else "automatic",
+                "agent_selection": agent_selection,
                 "model": selected_model,
-                "model_selection": "manual" if preferred_model else "automatic",
+                "model_selection": model_selection,
             },
         )
 
