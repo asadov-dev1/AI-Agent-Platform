@@ -481,8 +481,23 @@ class Settings(BaseSettings):
     # Characters of attached-file text placed into one prompt.
     max_attachment_context_chars: int = Field(default=12_000, gt=0)
     max_attachments_per_message: int = Field(default=5, gt=0, le=20)
-    file_processing_timeout_seconds: float = Field(default=60.0, gt=0)
+    file_processing_timeout_seconds: float = Field(default=180.0, gt=0)
     rate_limit_file_upload_per_minute: int = 20
+    # Project knowledge base (app/services/project_knowledge_service.py).
+    # Files are split into chunks of about knowledge_chunk_chars with an
+    # overlap; at most knowledge_max_embedded_chunks of a file get an
+    # embedding (the rest are full-text searchable only). Each chat
+    # turn in a project receives up to knowledge_retrieval_limit chunks,
+    # bounded to knowledge_context_chars characters in total.
+    enable_project_knowledge: bool = True
+    knowledge_chunk_chars: int = Field(default=1500, ge=200, le=8000)
+    knowledge_chunk_overlap_chars: int = Field(default=200, ge=0, le=2000)
+    knowledge_max_embedded_chunks: int = Field(default=200, ge=0, le=2000)
+    knowledge_embed_concurrency: int = Field(default=4, ge=1, le=16)
+    knowledge_retrieval_limit: int = Field(default=5, ge=0, le=20)
+    knowledge_context_chars: int = Field(default=6000, ge=500, le=50_000)
+    knowledge_max_distance: float = Field(default=0.7, gt=0, le=2)
+    rate_limit_knowledge_search_per_minute: int = 60
 
     # ------------------------------------------------------------------
     # Human-in-the-loop tool approvals. A tool call that needs approval

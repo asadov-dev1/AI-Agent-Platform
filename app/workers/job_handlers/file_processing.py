@@ -15,6 +15,7 @@ from app.services.file_inspection import extract_text
 from app.services.file_service import FILE_PROCESS_JOB
 from app.services.file_storage import FileStorageError, get_file_storage
 from app.services.notification_service import NotificationService
+from app.services.project_knowledge_service import ProjectKnowledgeService
 from app.workers.jobs import JobHandler, register_job_handler
 
 logger = get_logger(__name__)
@@ -44,15 +45,29 @@ async def _run(session, job) -> None:
         await fail_file(session, file.id, file.user_id, file.filename, str(exc))
         return
 
-    await files.set_status(
+    # Knowledge-base index, committed atomically with the ready status: a
+    # file is never ready without its chunks. An indexing error propagates,
+    # so the job framework fails the job and _on_failure marks the file
+    # failed (with a retry available through the reprocess endpoint).
+    chunks, embedded = 0, 0
+    if settings.enable_project_knowledge and text:
+        chunks, embedded = await ProjectKnowledgeService(session, settings).index_file(file, text)
+    changed = await files.set_status(
         file.id,
         FileStatus.ready.value,
         expected=(FileStatus.processing.value,),
         extracted_text=text or "",
         processed=True,
     )
+    if not changed:
+        # Deleted or reset while we worked: do not leave chunks behind.
+        await session.rollback()
+        return
     await session.commit()
-    logger.info("file_processed", extra={"file_id": file.id, "chars": len(text or "")})
+    logger.info(
+        "file_processed",
+        extra={"file_id": file.id, "chars": len(text or ""), "chunks": chunks, "embedded": embedded},
+    )
 
 
 async def fail_file(session, file_id: int, user_id: int, filename: str, error: str) -> None:

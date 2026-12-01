@@ -46,6 +46,22 @@ export interface FileItem {
   has_text: boolean;
   created_at: string;
   processed_at: string | null;
+  chunk_count: number;
+  embedded_chunks: number;
+}
+
+export interface KnowledgeHit {
+  file_id: number;
+  filename: string;
+  chunk_index: number;
+  excerpt: string;
+  match: 'semantic' | 'keyword' | 'both';
+  score: number;
+}
+
+export interface KnowledgeSearchResult {
+  query: string;
+  results: KnowledgeHit[];
 }
 
 export interface ToolCatalogItem {

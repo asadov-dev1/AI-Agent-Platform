@@ -66,6 +66,10 @@ from app.repositories.usage_repository import UsageRepository
 from app.schemas.task_analysis import TaskAnalysisResult
 from app.services.agent_catalog_service import AgentCatalogService
 from app.services.memory_service import MemoryService, format_memories_for_prompt
+from app.services.project_knowledge_service import (
+    ProjectKnowledgeService,
+    format_knowledge_for_prompt,
+)
 from app.services.usage_service import UsageService
 from app.tools.base import ToolContext
 from app.tools.idempotency import OperationLedger, OperationScope
@@ -346,6 +350,44 @@ async def _process_chat_message_async(message_id: int, retry_count: int = 0) -> 
                         "count": len(hits),
                         "memory_ids": [hit.memory.id for hit in hits],
                         "matches": [hit.match for hit in hits],
+                    },
+                )
+
+        # Project knowledge base: passages of the project's documents that
+        # match the newest user message. Scoped to this conversation's
+        # project (from the conversation row, never model output) and
+        # re-checked against the owner's membership. Best-effort, in its
+        # own session, like memory recall above.
+        if owner_id is not None and project_id is not None and history:
+            try:
+                async with new_worker_session_context() as knowledge_session:
+                    knowledge_hits = await ProjectKnowledgeService(
+                        knowledge_session, settings
+                    ).retrieve_for_prompt(project_id, owner_id, history[-1]["content"])
+                    await knowledge_session.commit()
+            except Exception:
+                knowledge_hits = []
+                logger.warning(
+                    "project_knowledge_retrieval_failed", exc_info=True,
+                    extra={"message_id": message_id},
+                )
+            if knowledge_hits:
+                history = [
+                    {
+                        "role": "system",
+                        "content": format_knowledge_for_prompt(
+                            knowledge_hits, settings.knowledge_context_chars
+                        ),
+                    },
+                    *history,
+                ]
+                logger.info(
+                    "project_knowledge_retrieved",
+                    extra={
+                        "message_id": message_id,
+                        "project_id": project_id,
+                        "chunks": len(knowledge_hits),
+                        "file_ids": sorted({h.file_id for h in knowledge_hits}),
                     },
                 )
 

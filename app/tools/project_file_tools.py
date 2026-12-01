@@ -44,8 +44,9 @@ def _snippet(text: str, query: str) -> str:
 class ProjectFileSearchTool(Tool):
     id = "project_file_search"
     description = (
-        "Searches the files uploaded to the current project for a word or phrase "
-        "(file names and extracted text). Returns matching files with a short excerpt."
+        "Searches the current project's knowledge base (documents uploaded to the "
+        "project) by meaning and keywords. Returns the most relevant passages with "
+        "their file_id."
     )
     risk_level = ToolRiskLevel.low
     needs_context = True
@@ -70,6 +71,20 @@ class ProjectFileSearchTool(Tool):
             raise ToolExecutionError("The search query is too short.")
         async with new_worker_session_context() as session:
             project_id = await _require_project(session, context)
+            from app.services.project_knowledge_service import ProjectKnowledgeService
+
+            hits = await ProjectKnowledgeService(session).retrieve_for_prompt(
+                project_id, context.user_id, query
+            )
+            if hits:
+                lines = [UNTRUSTED_NOTE]
+                for hit in hits:
+                    passage = hit.content[:_SNIPPET_CHARS].replace("\n", " ")
+                    lines.append(
+                        f"- file_id={hit.file_id} name={hit.filename!r} "
+                        f"part={hit.chunk_index + 1}: …{passage}…"
+                    )
+                return "\n".join(lines)
             files = await FileRepository(session).search_text([project_id], query, limit=5)
             if not files:
                 return f"No project file mentions '{query}'."

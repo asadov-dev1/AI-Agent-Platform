@@ -1,5 +1,6 @@
 'use client';
 
+import { ProjectKnowledge } from '@/components/platform/project-knowledge';
 import Link from 'next/link';
 import { useState, type FormEvent, type ReactElement } from 'react';
 
@@ -141,6 +142,7 @@ function ProjectRow({ project, selected, onSelect, onChanged, onDeleted }: {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
+  const [showKnowledge, setShowKnowledge] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const { busy, act } = useAction(setError);
   const manage = canManage(project.member_role);
@@ -175,6 +177,9 @@ function ProjectRow({ project, selected, onSelect, onChanged, onDeleted }: {
             <button type="button" className="button-quiet panel-button-sm" aria-expanded={showMembers} onClick={() => setShowMembers((v) => !v)}>
               Members
             </button>
+            <button type="button" className="button-quiet panel-button-sm" aria-expanded={showKnowledge} onClick={() => setShowKnowledge((v) => !v)}>
+              Knowledge
+            </button>
             <Link href={`/chat`} className="button-quiet panel-button-sm" onClick={onSelect}>Open chats</Link>
             {manage ? <button type="button" className="button-quiet panel-button-sm" onClick={() => setEditing(true)}>Edit</button> : null}
             {manage ? <button type="button" className="button-quiet panel-button-sm" onClick={() => setSettingUp(true)}>Agent setup</button> : null}
@@ -187,6 +192,7 @@ function ProjectRow({ project, selected, onSelect, onChanged, onDeleted }: {
           </div>
         </>
       )}
+      {showKnowledge ? <ProjectKnowledge projectId={project.id} /> : null}
       {showMembers ? (
         <MembersCard title="Project members" scopeKey={`p${project.id}`} roles={PROJECT_ROLES} manage={manage}
           load={() => listProjectMembers(requestAuthenticated, project.id)}

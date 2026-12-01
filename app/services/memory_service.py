@@ -80,7 +80,7 @@ _CERTAINTY_RANK = {"uncertain": 0, "inferred": 1, "stated": 2}
 _DEFAULT_CONFIDENCE = {"stated": 1.0, "inferred": 0.8, "uncertain": 0.5}
 _UNSET = object()
 # Recalled text must never open or close one of the prompt's data blocks.
-_DATA_TAG_RE = re.compile(r"<\s*/?\s*(?:memory|related_projects)\b[^>]*>?", re.IGNORECASE)
+_DATA_TAG_RE = re.compile(r"<\s*/?\s*(?:memory|related_projects|project_knowledge|source)\b[^>]*>?", re.IGNORECASE)
 
 
 class MemoryDisabledError(AppError):

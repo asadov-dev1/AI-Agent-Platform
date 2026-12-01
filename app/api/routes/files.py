@@ -13,8 +13,14 @@ from app.core.config import get_settings
 from app.core.exceptions import PayloadTooLargeError
 from app.database.session import get_db_session
 from app.domain.users.models import User
-from app.schemas.files import FileResponse, FileTextResponse
+from app.schemas.files import (
+    FileResponse,
+    FileTextResponse,
+    KnowledgeHitResponse,
+    KnowledgeSearchResponse,
+)
 from app.services.file_service import FileService
+from app.services.project_knowledge_service import ProjectKnowledgeService, excerpt
 
 project_files_router = APIRouter(prefix="/api/v1/projects", tags=["files"])
 router = APIRouter(prefix="/api/v1/files", tags=["files"])
@@ -143,3 +149,42 @@ async def delete_file(
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
     await FileService(session).delete(file_id, current_user.id, request=request)
+
+
+@project_files_router.get(
+    "/{project_id}/knowledge/search", response_model=KnowledgeSearchResponse
+)
+async def search_project_knowledge(
+    project_id: ProjectIdPath,
+    q: str = Query(min_length=2, max_length=500),
+    limit: int = Query(default=10, ge=1, le=25),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(
+        rate_limiter("knowledge_search", _settings.rate_limit_knowledge_search_per_minute)
+    ),
+) -> KnowledgeSearchResponse:
+    """Hybrid (semantic + keyword) search over this project's documents."""
+    hits = await ProjectKnowledgeService(session).search(project_id, current_user.id, q, limit)
+    return KnowledgeSearchResponse(
+        query=q,
+        results=[
+            KnowledgeHitResponse(
+                file_id=h.file_id, filename=h.filename, chunk_index=h.chunk_index,
+                excerpt=excerpt(h.content), match=h.match, score=h.score,
+            )
+            for h in hits
+        ],
+    )
+
+
+@router.post("/{file_id}/reprocess", response_model=FileResponse)
+async def reprocess_file(
+    file_id: FileIdPath,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> FileResponse:
+    """Re-extracts and re-indexes a failed (or ready) document."""
+    file = await ProjectKnowledgeService(session).reprocess(file_id, current_user.id, request=request)
+    return FileResponse.from_model(file)

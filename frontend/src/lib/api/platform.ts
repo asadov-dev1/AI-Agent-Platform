@@ -8,6 +8,7 @@ import type {
   EvaluationSuite,
   GoalRunOptions,
   FileItem,
+  KnowledgeSearchResult,
   LeaderboardEntry,
   MarketplaceAgent,
   Me,
@@ -50,6 +51,9 @@ export const getFile = (r: Req, id: number) => get<FileItem>(r, `/api/v1/files/$
 export const getFileText = (r: Req, id: number) =>
   get<{ id: number; filename: string; status: string; text: string; truncated: boolean }>(r, `/api/v1/files/${id}/text`);
 export const deleteFile = (r: Req, id: number) => send<void>(r, 'DELETE', `/api/v1/files/${id}`);
+export const reprocessFile = (r: Req, id: number) => send<FileItem>(r, 'POST', `/api/v1/files/${id}/reprocess`);
+export const searchProjectKnowledge = (r: Req, projectId: number, query: string, limit = 10) =>
+  get<KnowledgeSearchResult>(r, `/api/v1/projects/${projectId}/knowledge/search?q=${encodeURIComponent(query)}&limit=${limit}`);
 const UPLOAD_ATTEMPTS = 4;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
