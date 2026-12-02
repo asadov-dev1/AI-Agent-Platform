@@ -1,5 +1,6 @@
 'use client';
 
+import { ListingPricing, PublisherEarnings } from '@/components/platform/marketplace-commerce';
 import { useState, type FormEvent, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
@@ -182,6 +183,7 @@ function PublisherDashboard(): ReactElement {
                 {l.rating_average !== null ? `${l.rating_average}★ (${l.rating_count})` : 'no ratings'} · 30-day usage:{' '}
                 {s && Object.keys(s.usage_30d).length > 0 ? Object.entries(s.usage_30d).map(([k, n]) => `${k} ${n}`).join(', ') : 'none'}
               </p>
+              <ListingPricing key={`${l.id}-${l.updated_at}`} listing={l} onSaved={() => { void listings.reload(); }} />
               <button type="button" className="button-secondary panel-button-sm" aria-expanded={open === l.id}
                 onClick={() => setOpen(open === l.id ? null : l.id)}>{open === l.id ? 'Hide versions' : 'Versions & releases'}</button>
               {open === l.id ? <ListingVersions listing={l} onChange={() => { void listings.reload(); void analytics.reload(); }} /> : null}
@@ -281,6 +283,7 @@ export function DeveloperPublisher({ isAdmin }: { isAdmin: boolean }): ReactElem
             {' '}· <a href={`/marketplace?publisher=${publisher.data.slug}`}>public profile</a></p>
           <PublisherBio bio={publisher.data.bio} onSaved={() => { void publisher.reload(); }} />
           <PublisherDashboard />
+          <PublisherEarnings />
         </>
       ) : (
         <Card title="Become a publisher">

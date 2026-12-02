@@ -55,7 +55,9 @@ def _invoice(obj: dict) -> dict:
             "quantity": int(line.get("quantity") or 1),
         })
     transitions = obj.get("status_transitions") or {}
+    details = ((obj.get("parent") or {}).get("subscription_details")) or obj.get("subscription_details") or {}
     return {
+        "subscription_metadata": dict(details.get("metadata") or {}),
         "invoice_id": str(obj["id"]), "customer_id": str(obj.get("customer") or ""),
         "subscription_id": obj.get("subscription") or ((obj.get("parent") or {}).get("subscription_details") or {}).get("subscription"),
         "number": obj.get("number"), "status": obj.get("status") or "draft",

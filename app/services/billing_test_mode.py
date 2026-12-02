@@ -35,6 +35,20 @@ async def complete_test_checkout(session: AsyncSession, user, session_id: str, s
             quantity=checkout.seats or 1, interval=checkout.interval, amount_cents=price, currency=plan.currency,
             metadata={"account_id": str(account.id), "plan_key": plan.key, "interval": checkout.interval,
                       "seats": str(checkout.seats or 1)}, trial_days=plan.trial_days)
+    elif checkout.kind == "listing_sub":
+        from sqlalchemy import select
+        from app.domain.billing.models import MarketplaceSubscription
+
+        sub = (await session.execute(select(MarketplaceSubscription).where(
+            MarketplaceSubscription.checkout_id == checkout.id))).scalar_one()
+        if sub.provider_subscription_id is not None:
+            raise NotFoundError("Checkout not found")
+        bodies = provider.build_completion_events(
+            session_id=session_id, customer_id=account.provider_customer_id, mode="subscription",
+            price_id=f"price_test_listing_{checkout.listing_id}_{sub.interval}", quantity=1, interval=sub.interval,
+            amount_cents=sub.amount_cents, currency=sub.currency, trial_days=sub.trial_days,
+            metadata={"account_id": str(account.id), "marketplace_listing_id": str(checkout.listing_id),
+                      "marketplace_checkout_id": str(checkout.id)})
     else:
         from sqlalchemy import select
         from app.domain.billing.models import MarketplacePurchase

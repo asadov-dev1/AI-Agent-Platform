@@ -164,7 +164,7 @@ class Checkout(Base):
 
     __tablename__ = "billing_checkouts"
     __table_args__ = (
-        CheckConstraint("kind IN ('subscription','purchase')", name="ck_billing_checkouts_kind"),
+        CheckConstraint("kind IN ('subscription','purchase','listing_sub')", name="ck_billing_checkouts_kind"),
         CheckConstraint("status IN ('open','completed','expired')", name="ck_billing_checkouts_status"),
         UniqueConstraint("provider", "provider_session_id", name="uq_billing_checkouts_session"),
     )
@@ -345,6 +345,50 @@ class MarketplacePurchase(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class MarketplaceSubscription(Base):
+    """A user's recurring subscription to a ``subscription`` listing. A
+    LOCAL MIRROR of the provider subscription, written only by the webhook
+    pipeline and by server-side lifecycle actions. Price, currency and
+    interval are snapshotted at checkout: later listing edits never
+    reprice an existing subscriber."""
+
+    __tablename__ = "marketplace_subscriptions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('incomplete','trialing','active','past_due','unpaid','canceled','expired')",
+            name="ck_mp_subscriptions_status"),
+        CheckConstraint("interval IN ('month','year')", name="ck_mp_subscriptions_interval"),
+        CheckConstraint("amount_cents > 0", name="ck_mp_subscriptions_amount"),
+        UniqueConstraint("provider", "provider_subscription_id", name="uq_mp_subscriptions_provider_id"),
+        Index("uq_mp_subscriptions_live", "user_id", "listing_id", unique=True,
+              postgresql_where=text("status IN ('incomplete','trialing','active','past_due','unpaid')")),
+        Index("ix_mp_subscriptions_listing", "listing_id", "status"),
+        Index("ix_mp_subscriptions_account", "account_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("marketplace_listings.id", ondelete="RESTRICT"), nullable=False)
+    account_id: Mapped[int] = mapped_column(ForeignKey("billing_accounts.id", ondelete="CASCADE"), nullable=False)
+    checkout_id: Mapped[int | None] = mapped_column(ForeignKey("billing_checkouts.id", ondelete="SET NULL"), nullable=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_subscription_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="incomplete")
+    interval: Mapped[str] = mapped_column(String(8), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="USD")
+    trial_days: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    current_period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trial_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    past_due_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = _ts()
+    updated_at: Mapped[datetime] = _upd()
+
+
 class PublisherRevenueEntry(Base):
     """Revenue ATTRIBUTION only. Entries are ``accrued`` (or ``reversed``
     on refund). There is deliberately no 'paid' state and no payout code:
@@ -356,13 +400,23 @@ class PublisherRevenueEntry(Base):
         CheckConstraint("status IN ('accrued','reversed')", name="ck_mp_revenue_status"),
         CheckConstraint("gross_cents >= 0 AND fee_cents >= 0 AND net_cents >= 0", name="ck_mp_revenue_amounts"),
         UniqueConstraint("purchase_id", name="uq_mp_revenue_purchase"),
+        UniqueConstraint("invoice_id", name="uq_mp_revenue_invoice"),
+        CheckConstraint(
+            "(purchase_id IS NOT NULL AND subscription_id IS NULL AND invoice_id IS NULL) OR "
+            "(purchase_id IS NULL AND subscription_id IS NOT NULL AND invoice_id IS NOT NULL)",
+            name="ck_mp_revenue_source"),
         Index("ix_mp_revenue_publisher", "publisher_id", "created_at"),
+        Index("ix_mp_revenue_subscription", "subscription_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     publisher_id: Mapped[int] = mapped_column(ForeignKey("marketplace_publishers.id", ondelete="RESTRICT"), nullable=False)
     listing_id: Mapped[int] = mapped_column(ForeignKey("marketplace_listings.id", ondelete="RESTRICT"), nullable=False)
-    purchase_id: Mapped[int] = mapped_column(ForeignKey("marketplace_purchases.id", ondelete="RESTRICT"), nullable=False)
+    # Exactly one source: a one-time purchase, or one paid subscription invoice.
+    purchase_id: Mapped[int | None] = mapped_column(ForeignKey("marketplace_purchases.id", ondelete="RESTRICT"), nullable=True)
+    subscription_id: Mapped[int | None] = mapped_column(
+        ForeignKey("marketplace_subscriptions.id", ondelete="RESTRICT"), nullable=True)
+    invoice_id: Mapped[int | None] = mapped_column(ForeignKey("billing_invoices.id", ondelete="RESTRICT"), nullable=True)
     gross_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     fee_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     net_cents: Mapped[int] = mapped_column(Integer, nullable=False)

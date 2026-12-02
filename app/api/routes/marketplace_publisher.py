@@ -38,7 +38,8 @@ def own_listing(l) -> OwnListingResponse:
     return OwnListingResponse(
         id=l.id, slug=l.slug, kind=l.kind, name=l.name, summary=l.summary, description=l.description,
         category=l.category, tags=list(l.tags), pricing_model=l.pricing_model, price_cents=l.price_cents,
-        currency=l.currency, status=l.status, visibility=l.visibility, published_version_id=l.published_version_id,
+        currency=l.currency, billing_interval=l.billing_interval, trial_days=l.trial_days,
+        status=l.status, visibility=l.visibility, published_version_id=l.published_version_id,
         install_count=l.install_count,
         rating_average=round(l.rating_sum / l.rating_count, 2) if l.rating_count else None,
         rating_count=l.rating_count, created_at=l.created_at, updated_at=l.updated_at,

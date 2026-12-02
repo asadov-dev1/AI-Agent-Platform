@@ -21,13 +21,15 @@ from app.core.exceptions import (
     ConflictError, NotFoundError, PaymentRequiredError, PaymentsUnavailableError, ValidationAppError,
 )
 from app.domain.billing.models import (
-    BillingAccount, Checkout, MarketplacePurchase, Plan, Subscription,
+    BillingAccount, Checkout, MarketplacePurchase, MarketplaceSubscription, Plan, Subscription,
 )
 from app.domain.marketplace.models import Listing, Publisher
 from app.repositories.billing_repository import BillingRepository
 from app.services.audit_service import AuditService
 from app.services.billing_state_service import BillingStateService
 from app.services.entitlement_service import EffectivePlan, EntitlementService
+
+MP_LIVE_STATUSES = ("incomplete", "trialing", "active", "past_due", "unpaid")
 
 
 @dataclass(frozen=True)
@@ -272,17 +274,39 @@ class BillingService:
             resource_id=account.id, details={"billing_owner_user_id": new_owner_id}, request=request)
         return account
 
-    # ----- marketplace purchase ------------------------------------------
-    async def start_listing_purchase(self, user, listing_id: int, request: Request | None = None) -> dict:
-        provider = get_provider(self._settings)
-        listing = await self._session.get(Listing, listing_id)
-        if listing is None or listing.status != "published":
+    # ----- marketplace purchase / subscription ----------------------------
+    async def _purchasable_listing(self, user, listing_id: int) -> Listing:
+        """The listing, if ``user`` may buy it now. Private listings, suspended
+        publishers and listings without an approved live version are not for
+        sale (404, the same answer discovery gives)."""
+        from app.domain.marketplace.models import Version
+
+        row = (await self._session.execute(
+            select(Listing, Publisher).join(Publisher, Publisher.id == Listing.publisher_id)
+            .join(Version, Version.id == Listing.published_version_id)
+            .where(Listing.id == listing_id, Listing.status == "published", Publisher.suspended.is_(False),
+                   Version.status == "approved")
+        )).first()
+        if row is None or row[0].visibility == "private":
             raise NotFoundError("Listing not found")
-        if listing.pricing_model != "paid" or listing.price_cents <= 0:
+        listing, publisher = row
+        if listing.pricing_model == "free" or listing.price_cents <= 0:
             raise ValidationAppError("This listing is free")
-        publisher = await self._session.get(Publisher, listing.publisher_id)
         if publisher.user_id == user.id:
             raise ValidationAppError("You cannot purchase your own listing")
+        return listing
+
+    async def start_listing_checkout(self, user, listing_id: int, request: Request | None = None) -> dict:
+        listing = await self._purchasable_listing(user, listing_id)
+        if listing.pricing_model == "subscription":
+            return await self._start_listing_subscription(user, listing, request)
+        return await self._start_listing_purchase(user, listing, request)
+
+    async def start_listing_purchase(self, user, listing_id: int, request: Request | None = None) -> dict:
+        return await self.start_listing_checkout(user, listing_id, request)
+
+    async def _start_listing_purchase(self, user, listing: Listing, request: Request | None) -> dict:
+        provider = get_provider(self._settings)
         account = await self.account_for(BillingOwner(user_id=user.id), create=True)
         account = await self._repo.account_by_id(account.id, for_update=True)
         existing = (await self._session.execute(select(MarketplacePurchase).where(
@@ -310,6 +334,113 @@ class BillingService:
         await self._audit.record("marketplace.purchase_started", actor_user_id=user.id, resource_type="marketplace_listing",
                                  resource_id=listing.id, details={"amount_cents": listing.price_cents}, request=request)
         return {"checkout_id": checkout.id, "url": session.url, "provider": provider.name}
+
+    async def _start_listing_subscription(self, user, listing: Listing, request: Request | None) -> dict:
+        provider = get_provider(self._settings)
+        account = await self.account_for(BillingOwner(user_id=user.id), create=True)
+        account = await self._repo.account_by_id(account.id, for_update=True)
+        live = (await self._session.execute(select(MarketplaceSubscription).where(
+            MarketplaceSubscription.user_id == user.id, MarketplaceSubscription.listing_id == listing.id,
+            MarketplaceSubscription.status.in_(MP_LIVE_STATUSES)).with_for_update())).scalar_one_or_none()
+        if live is not None and (live.provider_subscription_id or live.status != "incomplete"):
+            raise ConflictError("You already have a subscription to this listing")
+        # A trial only for a first subscription to this listing (no repeated free trials).
+        had_before = (await self._session.execute(select(MarketplaceSubscription.id).where(
+            MarketplaceSubscription.user_id == user.id, MarketplaceSubscription.listing_id == listing.id,
+            MarketplaceSubscription.provider_subscription_id.is_not(None)))).first() is not None
+        trial_days = 0 if had_before else int(listing.trial_days or 0)
+        customer_id = await self._customer(account, provider, getattr(user, "email", None))
+        key = uuid.uuid4().hex
+        checkout = Checkout(account_id=account.id, kind="listing_sub", listing_id=listing.id,
+                            interval=listing.billing_interval, provider=provider.name,
+                            provider_session_id=f"pending:{key}", requested_by=user.id)
+        self._session.add(checkout)
+        await self._session.flush()
+        metadata = {"account_id": str(account.id), "marketplace_listing_id": str(listing.id),
+                    "marketplace_checkout_id": str(checkout.id)}
+        session = await provider.create_recurring_checkout(
+            customer_id=customer_id, name=listing.name, amount_cents=listing.price_cents, currency=listing.currency,
+            interval=listing.billing_interval, trial_days=trial_days, metadata=metadata,
+            success_url=self._settings.billing_success_url, cancel_url=self._settings.billing_cancel_url,
+            idempotency_key=f"mpsub:{account.id}:{key}")
+        checkout.provider_session_id = session.id
+        if live is None:
+            self._session.add(MarketplaceSubscription(
+                user_id=user.id, listing_id=listing.id, account_id=account.id, checkout_id=checkout.id,
+                provider=provider.name, status="incomplete", interval=listing.billing_interval,
+                amount_cents=listing.price_cents, currency=listing.currency, trial_days=trial_days))
+        else:  # an abandoned checkout: re-point the pending row at the new session and current price
+            live.checkout_id, live.provider, live.interval = checkout.id, provider.name, listing.billing_interval
+            live.amount_cents, live.currency, live.trial_days = listing.price_cents, listing.currency, trial_days
+            live.account_id = account.id
+        await self._session.flush()
+        await self._audit.record("marketplace.subscription_started", actor_user_id=user.id,
+                                 resource_type="marketplace_listing", resource_id=listing.id,
+                                 details={"amount_cents": listing.price_cents, "interval": listing.billing_interval,
+                                          "trial_days": trial_days}, request=request)
+        return {"checkout_id": checkout.id, "url": session.url, "provider": provider.name}
+
+    async def _owned_listing_subscription(self, user_id: int, subscription_id: int) -> MarketplaceSubscription:
+        sub = (await self._session.execute(select(MarketplaceSubscription).where(
+            MarketplaceSubscription.id == subscription_id, MarketplaceSubscription.user_id == user_id,
+        ).with_for_update())).scalar_one_or_none()
+        if sub is None:
+            raise NotFoundError("Subscription not found")
+        if not sub.provider_subscription_id or sub.status not in ("trialing", "active", "past_due", "unpaid"):
+            raise ConflictError("This subscription is not active")
+        return sub
+
+    @staticmethod
+    def _mp_snapshot(sub: MarketplaceSubscription, account: BillingAccount) -> SubscriptionSnapshot:
+        return SubscriptionSnapshot(
+            subscription_id=sub.provider_subscription_id, customer_id=account.provider_customer_id or "",
+            status=sub.status, price_id=None, quantity=1, interval=sub.interval,
+            period_start=sub.current_period_start, period_end=sub.current_period_end,
+            cancel_at_period_end=sub.cancel_at_period_end, canceled_at=sub.canceled_at, trial_end=sub.trial_end,
+            metadata={"account_id": str(account.id), "marketplace_listing_id": str(sub.listing_id)},
+        )
+
+    async def cancel_listing_subscription(self, user, subscription_id: int, *, immediately: bool,
+                                          request: Request | None = None) -> MarketplaceSubscription:
+        sub = await self._owned_listing_subscription(user.id, subscription_id)
+        provider = get_provider(self._settings)
+        if sub.provider != provider.name:
+            raise PaymentsUnavailableError("Payments are not enabled on this deployment")
+        account = await self._repo.account_by_id(sub.account_id)
+        local = self._mp_snapshot(sub, account)
+        if immediately:
+            snap = await provider.cancel_subscription_now(
+                subscription_id=sub.provider_subscription_id, idempotency_key=f"mpcx:{sub.id}", local=local)
+            await self._state.apply_marketplace_subscription(
+                account, replace(snap, status="canceled"), sub.provider, event_at=None, deleted=True)
+        else:
+            await provider.set_cancel_at_period_end(
+                subscription_id=sub.provider_subscription_id, cancel=True,
+                idempotency_key=f"mpcxe:{sub.id}:{uuid.uuid4().hex}", local=local)
+            sub.cancel_at_period_end = True
+        await self._session.flush()
+        await self._audit.record("marketplace.subscription_canceled", actor_user_id=user.id,
+                                 resource_type="marketplace_subscription", resource_id=sub.id,
+                                 details={"immediately": immediately}, request=request)
+        return sub
+
+    async def resume_listing_subscription(self, user, subscription_id: int,
+                                          request: Request | None = None) -> MarketplaceSubscription:
+        sub = await self._owned_listing_subscription(user.id, subscription_id)
+        if not sub.cancel_at_period_end:
+            raise ConflictError("The subscription is not scheduled to cancel")
+        provider = get_provider(self._settings)
+        if sub.provider != provider.name:
+            raise PaymentsUnavailableError("Payments are not enabled on this deployment")
+        account = await self._repo.account_by_id(sub.account_id)
+        await provider.set_cancel_at_period_end(
+            subscription_id=sub.provider_subscription_id, cancel=False,
+            idempotency_key=f"mprs:{sub.id}:{uuid.uuid4().hex}", local=self._mp_snapshot(sub, account))
+        sub.cancel_at_period_end = False
+        await self._session.flush()
+        await self._audit.record("marketplace.subscription_resumed", actor_user_id=user.id,
+                                 resource_type="marketplace_subscription", resource_id=sub.id, request=request)
+        return sub
 
     async def has_purchased(self, user_id: int, listing_id: int) -> bool:
         return (await self._session.execute(select(MarketplacePurchase.id).where(

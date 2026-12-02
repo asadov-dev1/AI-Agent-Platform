@@ -31,7 +31,9 @@ KINDS = ("agent", "tool", "workflow_template", "integration")
 LISTING_STATUSES = ("draft", "published", "suspended", "removed")
 VERSION_STATUSES = ("draft", "in_review", "approved", "rejected", "yanked")
 INSTALL_STATUSES = ("enabled", "disabled", "suspended")
-PRICING_MODELS = ("free", "paid")
+PRICING_MODELS = ("free", "paid", "subscription")  # paid = one-time purchase
+BILLING_INTERVALS = ("month", "year")
+MAX_TRIAL_DAYS = 90
 VISIBILITIES = ("public", "unlisted", "private")
 
 
@@ -94,8 +96,10 @@ class Listing(Base):
         CheckConstraint(_in("pricing_model", PRICING_MODELS), name="ck_mp_listings_pricing"),
         CheckConstraint(_in("visibility", VISIBILITIES), name="ck_mp_listings_visibility"),
         CheckConstraint(
-            "(pricing_model = 'free' AND price_cents = 0) OR "
-            "(pricing_model = 'paid' AND price_cents > 0)",
+            "(pricing_model = 'free' AND price_cents = 0 AND billing_interval IS NULL AND trial_days = 0) OR "
+            "(pricing_model = 'paid' AND price_cents > 0 AND billing_interval IS NULL AND trial_days = 0) OR "
+            "(pricing_model = 'subscription' AND price_cents > 0 AND billing_interval IN ('month','year') "
+            "AND trial_days BETWEEN 0 AND 90)",
             name="ck_mp_listings_price_consistent",
         ),
         CheckConstraint("rating_count >= 0 AND install_count >= 0", name="ck_mp_listings_counters"),
@@ -122,9 +126,12 @@ class Listing(Base):
     tags: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
-    pricing_model: Mapped[str] = mapped_column(String(8), nullable=False, default="free")
+    pricing_model: Mapped[str] = mapped_column(String(16), nullable=False, default="free")
     price_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD", server_default="USD")
+    # Only for pricing_model='subscription': month | year, and free-trial days.
+    billing_interval: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    trial_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
     # public: discoverable; unlisted: reachable by direct slug link only;
     # private: only the publisher can see and install it.

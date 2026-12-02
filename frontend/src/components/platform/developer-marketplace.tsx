@@ -183,8 +183,8 @@ export function DeveloperMarketplace(): ReactElement {
             <option value="">All categories</option>
             {(categories.data ?? []).map((c) => <option key={c.category} value={c.category}>{c.category} ({c.count})</option>)}
           </select>
-          <select aria-label="Price" value={filters.pricing} onChange={(e) => set({ pricing: e.target.value as 'free' | 'paid' | '' })}>
-            <option value="">Any price</option><option value="free">Free</option><option value="paid">Paid</option>
+          <select aria-label="Price" value={filters.pricing} onChange={(e) => set({ pricing: e.target.value as 'free' | 'paid' | 'subscription' | '' })}>
+            <option value="">Any price</option><option value="free">Free</option><option value="paid">One-time</option><option value="subscription">Subscription</option>
           </select>
           <select aria-label="Minimum rating" value={filters.min_rating ?? ''} onChange={(e) => set({ min_rating: e.target.value ? Number(e.target.value) : undefined })}>
             <option value="">Any rating</option><option value="4">4★ and up</option><option value="3">3★ and up</option>

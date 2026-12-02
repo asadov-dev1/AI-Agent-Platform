@@ -1,5 +1,6 @@
 'use client';
 
+import { MarketplaceCommission } from '@/components/platform/marketplace-commerce';
 import { useState, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
@@ -109,6 +110,7 @@ export function AdminBilling(): ReactElement {
       <ErrorNote message={error ?? plans.error ?? accounts.error} />
       {plans.loading && !plans.data ? <Loading /> : null}
       {(plans.data ?? []).map((p) => <PlanEditor key={`${p.id}-${p.price_cents_month}`} plan={p} onSaved={() => { void plans.reload(); void audit.reload(); }} />)}
+      <MarketplaceCommission />
       <Card title="Billing accounts">
         {accounts.data && accounts.data.length === 0 ? <Empty>No billing accounts yet.</Empty> : null}
         {(accounts.data ?? []).map((a) => <AccountRow key={a.id} account={a} onChanged={() => { void accounts.reload(); void audit.reload(); }} />)}

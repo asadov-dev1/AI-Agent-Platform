@@ -1,5 +1,6 @@
 'use client';
 
+import { MarketplaceBuyerHistory } from '@/components/platform/marketplace-commerce';
 import { useState, type ReactElement } from 'react';
 
 import { BillingHistory } from '@/components/platform/billing-history';
@@ -157,6 +158,7 @@ export function BillingView({ orgId, canManage }: { orgId?: number; canManage: b
               <PlanCard key={`${p.key}-${sub?.id ?? 0}-${sub?.plan_key ?? ''}`} plan={p} overview={o} orgId={orgId} canManage={canManage} onChanged={overview.reload} />
             ))}
           </div>
+          {!orgId ? <MarketplaceBuyerHistory /> : null}
           <BillingHistory orgId={orgId} />
         </>
       ) : null}

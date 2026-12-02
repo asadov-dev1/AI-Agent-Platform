@@ -88,6 +88,9 @@ class MarketplaceToolService:
             raise NotFoundError("Install not found")
         if install.status != InstallStatus.enabled.value:
             raise ConflictError("This tool is not enabled")
+        from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+
+        await MarketplaceEntitlementService(self._session, self._settings).require_access(user_id, listing)
         if "sandbox:execute" not in install.granted_capabilities:
             raise ConflictError("Sandbox execution has not been granted to this install")
         version = (await self._session.execute(select(Version).where(Version.id == install.version_id))).scalar_one()

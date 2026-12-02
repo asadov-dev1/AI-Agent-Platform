@@ -138,6 +138,22 @@ class StripeProvider(PaymentProvider):
         }, idempotency_key)
         return CheckoutSession(result["id"], result["url"])
 
+    async def create_recurring_checkout(self, *, customer_id, name, amount_cents, currency, interval, trial_days,
+                                        metadata, success_url, cancel_url, idempotency_key):
+        sub_data: dict = {"metadata": metadata}
+        if trial_days:
+            sub_data["trial_period_days"] = trial_days
+        result = await self._request("POST", "/v1/checkout/sessions", {
+            "mode": "subscription", "customer": customer_id,
+            "line_items": [{"quantity": 1, "price_data": {
+                "currency": currency.lower(), "unit_amount": amount_cents,
+                "recurring": {"interval": interval}, "product_data": {"name": name[:120]},
+            }}],
+            "subscription_data": sub_data, "metadata": metadata,
+            "success_url": success_url, "cancel_url": cancel_url,
+        }, idempotency_key)
+        return CheckoutSession(result["id"], result["url"])
+
     async def create_portal_session(self, *, customer_id, return_url):
         result = await self._request("POST", "/v1/billing_portal/sessions", {"customer": customer_id, "return_url": return_url})
         return result["url"]

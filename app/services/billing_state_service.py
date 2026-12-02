@@ -20,7 +20,7 @@ from app.billing.base import SubscriptionSnapshot
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.domain.billing.models import (
-    Adjustment, BillingAccount, Checkout, Invoice, MarketplacePurchase, Payment, Plan,
+    Adjustment, BillingAccount, Checkout, Invoice, MarketplacePurchase, MarketplaceSubscription, Payment, Plan,
     PublisherRevenueEntry, Subscription,
 )
 from app.domain.marketplace.models import Listing
@@ -239,6 +239,125 @@ class BillingStateService:
             await self._reverse_purchase_for_payment(payment)
         return payment
 
+    # ----- marketplace subscriptions -------------------------------------
+    async def marketplace_subscription_for(self, provider: str, snap: SubscriptionSnapshot):
+        """The marketplace subscription a provider subscription belongs to, or
+        None if it is a platform-plan subscription."""
+        from sqlalchemy import select
+
+        found = (await self._session.execute(select(MarketplaceSubscription).where(
+            MarketplaceSubscription.provider == provider,
+            MarketplaceSubscription.provider_subscription_id == snap.subscription_id,
+        ).with_for_update())).scalar_one_or_none()
+        if found is not None or not snap.metadata.get("marketplace_listing_id"):
+            return found
+        return False  # marketplace metadata, not yet linked
+
+    async def apply_marketplace_subscription(
+        self, account: BillingAccount, snap: SubscriptionSnapshot, provider: str, *,
+        event_at: datetime | None, deleted: bool = False,
+    ) -> MarketplaceSubscription:
+        from sqlalchemy import select
+
+        meta_account = snap.metadata.get("account_id")
+        if meta_account is not None and str(meta_account) != str(account.id):
+            raise BillingDataError("subscription metadata does not match the customer's account")
+        now = datetime.now(timezone.utc)
+        sub = (await self._session.execute(select(MarketplaceSubscription).where(
+            MarketplaceSubscription.provider == provider,
+            MarketplaceSubscription.provider_subscription_id == snap.subscription_id,
+        ).with_for_update())).scalar_one_or_none()
+        if sub is None:
+            # First sight: it must match a checkout WE created for this account and listing.
+            try:
+                checkout_id = int(snap.metadata.get("marketplace_checkout_id") or 0)
+                listing_id = int(snap.metadata.get("marketplace_listing_id") or 0)
+            except (TypeError, ValueError):
+                raise BillingDataError("malformed marketplace subscription metadata") from None
+            checkout = await self._session.get(Checkout, checkout_id) if checkout_id else None
+            if checkout is None or checkout.kind != "listing_sub" or checkout.account_id != account.id \
+                    or checkout.listing_id != listing_id:
+                raise BillingDataError("marketplace subscription was not created by this platform")
+            sub = (await self._session.execute(select(MarketplaceSubscription).where(
+                MarketplaceSubscription.checkout_id == checkout.id).with_for_update())).scalar_one_or_none()
+            if sub is None or sub.provider_subscription_id is not None:
+                raise BillingDataError("marketplace checkout has no pending subscription")
+            sub.provider_subscription_id = snap.subscription_id
+        elif sub.account_id != account.id:
+            raise BillingDataError("subscription belongs to a different account")
+        if sub.last_event_at and event_at and event_at < sub.last_event_at:
+            return sub  # stale delivery
+        was_entitled = sub.status in ("trialing", "active", "past_due")
+        status = "canceled" if deleted else _STATUS_MAP.get(snap.status, "incomplete")
+        sub.status = status
+        if status == "past_due":
+            sub.past_due_since = sub.past_due_since or now
+        elif status in ("active", "trialing"):
+            sub.past_due_since = None
+        sub.current_period_start = snap.period_start or sub.current_period_start
+        sub.current_period_end = snap.period_end or sub.current_period_end
+        sub.trial_end = snap.trial_end
+        sub.cancel_at_period_end = snap.cancel_at_period_end
+        if status in ("canceled", "expired"):
+            sub.canceled_at = snap.canceled_at or sub.canceled_at or now
+        sub.last_event_at = event_at or now
+        await self._session.flush()
+        if was_entitled and status not in ("trialing", "active", "past_due"):
+            await self._entitlement_lapsed(sub.user_id, sub.listing_id, "marketplace.subscription_ended", sub.id)
+        return sub
+
+    async def _entitlement_lapsed(self, user_id: int, listing_id: int, action: str, resource_id: int) -> None:
+        from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+        from app.services.marketplace_install_service import MarketplaceInstallService
+
+        listing = await self._session.get(Listing, listing_id)
+        disabled = 0
+        if listing is not None and not await MarketplaceEntitlementService(
+                self._session, self._settings).has_access(user_id, listing):
+            disabled = await MarketplaceInstallService(self._session, self._settings).disable_for_lapsed_entitlement(
+                user_id, listing_id)
+        await self._audit.record(action, actor_user_id=user_id, resource_type="marketplace_listing",
+                                 resource_id=listing_id, details={"ref": resource_id, "installs_disabled": disabled})
+
+    async def accrue_subscription_invoice(self, invoice: Invoice, provider: str, data: dict) -> None:
+        """Publisher revenue for a PAID marketplace subscription invoice.
+        Exactly once per invoice (UNIQUE invoice_id); a zero-amount (trial)
+        invoice accrues nothing."""
+        from sqlalchemy import select
+
+        if not data.get("subscription_id"):
+            return
+        meta = data.get("subscription_metadata") or {}
+        sub = (await self._session.execute(select(MarketplaceSubscription).where(
+            MarketplaceSubscription.provider == provider,
+            MarketplaceSubscription.provider_subscription_id == data["subscription_id"],
+        ))).scalar_one_or_none()
+        if sub is None:
+            if meta.get("marketplace_listing_id"):
+                # Invoice arrived before the subscription event: retried by the pipeline.
+                raise RuntimeError("marketplace subscription not yet known for invoice")
+            return  # a platform-plan invoice
+        if sub.account_id != invoice.account_id:
+            raise BillingDataError("invoice belongs to a different account than its subscription")
+        if invoice.status != "paid" or invoice.amount_paid_cents <= 0:
+            return
+        if (await self._session.execute(select(PublisherRevenueEntry.id).where(
+                PublisherRevenueEntry.invoice_id == invoice.id))).first() is not None:
+            return
+        listing = await self._session.get(Listing, sub.listing_id)
+        gross = int(invoice.amount_paid_cents)
+        bps = self._settings.marketplace_platform_fee_bps
+        fee = gross * bps // 10_000
+        self._session.add(PublisherRevenueEntry(
+            publisher_id=listing.publisher_id, listing_id=listing.id, subscription_id=sub.id, invoice_id=invoice.id,
+            gross_cents=gross, fee_cents=fee, net_cents=gross - fee, currency=invoice.currency, fee_bps=bps,
+            status="accrued",
+        ))
+        await self._audit.record("marketplace.subscription_invoice_paid", actor_user_id=sub.user_id,
+                                 resource_type="marketplace_subscription", resource_id=sub.id,
+                                 details={"amount_cents": gross, "invoice_id": invoice.id})
+        await self._session.flush()
+
     # ----- marketplace purchases -----------------------------------------
     async def complete_purchase(self, checkout: Checkout, provider: str, data: dict) -> MarketplacePurchase:
         from sqlalchemy import select
@@ -279,6 +398,18 @@ class BillingStateService:
     async def _reverse_purchase_for_payment(self, payment: Payment) -> None:
         from sqlalchemy import select
 
+        if payment.invoice_id:
+            entry = (await self._session.execute(
+                select(PublisherRevenueEntry).where(PublisherRevenueEntry.invoice_id == payment.invoice_id)
+                .with_for_update()
+            )).scalar_one_or_none()
+            if entry is not None and entry.status == "accrued":
+                entry.status = "reversed"
+                entry.reversed_at = datetime.now(timezone.utc)
+                await self._audit.record("marketplace.subscription_invoice_refunded",
+                                         resource_type="marketplace_subscription", resource_id=entry.subscription_id,
+                                         details={"invoice_id": payment.invoice_id})
+                await self._session.flush()
         purchase = (await self._session.execute(
             select(MarketplacePurchase).where(MarketplacePurchase.payment_id == payment.id).with_for_update()
         )).scalar_one_or_none()
@@ -291,6 +422,8 @@ class BillingStateService:
         if entry is not None and entry.status == "accrued":
             entry.status = "reversed"
             entry.reversed_at = datetime.now(timezone.utc)
-        await self._audit.record("marketplace.purchase_refunded", actor_user_id=purchase.user_id,
-                                 resource_type="marketplace_purchase", resource_id=purchase.id)
+        await self._session.flush()
+        # A refunded purchase no longer entitles: disable installs (unless another entitlement remains).
+        await self._entitlement_lapsed(purchase.user_id, purchase.listing_id, "marketplace.purchase_refunded",
+                                       purchase.id)
         await self._session.flush()

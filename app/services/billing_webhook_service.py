@@ -147,6 +147,7 @@ class BillingWebhookService:
             if checkout.account_id != account.id:
                 raise BillingDataError("checkout belongs to a different customer")
             if checkout.status != "completed":
+                # listing_subscription: state comes from the subscription events themselves.
                 if checkout.kind == "purchase":
                     await self._state.complete_purchase(checkout, provider, d)
                 checkout.status = "completed"
@@ -155,11 +156,16 @@ class BillingWebhookService:
         if item.kind in ("subscription.updated", "subscription.deleted"):
             snap = item.subscription
             account = await self._account(provider, snap.customer_id)
+            if await self._state.marketplace_subscription_for(provider, snap) is not None:
+                await self._state.apply_marketplace_subscription(
+                    account, snap, provider, event_at=event.occurred_at, deleted=item.kind == "subscription.deleted")
+                return 1
             await self._state.apply_subscription(account, snap, provider, event_at=event.occurred_at,
                                                  deleted=item.kind == "subscription.deleted")
             return 1
         if item.kind == "invoice.upsert":
-            await self._state.upsert_invoice(await self._account(provider, d["customer_id"]), provider, d)
+            invoice = await self._state.upsert_invoice(await self._account(provider, d["customer_id"]), provider, d)
+            await self._state.accrue_subscription_invoice(invoice, provider, d)
             return 1
         if item.kind in ("payment.succeeded", "payment.failed"):
             if not d.get("customer_id"):

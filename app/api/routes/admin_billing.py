@@ -13,7 +13,7 @@ from app.repositories.billing_repository import BillingRepository
 from app.schemas.admin import AuditLogResponse
 from app.schemas.billing import (
     AdjustmentResponse, AdminAccountResponse, AdminCancelRequest, BillingEventResponse, GrantSubscriptionRequest,
-    PaymentResponse, PlanResponse, PlanUpdateRequest, RefundRequest,
+    CommissionSummaryResponse, PaymentResponse, PlanResponse, PlanUpdateRequest, RefundRequest,
 )
 from app.services.billing_admin_service import BillingAdminService
 
@@ -110,3 +110,11 @@ async def billing_audit(before_id: int | None = Query(default=None, ge=1), limit
     """Billing audit history: every ``billing.*`` and ``marketplace.purchase_*`` action."""
     entries = await AuditLogRepository(session).list_page(before_id=before_id, limit=limit, action_prefix="billing.")
     return [AuditLogResponse.model_validate(e) for e in entries]
+
+
+@router.get("/marketplace/commission", response_model=list[CommissionSummaryResponse])
+async def marketplace_commission(_a: User = _read, session: AsyncSession = Depends(get_db_session)):
+    """Platform commission retained on marketplace sales, per currency."""
+    from app.services.marketplace_commerce_service import MarketplaceCommerceService
+
+    return await MarketplaceCommerceService(session).commission_summary()

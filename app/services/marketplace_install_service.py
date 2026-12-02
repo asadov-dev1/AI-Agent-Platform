@@ -23,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AppError, ConflictError, NotFoundError, PaymentRequiredError, ValidationAppError
+from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationAppError
 from app.domain.agents.models import AgentReviewStatus, AgentVisibility, CustomAgent
 from app.domain.marketplace.models import (
     Install,
@@ -115,10 +115,24 @@ class MarketplaceInstallService:
         )).first()
         if row is None:
             raise NotFoundError("Listing not found")
-        # A private listing is invisible (404) to everyone but its publisher.
+        # A private listing is invisible (404) to everyone but its publisher --
+        # except to a user who already paid for it: hiding a listing never
+        # takes away a purchase or subscription (it does not grant one either:
+        # access is still checked by the entitlement service).
         if row[0].visibility == "private" and (user_id is None or row[1].user_id != user_id):
-            raise NotFoundError("Listing not found")
+            from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+
+            if user_id is None or row[0].pricing_model == "free" or not await MarketplaceEntitlementService(
+                self._session, self._settings
+            ).has_purchase_or_subscription(user_id, row[0].id):
+                raise NotFoundError("Listing not found")
         return row[0], row[1], row[2]
+
+    async def _require_entitlement(self, user_id: int, listing: Listing, publisher_user_id: int | None = None) -> None:
+        from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+
+        await MarketplaceEntitlementService(self._session, self._settings).require_access(
+            user_id, listing, publisher_user_id)
 
     async def _approved_version(self, listing_id: int, version: str) -> Version:
         found = (await self._session.execute(
@@ -197,12 +211,8 @@ class MarketplaceInstallService:
 
     async def install(self, user_id: int, listing_id: int, accept: list[str], config: dict) -> Install:
         listing, publisher, version = await self._listing_for_install(listing_id, user_id)
-        if listing.pricing_model != "free":
-            from app.services.billing_service import BillingService
-
-            # Only a purchase CONFIRMED by the verified payment webhook unlocks a paid listing.
-            if not await BillingService(self._session).has_purchased(user_id, listing.id):
-                raise PaymentRequiredError("This is a paid listing: purchase it before installing")
+        # Only a purchase/subscription CONFIRMED by the verified payment webhook unlocks a priced listing.
+        await self._require_entitlement(user_id, listing, publisher.user_id)
         if not is_compatible(version.min_platform_version):
             raise ConflictError(
                 f"This listing needs platform {version.min_platform_version} or newer"
@@ -237,7 +247,8 @@ class MarketplaceInstallService:
         in flight keep the definition they resolved at start; only new runs
         see the change."""
         install = await self.get_owned(install_id, user_id, for_update=True)
-        listing, _, version = await self._listing_for_install(install.listing_id, user_id)
+        listing, publisher, version = await self._listing_for_install(install.listing_id, user_id)
+        await self._require_entitlement(user_id, listing, publisher.user_id)
         if target_version is not None:
             version = await self._approved_version(listing.id, target_version)
         if version.id == install.version_id and install.status != InstallStatus.suspended.value and config is None:
@@ -272,6 +283,7 @@ class MarketplaceInstallService:
             raise ConflictError("This install is suspended by moderation and cannot be changed")
         listing, version = await self._listing_and_version(install)
         if enabled and install.status != InstallStatus.enabled.value:
+            await self._require_entitlement(user_id, listing)
             install.status = InstallStatus.enabled.value
             await self._materialize(install, listing, version)
         elif not enabled and install.status == InstallStatus.enabled.value:
@@ -369,6 +381,22 @@ class MarketplaceInstallService:
         # On uninstall the user's workflow copy is theirs and is left in place.
 
     # --- moderation-driven state ------------------------------------------
+
+    async def disable_for_lapsed_entitlement(self, user_id: int, listing_id: int) -> int:
+        """Billing lapse (subscription ended, purchase refunded): enabled
+        installs become ``disabled`` (not moderation-``suspended``), so the
+        user can re-enable them after paying again."""
+        installs = list((await self._session.execute(
+            select(Install).where(Install.user_id == user_id, Install.listing_id == listing_id).with_for_update()
+        )).scalars())
+        count = 0
+        for install in installs:
+            if install.status == InstallStatus.enabled.value:
+                install.status = InstallStatus.disabled.value
+                await self._dematerialize(install)
+                count += 1
+        await self._session.flush()
+        return count
 
     async def _suspend(self, installs: list[Install]) -> int:
         count = 0

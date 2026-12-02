@@ -7,14 +7,17 @@ const send = <T,>(r: Req, method: string, path: string, json?: unknown) =>
 
 export type ListingKind = 'agent' | 'tool' | 'workflow_template' | 'integration';
 export type Visibility = 'public' | 'unlisted' | 'private';
+/** paid = one-time purchase; subscription = recurring. */
+export type PricingModel = 'free' | 'paid' | 'subscription';
 
 export interface PublisherBrief { slug: string; display_name: string; verified: boolean }
 export interface Listing {
   id: number; slug: string; kind: ListingKind; name: string; summary: string; description: string;
-  category: string; tags: string[]; pricing_model: 'free' | 'paid'; price_cents: number; currency: string;
+  category: string; tags: string[]; pricing_model: PricingModel; price_cents: number; currency: string;
+  billing_interval: 'month' | 'year' | null; trial_days: number;
   publisher: PublisherBrief; version: string | null; capabilities: string[]; risk_level: 'low' | 'high' | null;
   compatible: boolean; install_count: number; rating_average: number | null; rating_count: number; installed: boolean;
-  visibility: Visibility;
+  visibility: Visibility; entitled: boolean;
 }
 export interface ListingDetail extends Listing {
   content: Record<string, unknown> | null; changelog: string; versions: string[]; run_count_30d: number;
@@ -38,7 +41,7 @@ export interface Install {
   health_checked_at: string | null; health_detail: string | null; created_at: string;
 }
 export interface ListingFilters {
-  q?: string; kind?: ListingKind | ''; category?: string; verified_only?: boolean; pricing?: 'free' | 'paid' | '';
+  q?: string; kind?: ListingKind | ''; category?: string; verified_only?: boolean; pricing?: PricingModel | '';
   min_rating?: number; sort?: 'popular' | 'rating' | 'newest';
 }
 
@@ -92,7 +95,8 @@ export const checkHealth = (r: Req, id: number) => send<Connection>(r, 'POST', `
 export interface Publisher { id: number; slug: string; display_name: string; website: string | null; bio: string | null; verified: boolean; suspended: boolean; created_at: string }
 export interface OwnListing {
   id: number; slug: string; kind: ListingKind; name: string; summary: string; description: string; category: string;
-  tags: string[]; pricing_model: 'free' | 'paid'; price_cents: number; currency: string;
+  tags: string[]; pricing_model: PricingModel; price_cents: number; currency: string;
+  billing_interval: 'month' | 'year' | null; trial_days: number;
   status: 'draft' | 'published' | 'suspended' | 'removed'; visibility: Visibility; published_version_id: number | null;
   install_count: number; rating_average: number | null; rating_count: number; created_at: string; updated_at: string;
 }
@@ -108,7 +112,8 @@ export interface ListingAnalytics {
 export interface PublisherAnalytics { listings: ListingAnalytics[]; daily_usage_30d: Array<{ day: string; units: number }> }
 export interface ListingInput {
   kind: ListingKind; slug: string; name: string; summary: string; description?: string; category: string;
-  tags?: string[]; pricing_model?: 'free' | 'paid'; price_cents?: number; visibility?: Visibility;
+  tags?: string[]; pricing_model?: PricingModel; price_cents?: number; currency?: string;
+  billing_interval?: 'month' | 'year'; trial_days?: number; visibility?: Visibility;
 }
 export interface VersionInput { version: string; changelog?: string; capabilities: string[]; content: Record<string, unknown> }
 

@@ -88,6 +88,14 @@ class PaymentProvider(ABC):
     ) -> CheckoutSession: ...
 
     @abstractmethod
+    async def create_recurring_checkout(
+        self, *, customer_id: str, name: str, amount_cents: int, currency: str, interval: str,
+        trial_days: int, metadata: dict, success_url: str, cancel_url: str, idempotency_key: str,
+    ) -> CheckoutSession:
+        """A subscription checkout priced inline (marketplace listings have
+        publisher-set prices, not pre-created provider prices)."""
+
+    @abstractmethod
     async def create_portal_session(self, *, customer_id: str, return_url: str) -> str: ...
 
     @abstractmethod

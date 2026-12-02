@@ -49,9 +49,12 @@ class ListingCreate(_Req):
     description: str = Field(default="", max_length=8000)
     category: str = Field(min_length=2, max_length=40, pattern=r"^[a-z0-9][a-z0-9-]*$")
     tags: list[str] = Field(default_factory=list, max_length=10)
-    pricing_model: Literal["free", "paid"] = "free"
+    # paid = one-time purchase; subscription = recurring (billing_interval, optional trial_days)
+    pricing_model: Literal["free", "paid", "subscription"] = "free"
     price_cents: int = Field(default=0, ge=0, le=1_000_000)
     currency: str = Field(default="USD", pattern="^[A-Z]{3}$")
+    billing_interval: Literal["month", "year"] | None = None
+    trial_days: int = Field(default=0, ge=0, le=90)
     visibility: Visibility = "public"
 
 
@@ -61,9 +64,11 @@ class ListingUpdate(_Req):
     description: str | None = Field(default=None, max_length=8000)
     category: str | None = Field(default=None, min_length=2, max_length=40, pattern=r"^[a-z0-9][a-z0-9-]*$")
     tags: list[str] | None = Field(default=None, max_length=10)
-    pricing_model: Literal["free", "paid"] | None = None
+    pricing_model: Literal["free", "paid", "subscription"] | None = None
     price_cents: int | None = Field(default=None, ge=0, le=1_000_000)
     currency: str | None = Field(default=None, pattern="^[A-Z]{3}$")
+    billing_interval: Literal["month", "year"] | None = None
+    trial_days: int | None = Field(default=None, ge=0, le=90)
     visibility: Visibility | None = None
 
 
@@ -119,6 +124,8 @@ class ListingResponse(BaseModel):
     pricing_model: str
     price_cents: int
     currency: str
+    billing_interval: str | None = None
+    trial_days: int = 0
     publisher: PublisherBrief
     version: str | None
     capabilities: list[str]
@@ -129,6 +136,8 @@ class ListingResponse(BaseModel):
     rating_count: int
     installed: bool = False
     visibility: str = "public"
+    # Whether the caller may install/run it now (free, own listing, purchased or subscribed).
+    entitled: bool = True
 
 
 class ListingDetail(ListingResponse):
@@ -168,6 +177,8 @@ class OwnListingResponse(BaseModel):
     pricing_model: str
     price_cents: int
     currency: str
+    billing_interval: str | None = None
+    trial_days: int = 0
     status: str
     visibility: str = "public"
     published_version_id: int | None

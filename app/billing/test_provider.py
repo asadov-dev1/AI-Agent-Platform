@@ -57,6 +57,11 @@ class TestProvider(PaymentProvider):
         sid = "cs_test_" + hashlib.sha256(idempotency_key.encode()).hexdigest()[:20]
         return CheckoutSession(sid, f"{success_url.split('?')[0]}/test-checkout?session={sid}")
 
+    async def create_recurring_checkout(self, *, customer_id, name, amount_cents, currency, interval, trial_days,
+                                        metadata, success_url, cancel_url, idempotency_key):
+        sid = "cs_test_" + hashlib.sha256(idempotency_key.encode()).hexdigest()[:20]
+        return CheckoutSession(sid, f"{success_url.split('?')[0]}/test-checkout?session={sid}")
+
     async def create_portal_session(self, *, customer_id, return_url):
         return return_url  # no hosted portal in test mode; the app's own page is the portal
 
@@ -127,6 +132,7 @@ class TestProvider(PaymentProvider):
             "status": "paid", "currency": currency.lower(), "subtotal": total, "tax": 0, "total": total,
             "amount_paid": total, "period_start": now, "period_end": now + days * 86400, "created": now,
             "payment_intent": pi if total else None, "status_transitions": {"paid_at": now},
+            "parent": {"subscription_details": {"subscription": sub_id, "metadata": meta}},
             "lines": {"data": [{"description": f"Subscription ({interval})", "amount": total, "quantity": quantity}]},
         }
         out = [event("customer.subscription.created", sub), event("invoice.paid", invoice)]

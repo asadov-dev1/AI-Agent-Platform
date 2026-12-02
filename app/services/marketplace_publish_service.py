@@ -53,6 +53,10 @@ def _clean_tags(tags: list[str]) -> list[str]:
     return cleaned
 
 
+SUPPORTED_CURRENCIES = ("USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "SEK", "NOK", "DKK", "SGD")
+MIN_PRICE_CENTS = 50  # the provider's smallest chargeable amount for these currencies
+
+
 class MarketplacePublishService:
     def __init__(self, session: AsyncSession):
         self._session = session
@@ -121,7 +125,7 @@ class MarketplacePublishService:
         )).scalar_one()
         if count >= _MAX_LISTINGS_PER_PUBLISHER:
             raise ConflictError(f"At most {_MAX_LISTINGS_PER_PUBLISHER} listings per publisher")
-        self._check_pricing(data["pricing_model"], data["price_cents"])
+        data = self._normalized_pricing(data)
         listing = Listing(publisher_id=publisher.id, **{**data, "tags": _clean_tags(data["tags"])})
         self._session.add(listing)
         try:
@@ -132,12 +136,27 @@ class MarketplacePublishService:
         return listing
 
     @staticmethod
-    def _check_pricing(model: str, cents: int) -> None:
-        # Metadata only: no payment is taken anywhere in the platform yet.
-        if model == "free" and cents != 0:
-            raise ValidationAppError("A free listing must have price_cents 0")
-        if model == "paid" and cents <= 0:
-            raise ValidationAppError("A paid listing needs price_cents > 0")
+    def _normalized_pricing(data: dict) -> dict:
+        """Validates pricing and clears fields the model does not use. Raises
+        on contradictions instead of silently repricing."""
+        model, cents = data["pricing_model"], int(data.get("price_cents") or 0)
+        currency = (data.get("currency") or "USD").upper()
+        if currency not in SUPPORTED_CURRENCIES:
+            raise ValidationAppError("Unsupported currency. Use one of: " + ", ".join(SUPPORTED_CURRENCIES))
+        if model == "free":
+            if cents != 0:
+                raise ValidationAppError("A free listing must have price_cents 0")
+            if data.get("trial_days"):
+                raise ValidationAppError("Only subscription listings can offer a trial")
+            return {**data, "price_cents": 0, "billing_interval": None, "trial_days": 0, "currency": currency}
+        if cents < MIN_PRICE_CENTS:
+            raise ValidationAppError(f"A priced listing needs price_cents >= {MIN_PRICE_CENTS}")
+        if model == "paid":
+            if data.get("trial_days"):
+                raise ValidationAppError("Only subscription listings can offer a trial")
+            return {**data, "billing_interval": None, "trial_days": 0, "currency": currency}
+        return {**data, "billing_interval": data.get("billing_interval") or "month",
+                "trial_days": int(data.get("trial_days") or 0), "currency": currency}
 
     async def update_listing(self, listing_id: int, user_id: int, changes: dict) -> Listing:
         listing, publisher = await self._owned_listing(listing_id, user_id, for_update=True)
@@ -145,18 +164,42 @@ class MarketplacePublishService:
             raise ConflictError("This listing cannot be edited while suspended or removed")
         if "tags" in changes and changes["tags"] is not None:
             changes["tags"] = _clean_tags(changes["tags"])
-        model = changes.get("pricing_model", listing.pricing_model)
-        cents = changes.get("price_cents", listing.price_cents)
-        if model == "free" and "price_cents" not in changes:
-            cents = 0
-            changes["price_cents"] = 0
-        self._check_pricing(model, cents)
+        pricing_keys = ("pricing_model", "price_cents", "currency", "billing_interval", "trial_days")
+        normalized: dict = {}
+        if any(changes.get(k) is not None for k in pricing_keys):
+            model = changes.get("pricing_model") or listing.pricing_model
+            current = {k: getattr(listing, k) for k in pricing_keys}
+            if model != listing.pricing_model:
+                # Moving models: start from that model's defaults, not the old model's fields.
+                current.update(price_cents=0, billing_interval=None, trial_days=0)
+            merged = {**current, **{k: v for k, v in changes.items() if k in pricing_keys and v is not None},
+                      "pricing_model": model}
+            if listing.pricing_model == "subscription" and model != "subscription":
+                await self._ensure_no_live_subscribers(listing.id)
+            # Existing buyers/subscribers keep the price they paid (snapshotted on
+            # their purchase/subscription rows); new terms apply to new checkouts only.
+            normalized = self._normalized_pricing(merged)
         for key, value in changes.items():
-            if value is not None:
+            if value is not None and key not in pricing_keys:
                 setattr(listing, key, value)
+        for key in pricing_keys:
+            if key in normalized:
+                setattr(listing, key, normalized[key])
         await self._session.flush()
         await self._session.refresh(listing)
         return listing
+
+    async def _ensure_no_live_subscribers(self, listing_id: int) -> None:
+        from app.domain.billing.models import MarketplaceSubscription
+
+        live = (await self._session.execute(select(func.count()).select_from(MarketplaceSubscription).where(
+            MarketplaceSubscription.listing_id == listing_id,
+            MarketplaceSubscription.status.in_(("trialing", "active", "past_due", "unpaid")),
+        ))).scalar_one()
+        if live:
+            raise ConflictError(
+                f"This listing has {live} active subscriber(s); it cannot leave the subscription model "
+                "until those subscriptions end")
 
     async def list_listings(self, user_id: int, *, offset: int, limit: int) -> list[Listing]:
         publisher = await self.get_publisher(user_id)

@@ -59,6 +59,50 @@ export const listInvoices = (r: Req, orgId?: number) => get<Invoice[]>(r, `${bil
 export const listPayments = (r: Req, orgId?: number) => get<Payment[]>(r, `${billingBase(orgId)}/payments?limit=50`);
 export const completeTestCheckout = (r: Req, sessionId: string) => post<{ events: string[] }>(r, '/api/v1/billing/test/complete', { session_id: sessionId });
 export const buyListing = (r: Req, listingId: number) => post<{ checkout_id: number; url: string }>(r, `/api/v1/billing/marketplace/${listingId}/checkout`);
+export interface MarketplacePurchase {
+  id: number; listing_id: number; listing_slug: string; listing_name: string; status: string; amount_cents: number;
+  currency: string; amount_refunded_cents: number; created_at: string; completed_at: string | null;
+}
+export interface MarketplaceSubscription {
+  id: number; listing_id: number; listing_slug: string; listing_name: string; status: string; interval: Interval;
+  amount_cents: number; currency: string; trial_end: string | null; current_period_end: string | null;
+  cancel_at_period_end: boolean; canceled_at: string | null; created_at: string;
+}
+export interface PublisherSale {
+  id: number; listing_id: number; listing_name: string; kind: 'purchase' | 'subscription'; gross_cents: number;
+  fee_cents: number; net_cents: number; fee_bps: number; currency: string; status: string; created_at: string; reversed_at: string | null;
+}
+export interface PublisherSubscribers {
+  by_listing: Array<{ listing_id: number; listing_name: string; active: number; trialing: number; past_due: number; ended: number }>;
+  subscriptions: MarketplaceSubscription[];
+}
+export interface CommissionSummary {
+  currency: string; gross_cents: number; commission_cents: number; publisher_net_cents: number; reversed_gross_cents: number; entries: number;
+}
+const MP = '/api/v1/billing/marketplace';
+export const listMarketplacePurchases = (r: Req) => get<MarketplacePurchase[]>(r, `${MP}/purchases?limit=100`);
+export const listMarketplaceSubscriptions = (r: Req) => get<MarketplaceSubscription[]>(r, `${MP}/subscriptions`);
+export const listMarketplaceSubscriptionInvoices = (r: Req, id: number) => get<Invoice[]>(r, `${MP}/subscriptions/${id}/invoices`);
+export const cancelMarketplaceSubscription = (r: Req, id: number, immediately: boolean) =>
+  post<MarketplaceSubscription>(r, `${MP}/subscriptions/${id}/cancel`, { immediately });
+export const resumeMarketplaceSubscription = (r: Req, id: number) => post<MarketplaceSubscription>(r, `${MP}/subscriptions/${id}/resume`);
+export const getPublisherSales = (r: Req) => get<PublisherSale[]>(r, '/api/v1/billing/publisher/sales?limit=100');
+export const getPublisherSubscribers = (r: Req) => get<PublisherSubscribers>(r, '/api/v1/billing/publisher/subscriptions');
+export const adminCommission = (r: Req) => get<CommissionSummary[]>(r, '/api/v1/admin/billing/marketplace/commission');
+
+/** Downloads a one-time purchase receipt with the session token. */
+export async function downloadPurchaseReceipt(token: string | null, purchaseId: number): Promise<void> {
+  const response = await fetch(buildApiUrl(`${MP}/purchases/${purchaseId}/receipt`), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) throw new Error('The receipt could not be downloaded.');
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `receipt-${purchaseId}.html`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
 export const getPublisherRevenue = (r: Req) => get<RevenueSummary[]>(r, '/api/v1/billing/publisher/revenue');
 export const setBillingOwner = (r: Req, orgId: number, userId: number) =>
   r<BillingOverview>(`${billingBase(orgId)}/owner`, { method: 'PUT', json: { user_id: userId } });

@@ -11,8 +11,13 @@ import {
 } from '@/lib/api/marketplace';
 import { useAction, useLoader } from '@/lib/use-loader';
 
-export const price = (l: Listing): string =>
-  (l.pricing_model === 'free' ? 'Free' : `${(l.price_cents / 100).toFixed(2)} ${l.currency}`);
+export const price = (l: Listing): string => {
+  if (l.pricing_model === 'free') return 'Free';
+  const amount = `${(l.price_cents / 100).toFixed(2)} ${l.currency}`;
+  if (l.pricing_model !== 'subscription') return amount;
+  const trial = l.trial_days ? ` (${l.trial_days}-day trial)` : '';
+  return `${amount}/${l.billing_interval ?? 'month'}${trial}`;
+};
 export const rating = (l: { rating_average: number | null; rating_count: number }): string =>
   (l.rating_average !== null ? `${l.rating_average}★ (${l.rating_count})` : 'no ratings');
 
@@ -80,7 +85,8 @@ function InstallBox({ listing, onInstalled }: { listing: ListingDetail; onInstal
   const schema = configSchemaOf(listing.content);
   const [config, setConfig] = useState<ConfigValues>(() => initialConfig(schema));
   const { busy, act } = useAction(setError);
-  const paid = listing.pricing_model === 'paid';
+  const needsPayment = listing.pricing_model !== 'free' && !listing.entitled;
+  const subscription = listing.pricing_model === 'subscription';
   return (
     <Card title={`Install v${listing.version ?? ''}`}>
       <ErrorNote message={error} />
@@ -89,12 +95,14 @@ function InstallBox({ listing, onInstalled }: { listing: ListingDetail; onInstal
         <ul>{listing.capabilities.map((c) => <li key={c}><code className="panel-mono">{c}</code></li>)}</ul>
       )}
       <p className="panel-muted">Risk: <Badge value={listing.risk_level ?? 'low'} />. Approval-gated tools still ask you before each use; runs count toward your quotas.</p>
-      {paid ? (
+      {needsPayment ? (
         <p role="status">
-          Paid listing ({price(listing)}). Buy it first; once the payment is confirmed you can install it.{' '}
+          {subscription
+            ? `Subscription listing (${price(listing)}). Subscribe first; once the payment provider confirms it you can install and run it.`
+            : `Paid listing (${price(listing)}). Buy it first; once the payment is confirmed you can install it.`}{' '}
           <button type="button" className="button-secondary panel-button-sm" disabled={busy}
             onClick={() => { void act(async () => { window.location.assign((await buyListing(requestAuthenticated, listing.id)).url); }); }}>
-            Buy for {price(listing)}
+            {subscription ? `Subscribe for ${price(listing)}` : `Buy for ${price(listing)}`}
           </button>
         </p>
       ) : null}
@@ -104,7 +112,7 @@ function InstallBox({ listing, onInstalled }: { listing: ListingDetail; onInstal
         <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
         I understand and grant exactly these capabilities.
       </label>
-      <button type="button" className="button-primary panel-button-sm" disabled={busy || !accepted || !listing.compatible}
+      <button type="button" className="button-primary panel-button-sm" disabled={busy || !accepted || !listing.compatible || needsPayment}
         onClick={() => { void act(async () => { await installListing(requestAuthenticated, listing.id, listing.capabilities, config); onInstalled(); }); }}>
         Install
       </button>

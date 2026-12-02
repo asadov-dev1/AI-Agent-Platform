@@ -95,7 +95,18 @@ class AgentCatalogService:
         if is_known_agent_id(ref):
             return True
         custom_id = parse_custom_agent_ref(ref)
-        return custom_id is not None and await self._repo.get_usable(custom_id, user_id) is not None
+        return custom_id is not None and await self._get_runnable(custom_id, user_id) is not None
+
+    async def _get_runnable(self, custom_id: int, user_id: int) -> CustomAgent | None:
+        """``get_usable`` plus the marketplace entitlement: an agent from a
+        priced listing runs only while the purchase/subscription is valid."""
+        agent = await self._repo.get_usable(custom_id, user_id)
+        if agent is not None and agent.marketplace_managed:
+            from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+
+            if await MarketplaceEntitlementService(self._session, self._settings).blocked_agent_ids(user_id, {agent.id}):
+                return None
+        return agent
 
     async def resolve(self, ref: str | None, user_id: int) -> AgentDefinition:
         """The AgentDefinition to execute with. A custom agent the user
@@ -105,7 +116,7 @@ class AgentCatalogService:
         custom_id = parse_custom_agent_ref(ref) if ref else None
         if custom_id is None:
             return get_agent_by_id(ref)
-        agent = await self._repo.get_usable(custom_id, user_id)
+        agent = await self._get_runnable(custom_id, user_id)
         return to_definition(agent) if agent is not None else DEFAULT_AGENT
 
     async def list_usable(self, user_id: int) -> list[AgentDefinition]:
@@ -113,10 +124,14 @@ class AgentCatalogService:
         agents and the published agents they installed. The planner picks
         from exactly this set, so delegation never reaches an agent the
         user could not have chosen themselves."""
+        from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+
         agents = list_builtin_agents()
-        seen: set[int] = set()
+        owned = await self._repo.list_owned(user_id)
+        seen: set[int] = await MarketplaceEntitlementService(self._session, self._settings).blocked_agent_ids(
+            user_id, {a.id for a in owned if a.marketplace_managed})
         for custom in [
-            *await self._repo.list_owned(user_id),
+            *owned,
             *await self._repo.list_installed(user_id),
             *await self._repo.list_org_shared(user_id),
         ]:
@@ -129,7 +144,7 @@ class AgentCatalogService:
         custom_id = parse_custom_agent_ref(ref)
         if custom_id is None:
             return None
-        agent = await self._repo.get_usable(custom_id, user_id)
+        agent = await self._get_runnable(custom_id, user_id)
         return agent.default_model if agent is not None else None
 
     # --- owner operations --------------------------------------------------

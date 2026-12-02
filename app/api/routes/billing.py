@@ -22,10 +22,13 @@ from app.schemas.billing import (
     BillingOverviewResponse, BillingOwnerRequest, CancelRequest, ChangePlanRequest, CheckoutRequest,
     CheckoutResponse, InvoiceResponse, MeterLineResponse, PaymentResponse, PlanResponse,
     RevenueSummaryResponse, SubscriptionResponse, TestCompleteRequest, UrlResponse,
+    MarketplacePurchaseResponse, MarketplaceSubscriptionResponse, PublisherSaleResponse,
+    PublisherSubscriptionsResponse,
 )
 from app.services.billing_admin_service import BillingAdminService
 from app.services.billing_invoice_render import render_invoice_html
 from app.services.billing_service import BillingOwner, BillingService
+from app.services.marketplace_commerce_service import MarketplaceCommerceService
 from app.services.billing_test_mode import complete_test_checkout
 from app.services.billing_webhook_service import BillingWebhookService
 from app.services.organization_service import OrganizationService
@@ -222,9 +225,80 @@ async def payments(before_id: int | None = Query(default=None, ge=1), limit: int
 async def marketplace_checkout(listing_id: int, request: Request, user: User = Depends(get_current_user),
                                session: AsyncSession = Depends(get_db_session), _rl: None = Depends(_write_limit)):
     await _guard_owner(session, BillingOwner(user_id=user.id), user, request, manage=True)
-    result = await BillingService(session).start_listing_purchase(user, listing_id, request)
+    result = await BillingService(session).start_listing_checkout(user, listing_id, request)
     await session.commit()
     return CheckoutResponse(**result)
+
+
+@router.get("/marketplace/purchases", response_model=list[MarketplacePurchaseResponse])
+async def marketplace_purchases(before_id: int | None = Query(default=None, ge=1),
+                                limit: int = Query(default=25, ge=1, le=100), user: User = Depends(get_current_user),
+                                session: AsyncSession = Depends(get_db_session)):
+    return await MarketplaceCommerceService(session).buyer_purchases(user.id, before_id, limit)
+
+
+@router.get("/marketplace/purchases/{purchase_id}/receipt")
+async def marketplace_purchase_receipt(purchase_id: int, user: User = Depends(get_current_user),
+                                       session: AsyncSession = Depends(get_db_session)):
+    number, html = await MarketplaceCommerceService(session).purchase_receipt_html(user.id, purchase_id)
+    return Response(html, media_type="text/html; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="receipt-{number}.html"',
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'", "Cache-Control": "private, no-store"})
+
+
+@router.get("/marketplace/subscriptions", response_model=list[MarketplaceSubscriptionResponse])
+async def marketplace_subscriptions(user: User = Depends(get_current_user),
+                                    session: AsyncSession = Depends(get_db_session)):
+    return await MarketplaceCommerceService(session).buyer_subscriptions(user.id)
+
+
+@router.get("/marketplace/subscriptions/{subscription_id}/invoices", response_model=list[InvoiceResponse])
+async def marketplace_subscription_invoices(subscription_id: int, user: User = Depends(get_current_user),
+                                            session: AsyncSession = Depends(get_db_session)):
+    return await MarketplaceCommerceService(session).subscription_invoices(user.id, subscription_id)
+
+
+async def _mp_sub_response(session: AsyncSession, user: User, subscription_id: int) -> dict:
+    for item in await MarketplaceCommerceService(session).buyer_subscriptions(user.id):
+        if item["id"] == subscription_id:
+            return item
+    raise NotFoundError("Subscription not found")
+
+
+@router.post("/marketplace/subscriptions/{subscription_id}/cancel", response_model=MarketplaceSubscriptionResponse)
+async def marketplace_subscription_cancel(subscription_id: int, body: CancelRequest, request: Request,
+                                          user: User = Depends(get_current_user),
+                                          session: AsyncSession = Depends(get_db_session),
+                                          _rl: None = Depends(_write_limit)):
+    await _guard_owner(session, BillingOwner(user_id=user.id), user, request, manage=True)
+    await BillingService(session).cancel_listing_subscription(user, subscription_id, immediately=body.immediately,
+                                                              request=request)
+    await session.commit()
+    return await _mp_sub_response(session, user, subscription_id)
+
+
+@router.post("/marketplace/subscriptions/{subscription_id}/resume", response_model=MarketplaceSubscriptionResponse)
+async def marketplace_subscription_resume(subscription_id: int, request: Request,
+                                          user: User = Depends(get_current_user),
+                                          session: AsyncSession = Depends(get_db_session),
+                                          _rl: None = Depends(_write_limit)):
+    await _guard_owner(session, BillingOwner(user_id=user.id), user, request, manage=True)
+    await BillingService(session).resume_listing_subscription(user, subscription_id, request=request)
+    await session.commit()
+    return await _mp_sub_response(session, user, subscription_id)
+
+
+@router.get("/publisher/sales", response_model=list[PublisherSaleResponse])
+async def publisher_sales(before_id: int | None = Query(default=None, ge=1),
+                          limit: int = Query(default=50, ge=1, le=100), user: User = Depends(get_current_user),
+                          session: AsyncSession = Depends(get_db_session)):
+    return await MarketplaceCommerceService(session).publisher_sales(user.id, before_id, limit)
+
+
+@router.get("/publisher/subscriptions", response_model=PublisherSubscriptionsResponse)
+async def publisher_subscriptions(user: User = Depends(get_current_user),
+                                  session: AsyncSession = Depends(get_db_session)):
+    return await MarketplaceCommerceService(session).publisher_subscriptions(user.id)
 
 
 @router.get("/publisher/revenue", response_model=list[RevenueSummaryResponse])

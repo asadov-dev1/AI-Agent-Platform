@@ -40,12 +40,14 @@ _settings = get_settings()
 IdPath = Annotated[int, Path(ge=1, le=POSTGRES_INTEGER_MAX)]
 
 
-def listing_view(listing, publisher, version, installed: bool = False) -> dict:
+def listing_view(listing, publisher, version, installed: bool = False, entitled: bool | None = None) -> dict:
     return {
         "id": listing.id, "slug": listing.slug, "kind": listing.kind, "name": listing.name,
         "summary": listing.summary, "description": listing.description, "category": listing.category,
         "tags": list(listing.tags), "pricing_model": listing.pricing_model,
         "price_cents": listing.price_cents, "currency": listing.currency,
+        "billing_interval": listing.billing_interval, "trial_days": listing.trial_days,
+        "entitled": listing.pricing_model == "free" if entitled is None else entitled,
         "publisher": {"slug": publisher.slug, "display_name": publisher.display_name, "verified": publisher.verified},
         "version": version.version, "capabilities": list(version.capabilities),
         "risk_level": version.risk_level, "compatible": is_compatible(version.min_platform_version),
@@ -65,9 +67,12 @@ def public_content(listing, version, viewer_id: int, publisher) -> dict:
 
 
 async def _detail(service: MarketplaceDiscoveryService, listing, publisher, version, user_id: int) -> dict:
+    from app.services.marketplace_entitlement_service import MarketplaceEntitlementService
+
     installed = await service.installed_listing_ids(user_id, [listing.id])
+    entitled = await MarketplaceEntitlementService(service._session).has_access(user_id, listing, publisher.user_id)
     return {
-        **listing_view(listing, publisher, version, listing.id in installed),
+        **listing_view(listing, publisher, version, listing.id in installed, entitled),
         "content": public_content(listing, version, user_id, publisher), "changelog": version.changelog,
         "versions": await service.approved_versions(listing.id),
         "run_count_30d": await service.run_count(listing.id),
@@ -82,7 +87,7 @@ async def search_listings(
     category: str | None = Query(default=None, max_length=40),
     tag: str | None = Query(default=None, max_length=24),
     verified_only: bool = False,
-    pricing: Literal["free", "paid"] | None = None,
+    pricing: Literal["free", "paid", "subscription"] | None = None,
     min_rating: float | None = Query(default=None, ge=1, le=5),
     sort: Literal["popular", "rating", "newest"] = "popular",
     offset: int = Query(default=0, ge=0, le=10_000),

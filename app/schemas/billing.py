@@ -212,3 +212,72 @@ class RevenueSummaryResponse(BaseModel):
     reversed_cents: int
     entries: int
     payouts_enabled: bool = False
+
+
+# ----- marketplace commerce ------------------------------------------------------
+
+class MarketplacePurchaseResponse(BaseModel):
+    id: int
+    listing_id: int
+    listing_slug: str
+    listing_name: str
+    status: str
+    amount_cents: int
+    currency: str
+    amount_refunded_cents: int
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class MarketplaceSubscriptionResponse(BaseModel):
+    id: int
+    listing_id: int
+    listing_slug: str
+    listing_name: str
+    status: str
+    interval: str
+    amount_cents: int
+    currency: str
+    trial_end: datetime | None
+    current_period_end: datetime | None
+    cancel_at_period_end: bool
+    canceled_at: datetime | None
+    created_at: datetime
+
+
+class PublisherSaleResponse(BaseModel):
+    id: int
+    listing_id: int
+    listing_name: str
+    kind: str
+    gross_cents: int
+    fee_cents: int
+    net_cents: int
+    fee_bps: int
+    currency: str
+    status: str
+    created_at: datetime
+    reversed_at: datetime | None
+
+
+class PublisherListingSubscribers(BaseModel):
+    listing_id: int
+    listing_name: str
+    active: int
+    trialing: int
+    past_due: int
+    ended: int
+
+
+class PublisherSubscriptionsResponse(BaseModel):
+    by_listing: list[PublisherListingSubscribers]
+    subscriptions: list[MarketplaceSubscriptionResponse]
+
+
+class CommissionSummaryResponse(BaseModel):
+    currency: str
+    gross_cents: int
+    commission_cents: int
+    publisher_net_cents: int
+    reversed_gross_cents: int
+    entries: int
