@@ -197,3 +197,6 @@ export const listAuditLogs = (r: Req, filters: { action?: string; outcome?: stri
 export const getPlatformMetrics = (r: Req, sinceHours: number) =>
   get<Record<string, unknown>>(r, `/api/v1/admin/metrics/summary?since_hours=${sinceHours}`);
 export const getMyQuota = (r: Req) => get<QuotaStatus>(r, '/api/v1/usage/quota');
+
+export const changePassword = (r: Req, currentPassword: string, newPassword: string) =>
+  send<void>(r, 'POST', '/api/v1/auth/password', { current_password: currentPassword, new_password: newPassword });

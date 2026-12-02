@@ -17,7 +17,7 @@ from app.repositories.device_repository import DeviceRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.admin import MeResponse
-from app.schemas.auth import LoginRequest, RefreshRequest, RegisterRequest, TokenResponse
+from app.schemas.auth import LoginRequest, PasswordChangeRequest, RefreshRequest, RegisterRequest, TokenResponse
 from app.repositories.organization_repository import OrganizationRepository
 from app.services.mfa_service import MfaService
 from app.services.audit_service import FAILURE, AuditService
@@ -44,6 +44,13 @@ async def register(
     settings: Settings = Depends(get_settings),
     _rate_limit: None = Depends(rate_limiter("register", _settings.rate_limit_login_per_minute)),
 ) -> dict:
+    from app.services.platform_settings_service import get_settings_document
+
+    policy = (await get_settings_document(session)).registration
+    if policy.mode == "closed":
+        from app.core.exceptions import AuthorizationError
+
+        raise AuthorizationError(policy.message or "Registration is currently closed")
     service = _service(session, settings)
     user_id = await service.register(payload.username, payload.password)
     await AuditService(session).record(
@@ -147,4 +154,43 @@ async def me(current_user: User = Depends(get_current_user)) -> MeResponse:
         role=current_user.role,
         permissions=sorted(p.value for p in permissions_for_role(current_user.role)),
         created_at=current_user.created_at,
+        must_change_password=current_user.must_change_password,
     )
+
+
+@router.post("/password", status_code=204)
+async def change_password(
+    payload: PasswordChangeRequest,
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(_bearer),
+    settings: Settings = Depends(get_settings),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(rate_limiter("password_change", _settings.rate_limit_login_per_minute)),
+) -> None:
+    """Replaces the caller's password (required on first super-admin
+    login and after an administrator-forced reset). Every other session
+    of the account is ended; the current one stays signed in."""
+    from app.core.security import hash_password_async, verify_password_async
+
+    if not await verify_password_async(payload.current_password, current_user.password_hash):
+        await AuditService(session).record(
+            "auth.password_change", actor_user_id=current_user.id, outcome=FAILURE, request=request
+        )
+        await session.commit()
+        raise AuthenticationError("Current password is incorrect")
+    if payload.new_password == payload.current_password:
+        from app.core.exceptions import ValidationAppError
+
+        raise ValidationAppError("The new password must differ from the current one")
+    decoded = decode_access_token(credentials.credentials, settings)
+    current_user.password_hash = await hash_password_async(payload.new_password)
+    current_user.must_change_password = False
+    await RefreshTokenRepository(session).revoke_all_for_user(
+        current_user.id, except_family=decoded.session_id
+    )
+    await AuditService(session).record(
+        "auth.password_change", actor_user_id=current_user.id, resource_type="user",
+        resource_id=current_user.id, request=request,
+    )
+    await session.commit()

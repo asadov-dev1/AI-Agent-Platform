@@ -1,0 +1,267 @@
+"""Super-admin control center API (``/api/v1/super-admin``).
+
+Access: ``Permission.superadmin_access`` (role ``superadmin`` only; a
+denial is audited) plus an explicit role check, interactive login only
+(API keys never carry platform permissions), and a dedicated per-user
+rate limit. Requests are bearer-token authenticated, so they are not
+exposed to CSRF (no ambient cookie credentials).
+
+Ordinary administration (/api/v1/admin/*: quotas, ops, billing,
+marketplace moderation, organizations) is reused by the control center
+UI directly; super administrators hold every one of those permissions.
+"""
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Body, Depends, Path, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.dependencies.auth import require_permission
+from app.api.dependencies.params import POSTGRES_INTEGER_MAX
+from app.api.dependencies.rate_limit import rate_limiter
+from app.core.permissions import Permission
+from app.database.session import get_db_session
+from app.domain.users.models import User
+from app.schemas.admin import AuditLogResponse
+from app.services.audit_service import AuditService
+from app.services.platform_settings_service import PlatformSettingsService
+from app.services.super_admin_service import SuperAdminService, require_superadmin_role
+
+
+async def _superadmin(
+    user: User = Depends(require_permission(Permission.superadmin_access)),
+) -> User:
+    require_superadmin_role(user)
+    return user
+
+
+router = APIRouter(
+    prefix="/api/v1/super-admin",
+    tags=["super-admin"],
+    dependencies=[Depends(rate_limiter("super_admin", 240))],
+)
+
+IdPath = Annotated[int, Path(ge=1, le=POSTGRES_INTEGER_MAX)]
+Admin = Annotated[User, Depends(_superadmin)]
+Session = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+class ReasonBody(BaseModel):
+    reason: str = Field(default="", max_length=300)
+
+
+class DeleteBody(BaseModel):
+    confirm_username: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=300)
+
+
+class RoleBody(BaseModel):
+    role: Literal["user", "admin", "superadmin"]
+
+
+class ContactStatusBody(BaseModel):
+    status: Literal["new", "handled", "spam"]
+
+
+class ContactMessageResponse(BaseModel):
+    id: int
+    kind: str
+    name: str
+    email: str
+    subject: str
+    message: str
+    status: str
+    handled_by: int | None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+@router.get("/dashboard")
+async def dashboard(_admin: Admin, session: Session) -> dict:
+    return await SuperAdminService(session).dashboard()
+
+
+# ----- users -------------------------------------------------------------------
+
+
+@router.get("/users")
+async def list_users(
+    _admin: Admin, session: Session,
+    search: str | None = Query(default=None, min_length=1, max_length=64),
+    status: Literal["active", "suspended", "deleted"] | None = None,
+    role: Literal["user", "admin", "superadmin"] | None = None,
+    before_id: int | None = Query(default=None, ge=1, le=POSTGRES_INTEGER_MAX),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    return await SuperAdminService(session).list_users(
+        search=search, status=status, role=role, before_id=before_id, limit=limit
+    )
+
+
+@router.get("/users/{user_id}")
+async def user_detail(user_id: IdPath, _admin: Admin, session: Session) -> dict:
+    return await SuperAdminService(session).user_detail(user_id)
+
+
+async def _commit(session: AsyncSession, result):
+    await session.commit()
+    return result
+
+
+@router.post("/users/{user_id}/suspend")
+async def suspend_user(user_id: IdPath, request: Request, admin: Admin, session: Session,
+                       body: ReasonBody = Body(default_factory=ReasonBody)) -> dict:
+    return await _commit(session, await SuperAdminService(session).set_active(admin, user_id, False, body.reason, request))
+
+
+@router.post("/users/{user_id}/reactivate")
+async def reactivate_user(user_id: IdPath, request: Request, admin: Admin, session: Session,
+                          body: ReasonBody = Body(default_factory=ReasonBody)) -> dict:
+    return await _commit(session, await SuperAdminService(session).set_active(admin, user_id, True, body.reason, request))
+
+
+@router.post("/users/{user_id}/delete")
+async def delete_user(user_id: IdPath, body: DeleteBody, request: Request, admin: Admin, session: Session) -> dict:
+    """Soft delete: deactivates, ends sessions, revokes API keys and keeps
+    all data. Reversible with /restore."""
+    return await _commit(
+        session, await SuperAdminService(session).soft_delete(admin, user_id, body.confirm_username, body.reason, request)
+    )
+
+
+@router.post("/users/{user_id}/restore")
+async def restore_user(user_id: IdPath, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).restore(admin, user_id, request))
+
+
+@router.post("/users/{user_id}/revoke-sessions")
+async def revoke_sessions(user_id: IdPath, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).revoke_sessions(admin, user_id, request))
+
+
+@router.post("/users/{user_id}/revoke-api-keys")
+async def revoke_api_keys(user_id: IdPath, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).revoke_api_keys(admin, user_id, request))
+
+
+@router.post("/users/{user_id}/force-password-reset")
+async def force_password_reset(user_id: IdPath, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).force_password_reset(admin, user_id, request))
+
+
+@router.put("/users/{user_id}/role")
+async def set_role(user_id: IdPath, body: RoleBody, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).set_role(admin, user_id, body.role, request))
+
+
+# ----- organizations, jobs, executions -------------------------------------------
+
+
+@router.get("/organizations")
+async def list_organizations(
+    _admin: Admin, session: Session,
+    search: str | None = Query(default=None, min_length=1, max_length=64),
+    status: Literal["active", "suspended", "deleted"] | None = None,
+    limit: int = Query(default=100, ge=1, le=200),
+) -> list[dict]:
+    return await SuperAdminService(session).list_organizations(search=search, status=status, limit=limit)
+
+
+@router.get("/jobs")
+async def list_jobs(
+    _admin: Admin, session: Session,
+    status: Literal["queued", "running", "completed", "failed", "cancelled"] | None = None,
+    job_type: str | None = Query(default=None, min_length=1, max_length=48),
+    limit: int = Query(default=100, ge=1, le=200),
+) -> list[dict]:
+    return await SuperAdminService(session).list_jobs(status=status, job_type=job_type, limit=limit)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(job_id: IdPath, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).cancel_job(admin, job_id, request))
+
+
+@router.post("/jobs/{job_id}/retry")
+async def retry_job(job_id: IdPath, request: Request, admin: Admin, session: Session) -> dict:
+    return await _commit(session, await SuperAdminService(session).retry_job(admin, job_id, request))
+
+
+@router.get("/executions")
+async def list_executions(
+    _admin: Admin, session: Session,
+    status: str | None = Query(default=None, min_length=1, max_length=16),
+    limit: int = Query(default=100, ge=1, le=200),
+) -> list[dict]:
+    return await SuperAdminService(session).list_executions(status=status, limit=limit)
+
+
+# ----- global configuration ----------------------------------------------------
+
+
+@router.get("/settings")
+async def get_settings_document(_admin: Admin, session: Session) -> dict:
+    return (await PlatformSettingsService(session).current()).model_dump()
+
+
+@router.put("/settings/{key}")
+async def put_setting(
+    key: Literal["feature_flags", "registration", "maintenance", "announcement"],
+    request: Request, admin: Admin, session: Session, value: dict = Body(...),
+) -> dict:
+    before, after = await PlatformSettingsService(session).update(key, value, admin.id)
+    await AuditService(session).record(
+        "superadmin.settings.update", actor_user_id=admin.id, resource_type="platform_setting",
+        resource_id=key, details={"before": before, "after": after}, request=request,
+    )
+    await session.commit()
+    return after
+
+
+# ----- audit ---------------------------------------------------------------------
+
+
+@router.get("/audit", response_model=list[AuditLogResponse])
+async def search_audit(
+    _admin: Admin, session: Session,
+    action: str | None = Query(default=None, min_length=1, max_length=64),
+    actor_user_id: int | None = Query(default=None, ge=1, le=POSTGRES_INTEGER_MAX),
+    resource_type: str | None = Query(default=None, min_length=1, max_length=64),
+    resource_id: str | None = Query(default=None, min_length=1, max_length=64),
+    outcome: Literal["success", "failure", "denied"] | None = None,
+    request_id: str | None = Query(default=None, min_length=1, max_length=64),
+    since_hours: int | None = Query(default=None, ge=1, le=24 * 365),
+    before_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[AuditLogResponse]:
+    since = datetime.now(timezone.utc) - timedelta(hours=since_hours) if since_hours else None
+    entries = await SuperAdminService(session).search_audit(
+        action=action, actor_user_id=actor_user_id, resource_type=resource_type, resource_id=resource_id,
+        outcome=outcome, request_id=request_id, since=since, before_id=before_id, limit=limit,
+    )
+    return [AuditLogResponse.model_validate(e) for e in entries]
+
+
+# ----- contact inbox ---------------------------------------------------------------
+
+
+@router.get("/contact-messages", response_model=list[ContactMessageResponse])
+async def list_contact(
+    _admin: Admin, session: Session,
+    status: Literal["new", "handled", "spam"] | None = None,
+    limit: int = Query(default=100, ge=1, le=200),
+) -> list[ContactMessageResponse]:
+    rows = await SuperAdminService(session).list_contact(status=status, limit=limit)
+    return [ContactMessageResponse.model_validate(r) for r in rows]
+
+
+@router.post("/contact-messages/{message_id}/status", response_model=ContactMessageResponse)
+async def set_contact_status(
+    message_id: IdPath, body: ContactStatusBody, request: Request, admin: Admin, session: Session
+) -> ContactMessageResponse:
+    message = await SuperAdminService(session).set_contact_status(admin, message_id, body.status, request)
+    response = ContactMessageResponse.model_validate(message)
+    await session.commit()
+    return response

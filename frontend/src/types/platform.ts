@@ -6,6 +6,7 @@ export interface Me {
   role: string;
   permissions: string[];
   created_at: string;
+  must_change_password?: boolean;
 }
 
 export interface NotificationItem {

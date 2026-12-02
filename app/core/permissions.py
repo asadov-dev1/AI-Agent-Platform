@@ -28,14 +28,22 @@ class Permission(str, Enum):
     admin_billing_write = "admin:billing:write"
     admin_ops_read = "admin:ops:read"
     admin_ops_write = "admin:ops:write"
+    # Super-admin control center (/api/v1/super-admin). Never granted to
+    # ordinary administrators: platform configuration, account deletion,
+    # forced password resets, role grants and job intervention.
+    superadmin_access = "superadmin:access"
 
 
 ROLE_USER = "user"
 ROLE_ADMIN = "admin"
+ROLE_SUPERADMIN = "superadmin"
+
+_SUPERADMIN_ONLY = frozenset({Permission.superadmin_access})
 
 ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
     ROLE_USER: frozenset(),
-    ROLE_ADMIN: frozenset(Permission),
+    ROLE_ADMIN: frozenset(Permission) - _SUPERADMIN_ONLY,
+    ROLE_SUPERADMIN: frozenset(Permission),
 }
 
 

@@ -65,3 +65,4 @@ class MeResponse(BaseModel):
     role: str
     permissions: list[str]
     created_at: datetime
+    must_change_password: bool = False

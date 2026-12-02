@@ -41,7 +41,13 @@ export function AppShell({ children }: { children: ReactNode }): ReactElement {
     if (!isAuthenticated) return;
     let cancelled = false;
     void getMe(requestAuthenticated)
-      .then((me) => { if (!cancelled) setPermissions(Array.isArray(me?.permissions) ? me.permissions : []); })
+      .then((me) => {
+        if (cancelled) return;
+        // A forced reset (or first super-admin login): the API refuses
+        // everything else until the password is replaced.
+        if (me?.must_change_password) { router.replace('/account/password'); return; }
+        setPermissions(Array.isArray(me?.permissions) ? me.permissions : []);
+      })
       .catch(() => undefined);
     const poll = () => {
       if (document.visibilityState !== 'visible') return;
@@ -53,7 +59,7 @@ export function AppShell({ children }: { children: ReactNode }): ReactElement {
     const timer = window.setInterval(poll, 20000);
     document.addEventListener('visibilitychange', poll);
     return () => { cancelled = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
-  }, [isAuthenticated, requestAuthenticated]);
+  }, [isAuthenticated, requestAuthenticated, router]);
 
   // Drawer: focus the first control on open, trap Tab, close on Escape,
   // lock background scroll, and return focus to the menu button on close

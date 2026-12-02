@@ -1,0 +1,56 @@
+import type { AuthenticatedRequest as Req } from '@/lib/api/client';
+
+const S = '/api/v1/super-admin';
+const qs = (params: Record<string, string | number | undefined | null>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : '';
+};
+const post = <T,>(r: Req, path: string, json?: unknown) => r<T>(path, json === undefined ? { method: 'POST' } : { method: 'POST', json });
+
+export interface SaUser {
+  id: number; username: string; role: 'user' | 'admin' | 'superadmin'; is_active: boolean;
+  must_change_password: boolean; deleted_at: string | null; created_at: string;
+}
+export interface SaUserDetail extends SaUser {
+  mfa_enabled: boolean; active_sessions: number;
+  api_keys: { id: number; name: string; prefix: string; scopes: string[]; revoked: boolean; expires_at: string | null; last_used_at: string | null }[];
+  organizations: { id: number; name: string; status: string; role: string }[];
+  usage_30d: { total_tokens: number; executions: number };
+  recent_activity: { id: number; action: string; outcome: string; created_at: string }[];
+}
+export interface SaOrg { id: number; name: string; slug: string; status: string; owner_id: number; owner_username: string; members: number; require_mfa: boolean; created_at: string; deleted_at: string | null }
+export interface SaJob { id: number; job_type: string; status: string; user_id: number | null; attempts: number; error: string | null; created_at: string; started_at: string | null; completed_at: string | null }
+export interface SaExecution { id: number; conversation_id: number; user_id: number; status: string; agent: string | null; model: string | null; created_at: string; completed_at: string | null; recovery_count: number }
+export interface SaAudit { id: number; actor_user_id: number | null; action: string; resource_type: string | null; resource_id: string | null; outcome: string; request_id: string | null; ip_address: string | null; details: Record<string, unknown>; created_at: string }
+export interface SaContact { id: number; kind: string; name: string; email: string; subject: string; message: string; status: string; handled_by: number | null; created_at: string }
+export interface SaSettings {
+  feature_flags: Record<string, boolean>;
+  registration: { mode: 'open' | 'closed'; message: string };
+  maintenance: { enabled: boolean; message: string };
+  announcement: { enabled: boolean; level: 'info' | 'warning' | 'critical'; message: string };
+}
+export type SaDashboard = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+export const saDashboard = (r: Req) => r<SaDashboard>(`${S}/dashboard`);
+export const saUsers = (r: Req, p: { search?: string; status?: string; role?: string }) => r<SaUser[]>(`${S}/users${qs({ ...p, limit: 100 })}`);
+export const saUser = (r: Req, id: number) => r<SaUserDetail>(`${S}/users/${id}`);
+export const saSuspend = (r: Req, id: number, reason: string) => post<SaUser>(r, `${S}/users/${id}/suspend`, { reason });
+export const saReactivate = (r: Req, id: number) => post<SaUser>(r, `${S}/users/${id}/reactivate`, {});
+export const saDelete = (r: Req, id: number, confirm_username: string, reason: string) => post<SaUser>(r, `${S}/users/${id}/delete`, { confirm_username, reason });
+export const saRestore = (r: Req, id: number) => post<SaUser>(r, `${S}/users/${id}/restore`);
+export const saRevokeSessions = (r: Req, id: number) => post<{ sessions_ended: number }>(r, `${S}/users/${id}/revoke-sessions`);
+export const saRevokeKeys = (r: Req, id: number) => post<{ api_keys_revoked: number }>(r, `${S}/users/${id}/revoke-api-keys`);
+export const saForceReset = (r: Req, id: number) => post<{ temporary_password: string; sessions_ended: number }>(r, `${S}/users/${id}/force-password-reset`);
+export const saSetRole = (r: Req, id: number, role: string) => r<SaUser>(`${S}/users/${id}/role`, { method: 'PUT', json: { role } });
+export const saOrgs = (r: Req, p: { search?: string; status?: string }) => r<SaOrg[]>(`${S}/organizations${qs(p)}`);
+export const saOrgAction = (r: Req, id: number, action: 'suspend' | 'reinstate') => post<void>(r, `/api/v1/admin/organizations/${id}/${action}`);
+export const saJobs = (r: Req, p: { status?: string; job_type?: string }) => r<SaJob[]>(`${S}/jobs${qs(p)}`);
+export const saJobAction = (r: Req, id: number, action: 'retry' | 'cancel') => post<{ id: number; status: string }>(r, `${S}/jobs/${id}/${action}`);
+export const saExecutions = (r: Req, status?: string) => r<SaExecution[]>(`${S}/executions${qs({ status })}`);
+export const saSettings = (r: Req) => r<SaSettings>(`${S}/settings`);
+export const saPutSetting = <K extends keyof SaSettings>(r: Req, key: K, value: SaSettings[K]) => r<SaSettings[K]>(`${S}/settings/${key}`, { method: 'PUT', json: value });
+export const saAudit = (r: Req, p: Record<string, string | number | undefined>) => r<SaAudit[]>(`${S}/audit${qs({ ...p, limit: 200 })}`);
+export const saContacts = (r: Req, status?: string) => r<SaContact[]>(`${S}/contact-messages${qs({ status })}`);
+export const saContactStatus = (r: Req, id: number, status: string) => post<SaContact>(r, `${S}/contact-messages/${id}/status`, { status });

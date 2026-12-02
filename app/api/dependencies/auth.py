@@ -127,7 +127,20 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise AuthenticationError("Account is inactive or does not exist")
 
+    if user.must_change_password and request.url.path not in _PASSWORD_CHANGE_ALLOWED_PATHS:
+        from app.core.exceptions import PasswordChangeRequiredError
+
+        raise PasswordChangeRequiredError("You must change your password before continuing")
+
     return user
+
+
+# The only calls an account flagged ``must_change_password`` may make.
+_PASSWORD_CHANGE_ALLOWED_PATHS = frozenset({
+    "/api/v1/auth/me",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/password",
+})
 
 
 def require_permission(permission):

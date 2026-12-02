@@ -65,6 +65,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/developer', label: 'Developer' },
       { href: '/metrics', label: 'Metrics' },
       { href: '/admin', label: 'Admin', permission: 'admin:system:read' },
+      { href: '/super-admin', label: 'Super Admin', permission: 'superadmin:access' },
     ],
   },
 ];

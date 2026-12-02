@@ -10,7 +10,11 @@ from tests.platform_helpers import PASSWORD, make_admin, register_and_login, use
 def test_unknown_role_has_no_permissions():
     assert permissions_for_role("nobody") == frozenset()
     assert not role_has_permission("user", Permission.admin_users_read)
-    assert all(role_has_permission("admin", p) for p in Permission)
+    # Administrators hold every platform permission except the super-admin
+    # control center; only the superadmin role holds that one.
+    assert all(role_has_permission("admin", p) for p in Permission if p is not Permission.superadmin_access)
+    assert not role_has_permission("admin", Permission.superadmin_access)
+    assert all(role_has_permission("superadmin", p) for p in Permission)
 
 
 async def test_me_reports_role_and_permissions(client, db_session):

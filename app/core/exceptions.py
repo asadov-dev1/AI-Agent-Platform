@@ -111,6 +111,23 @@ class DatabaseUnavailableError(AppError):
     error_code = "database_unavailable"
 
 
+class PasswordChangeRequiredError(AuthorizationError):
+    """The account must replace its password (first super-admin login or
+    an administrator-forced reset) before any other API call."""
+
+    error_code = "password_change_required"
+
+
+class MaintenanceModeError(AppError):
+    status_code = 503
+    error_code = "maintenance_mode"
+
+
+class FeatureDisabledError(AppError):
+    status_code = 403
+    error_code = "feature_disabled"
+
+
 class MfaRequiredError(AuthorizationError):
     """The organization requires a second factor the caller has not enrolled."""
 

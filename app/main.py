@@ -1,15 +1,19 @@
 import re
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
+from app.api.dependencies.features import feature_gate
 from app.api.middleware.body_size_limit import BodySizeLimitMiddleware
+from app.api.middleware.maintenance import MaintenanceModeMiddleware
 from app.api.middleware.error_handling import register_exception_handlers
 from app.api.middleware.request_id import RequestIDMiddleware
 from app.api.middleware.security_headers import SecurityHeadersMiddleware
 from app.api.routes import (
+    public,
+    super_admin,
     admin,
     admin_billing,
     billing,
@@ -160,6 +164,7 @@ def create_app() -> FastAPI:
         ),
     )
     app.add_middleware(prometheus.RequestMetricsMiddleware)
+    app.add_middleware(MaintenanceModeMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestIDMiddleware)
     register_exception_handlers(app)
@@ -200,23 +205,26 @@ def create_app() -> FastAPI:
     app.include_router(devices.router)
     app.include_router(devices.sync_router)
     app.include_router(agents.router)
-    app.include_router(agents.marketplace_router)
-    app.include_router(marketplace.router)
-    app.include_router(marketplace_publisher.router)
+    app.include_router(agents.marketplace_router, dependencies=[Depends(feature_gate("marketplace"))])
+    app.include_router(marketplace.router, dependencies=[Depends(feature_gate("marketplace"))])
+    app.include_router(marketplace_publisher.router, dependencies=[Depends(feature_gate("marketplace"))])
     app.include_router(marketplace_admin.router)
     app.include_router(integrations.router)
-    app.include_router(workflows.router)
-    app.include_router(workflows.runs_router)
+    app.include_router(workflows.router, dependencies=[Depends(feature_gate("workflows"))])
+    app.include_router(workflows.runs_router, dependencies=[Depends(feature_gate("workflows"))])
     app.include_router(workflows.webhook_router)
-    app.include_router(research.router)
-    app.include_router(code.router)
-    app.include_router(browser.router)
+    app.include_router(research.router, dependencies=[Depends(feature_gate("research"))])
+    app.include_router(code.router, dependencies=[Depends(feature_gate("code_workspace"))])
+    app.include_router(browser.router, dependencies=[Depends(feature_gate("browser_automation"))])
     app.include_router(proactive.router)
     app.include_router(media.router)
     app.include_router(evaluations.router)
     app.include_router(autonomy.router)
     app.include_router(extension.router)
     app.include_router(ops.router)
+    app.include_router(super_admin.router)
+    app.include_router(public.router)
+    app.include_router(public.demo_router)
     app.include_router(prometheus.router)
 
     return app

@@ -195,7 +195,7 @@ function PublisherDashboard(): ReactElement {
   );
 }
 
-function ReportedReviews(): ReactElement {
+export function ReportedReviews(): ReactElement {
   const { requestAuthenticated } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const reported = useLoader((r) => reportedReviews(r));
@@ -235,7 +235,7 @@ function PublisherBio({ bio, onSaved }: { bio: string | null; onSaved: () => voi
   );
 }
 
-function Moderation(): ReactElement {
+export function Moderation(): ReactElement {
   const { requestAuthenticated } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const queue = useLoader((r) => moderationQueue(r));

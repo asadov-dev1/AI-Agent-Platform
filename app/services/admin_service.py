@@ -45,6 +45,12 @@ class AdminService:
         request: Request | None = None,
     ) -> User:
         user = await self.get_user(user_id)
+        if user.role == "superadmin" and actor.role != "superadmin":
+            # Ordinary administrators cannot demote or disable a super
+            # administrator; only the super-admin control center can.
+            from app.core.exceptions import AuthorizationError
+
+            raise AuthorizationError("Only a super administrator can change this account")
         changes: dict[str, dict] = {}
         if role is not None and role != user.role:
             changes["role"] = {"from": user.role, "to": role}
@@ -55,7 +61,7 @@ class AdminService:
 
         # The platform must always keep at least one active administrator,
         # otherwise nobody can administer it again without database access.
-        removes_admin = user.role == "admin" and user.is_active and (
+        removes_admin = user.role in ("admin", "superadmin") and user.is_active and (
             changes.get("role", {}).get("to") == "user"
             or changes.get("is_active", {}).get("to") is False
         )
@@ -122,7 +128,7 @@ class AdminService:
                     select(func.count(User.id)).where(User.is_active.is_(True))
                 ),
                 "admins": await scalar(
-                    select(func.count(User.id)).where(User.role == "admin")
+                    select(func.count(User.id)).where(User.role.in_(("admin", "superadmin")))
                 ),
                 "new_last_24h": await scalar(
                     select(func.count(User.id)).where(User.created_at >= day_ago)

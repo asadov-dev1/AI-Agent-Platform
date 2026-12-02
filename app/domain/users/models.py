@@ -6,13 +6,13 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base
 
 
-USER_ROLES = ("user", "admin")
+USER_ROLES = ("user", "admin", "superadmin")
 
 
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
-        CheckConstraint("role IN ('user','admin')", name="ck_users_role"),
+        CheckConstraint("role IN ('user','admin','superadmin')", name="ck_users_role"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -25,6 +25,15 @@ class User(Base):
     role: Mapped[str] = mapped_column(
         String(16), nullable=False, default="user", server_default="user"
     )
+    # Set by the super-admin bootstrap and by an administrator-forced
+    # reset: every API call except changing the password is refused
+    # (app/api/dependencies/auth.py) until it is cleared.
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # Soft deletion by a super administrator: the account is also
+    # deactivated, data is retained and the deletion is reversible.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

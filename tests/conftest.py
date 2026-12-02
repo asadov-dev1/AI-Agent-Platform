@@ -67,6 +67,17 @@ def _fresh_circuit_breakers():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_platform_settings_cache():
+    """The platform-settings cache is process-global; each test starts from
+    the (truncated) database."""
+    from app.services.platform_settings_service import invalidate_cache
+
+    invalidate_cache()
+    yield
+    invalidate_cache()
+
+
+@pytest.fixture(autouse=True)
 def _no_live_embedding_calls(monkeypatch):
     """The embedding provider is never contacted from tests: by default
     it behaves as "unavailable" (None), which is a supported state --
