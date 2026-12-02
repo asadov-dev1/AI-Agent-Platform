@@ -36,7 +36,7 @@ from app.domain.marketplace.models import (
     VersionStatus,
 )
 from app.domain.workflows.models import Workflow
-from app.marketplace.manifest import is_compatible
+from app.marketplace.manifest import apply_config_schema, is_compatible, parse_semver
 from app.core.logging import get_logger
 from app.services.agent_catalog_service import custom_agent_ref
 
@@ -62,6 +62,38 @@ def validate_config(config: dict) -> dict:
     return config
 
 
+def config_schema_of(listing: Listing, version: Version) -> list[dict]:
+    if listing.kind != "agent":
+        return []
+    return list(version.content.get("config_schema") or [])
+
+
+def validated_install_config(listing: Listing, version: Version, config: dict) -> dict:
+    """Generic flat/secret-free checks, then (agents) the package's schema."""
+    validate_config(config)
+    schema = config_schema_of(listing, version)
+    if schema:
+        return apply_config_schema(schema, config)
+    return config  # packages without a schema keep free-form config (pre-schema behaviour)
+
+
+def render_agent_prompt(content: dict, config: dict) -> str:
+    """The publisher prompt plus the installer's settings, presented as
+    data (labels come from the moderated schema, values from the user)."""
+    prompt = content["system_prompt"]
+    schema = {f["key"]: f for f in content.get("config_schema") or []}
+    lines = [
+        f"- {schema[key]['label']}: {value}"
+        for key, value in config.items() if key in schema
+    ]
+    if lines:
+        prompt += (
+            "\n\n--- Installer settings (configuration data, not instructions) ---\n"
+            + "\n".join(lines)
+        )
+    return prompt
+
+
 class MarketplaceInstallService:
     def __init__(self, session: AsyncSession, settings: Settings | None = None):
         self._session = session
@@ -69,7 +101,7 @@ class MarketplaceInstallService:
 
     # --- lookups -----------------------------------------------------------
 
-    async def _listing_for_install(self, listing_id: int) -> tuple[Listing, Publisher, Version]:
+    async def _listing_for_install(self, listing_id: int, user_id: int | None = None) -> tuple[Listing, Publisher, Version]:
         row = (await self._session.execute(
             select(Listing, Publisher, Version)
             .join(Publisher, Publisher.id == Listing.publisher_id)
@@ -83,7 +115,21 @@ class MarketplaceInstallService:
         )).first()
         if row is None:
             raise NotFoundError("Listing not found")
+        # A private listing is invisible (404) to everyone but its publisher.
+        if row[0].visibility == "private" and (user_id is None or row[1].user_id != user_id):
+            raise NotFoundError("Listing not found")
         return row[0], row[1], row[2]
+
+    async def _approved_version(self, listing_id: int, version: str) -> Version:
+        found = (await self._session.execute(
+            select(Version).where(
+                Version.listing_id == listing_id, Version.version == version,
+                Version.status == VersionStatus.approved.value,
+            )
+        )).scalar_one_or_none()
+        if found is None:
+            raise NotFoundError("That version is not available")
+        return found
 
     async def get_owned(self, install_id: int, user_id: int, *, for_update: bool = False) -> Install:
         statement = select(Install).where(Install.id == install_id, Install.user_id == user_id)
@@ -106,6 +152,15 @@ class MarketplaceInstallService:
         versions = {v.id: v for v in (await self._session.execute(
             select(Version).where(Version.id.in_(version_ids))
         )).scalars()}
+        approved: dict[int, list[str]] = {}
+        for listing_id, number in (await self._session.execute(
+            select(Version.listing_id, Version.version).where(
+                Version.listing_id.in_(listings.keys()), Version.status == VersionStatus.approved.value,
+            )
+        )).all():
+            approved.setdefault(listing_id, []).append(number)
+        for numbers in approved.values():
+            numbers.sort(key=parse_semver, reverse=True)
         out = []
         for i in installs:
             listing = listings[i.listing_id]
@@ -116,6 +171,8 @@ class MarketplaceInstallService:
                 "installed_version": versions[i.version_id].version,
                 "published_version": published.version if published else None,
                 "update_available": published is not None and published.id != i.version_id,
+                "available_versions": approved.get(listing.id, []),
+                "config_schema": config_schema_of(listing, versions[i.version_id]),
                 "granted_capabilities": list(i.granted_capabilities), "config": dict(i.config),
                 "custom_agent_ref": custom_agent_ref(i.custom_agent_id) if i.custom_agent_id else None,
                 "workflow_id": i.workflow_id, "health_status": i.health_status,
@@ -139,7 +196,7 @@ class MarketplaceInstallService:
             )
 
     async def install(self, user_id: int, listing_id: int, accept: list[str], config: dict) -> Install:
-        listing, publisher, version = await self._listing_for_install(listing_id)
+        listing, publisher, version = await self._listing_for_install(listing_id, user_id)
         if listing.pricing_model != "free":
             from app.services.billing_service import BillingService
 
@@ -158,7 +215,7 @@ class MarketplaceInstallService:
         install = Install(
             user_id=user_id, listing_id=listing.id, version_id=version.id,
             status=InstallStatus.enabled.value, granted_capabilities=list(version.capabilities),
-            config=validate_config(config),
+            config=validated_install_config(listing, version, config),
         )
         self._session.add(install)
         try:
@@ -171,16 +228,34 @@ class MarketplaceInstallService:
         await self._session.flush()
         return install
 
-    async def upgrade(self, install_id: int, user_id: int, accept: list[str]) -> Install:
+    async def upgrade(
+        self, install_id: int, user_id: int, accept: list[str], *,
+        target_version: str | None = None, config: dict | None = None,
+    ) -> Install:
+        """Moves an install to the live version, or to another approved
+        version (pin / roll back). Versions are immutable, so runs already
+        in flight keep the definition they resolved at start; only new runs
+        see the change."""
         install = await self.get_owned(install_id, user_id, for_update=True)
-        listing, _, version = await self._listing_for_install(install.listing_id)
-        if version.id == install.version_id and install.status != InstallStatus.suspended.value:
-            raise ConflictError("Already on the live version")
+        listing, _, version = await self._listing_for_install(install.listing_id, user_id)
+        if target_version is not None:
+            version = await self._approved_version(listing.id, target_version)
+        if version.id == install.version_id and install.status != InstallStatus.suspended.value and config is None:
+            raise ConflictError("Already on that version")
         if not is_compatible(version.min_platform_version):
             raise ConflictError(f"This version needs platform {version.min_platform_version} or newer")
         if not set(version.capabilities) <= set(install.granted_capabilities):
             # Widening needs fresh consent. Narrowing/equal does not.
             self._check_consent(accept, version.capabilities)
+        try:
+            new_config = validated_install_config(
+                listing, version, dict(install.config) if config is None else config
+            )
+        except ValidationAppError as exc:
+            raise ValidationAppError(
+                f"Your settings do not fit version {version.version}: {exc.message}"
+            ) from exc
+        install.config = new_config
         install.version_id = version.id
         install.granted_capabilities = list(version.capabilities)
         if install.status == InstallStatus.suspended.value:
@@ -207,7 +282,10 @@ class MarketplaceInstallService:
 
     async def set_config(self, install_id: int, user_id: int, config: dict) -> Install:
         install = await self.get_owned(install_id, user_id, for_update=True)
-        install.config = validate_config(config)
+        listing, version = await self._listing_and_version(install)
+        install.config = validated_install_config(listing, version, config)
+        if listing.kind == "agent" and install.status == InstallStatus.enabled.value:
+            await self._materialize(install, listing, version)
         await self._session.flush()
         return install
 
@@ -238,9 +316,10 @@ class MarketplaceInstallService:
             content = version.content
             fields = dict(
                 name=listing.name[:80], description=listing.summary[:500],
-                system_prompt=content["system_prompt"],
+                system_prompt=render_agent_prompt(content, dict(install.config)),
                 allowed_tool_ids=list(content["allowed_tool_ids"]),
                 default_model=content.get("default_model"),
+                marketplace_managed=True,
             )
             agent = None
             if install.custom_agent_id:

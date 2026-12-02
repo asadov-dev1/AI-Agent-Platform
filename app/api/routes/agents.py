@@ -37,7 +37,9 @@ def _agent_response(agent) -> AgentResponse:
         owner_id=agent.owner_id,
         name=agent.name,
         description=agent.description,
-        system_prompt=agent.system_prompt,
+        # A marketplace agent's prompt belongs to its publisher.
+        system_prompt="" if agent.marketplace_managed else agent.system_prompt,
+        marketplace_managed=agent.marketplace_managed,
         allowed_tool_ids=list(agent.allowed_tool_ids),
         default_model=agent.default_model,
         visibility=agent.visibility,

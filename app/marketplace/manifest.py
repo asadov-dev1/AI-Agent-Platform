@@ -64,10 +64,114 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_CONFIG_KEY = r"^[a-z][a-z0-9_]{0,39}$"
+
+
+class ConfigField(_Strict):
+    """One installer-configurable setting. Values are plain data rendered
+    into the agent's context as data; they never carry secrets (see
+    ``validate_config``)."""
+
+    key: str = Field(pattern=_CONFIG_KEY)
+    label: str = Field(min_length=1, max_length=80)
+    type: str = Field(pattern="^(string|number|boolean|enum)$")
+    description: str = Field(default="", max_length=300)
+    required: bool = False
+    default: str | int | float | bool | None = None
+    options: list[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("options")
+    @classmethod
+    def _options(cls, value: list[str]) -> list[str]:
+        if any(not (1 <= len(o) <= 80) for o in value) or len(set(value)) != len(value):
+            raise ValueError("options must be unique strings of 1-80 characters")
+        return value
+
+
+class ModelRequirements(_Strict):
+    requires_tool_calling: bool = False
+    min_context_tokens: int | None = Field(default=None, ge=1024, le=2_000_000)
+    preferred_models: list[str] = Field(default_factory=list, max_length=8)
+
+
 class AgentContent(_Strict):
     system_prompt: str = Field(min_length=20, max_length=8000)
     allowed_tool_ids: list[str] = Field(default_factory=list, max_length=32)
     default_model: str | None = Field(default=None, max_length=128)
+    # Human-readable capability descriptions shown on the listing page
+    # (the security capabilities are derived from allowed_tool_ids).
+    skills: list[str] = Field(default_factory=list, max_length=20)
+    model_requirements: ModelRequirements = Field(default_factory=ModelRequirements)
+    config_schema: list[ConfigField] = Field(default_factory=list, max_length=20)
+    # The prompt is the publisher's work: hidden from browsers and
+    # installers unless the publisher opts in.
+    prompt_public: bool = False
+
+    @field_validator("skills")
+    @classmethod
+    def _skills(cls, value: list[str]) -> list[str]:
+        if any(not (2 <= len(v.strip()) <= 80) for v in value):
+            raise ValueError("each skill must be 2-80 characters")
+        return [v.strip() for v in value]
+
+    @field_validator("config_schema")
+    @classmethod
+    def _schema(cls, value: list[ConfigField]) -> list[ConfigField]:
+        if len({f.key for f in value}) != len(value):
+            raise ValueError("config keys must be unique")
+        for f in value:
+            if f.type == "enum" and not f.options:
+                raise ValueError(f"enum field {f.key} needs options")
+            if f.default is not None:
+                coerce_config_value(f.model_dump(), f.default)
+        return value
+
+
+def coerce_config_value(field: dict, value):
+    """Checks one config value against its schema field; returns it
+    normalised or raises ValueError."""
+    kind = field["type"]
+    if kind == "boolean":
+        if not isinstance(value, bool):
+            raise ValueError(f"{field['key']} must be true or false")
+    elif kind == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{field['key']} must be a number")
+    elif kind == "enum":
+        if value not in field.get("options", []):
+            raise ValueError(f"{field['key']} must be one of the listed options")
+    else:
+        if not isinstance(value, str) or len(value) > 500:
+            raise ValueError(f"{field['key']} must be text of at most 500 characters")
+    return value
+
+
+def apply_config_schema(schema: list[dict], config: dict) -> dict:
+    """Validates installer config against an agent's config schema:
+    unknown keys rejected, required keys enforced, defaults filled."""
+    known = {f["key"]: f for f in schema}
+    unknown = sorted(set(config) - set(known))
+    if unknown:
+        raise ValidationAppError(f"Unknown config key: {unknown[0][:40]}")
+    out: dict = {}
+    for key, field in known.items():
+        if key in config and config[key] is not None and config[key] != "":
+            try:
+                out[key] = coerce_config_value(field, config[key])
+            except ValueError as exc:
+                raise ValidationAppError(str(exc)) from exc
+        elif field.get("default") is not None:
+            out[key] = field["default"]
+        elif field.get("required"):
+            raise ValidationAppError(f"Config value required: {field['label']}")
+    return out
+
+
+def public_agent_content(content: dict) -> dict:
+    """The agent package as anyone but its publisher may see it."""
+    if content.get("prompt_public"):
+        return dict(content)
+    return {k: v for k, v in content.items() if k != "system_prompt"}
 
 
 class ToolContent(_Strict):
@@ -182,12 +286,13 @@ def validate_package(kind: str, content: dict, declared: list[str], min_platform
         if unknown:
             raise ValidationAppError(f"Unknown tool id: {unknown[0]}")
         normalized = {**body.model_dump(), "allowed_tool_ids": sorted(set(body.allowed_tool_ids))}
-        if body.default_model is not None:
-            from app.agents.model_router import ModelRouter
-            from app.core.config import get_settings
+        from app.agents.model_router import ModelRouter
+        from app.core.config import get_settings
 
-            if not ModelRouter(get_settings()).is_allowed_model(body.default_model):
-                raise ValidationAppError(f"Model not permitted: {body.default_model}")
+        router = ModelRouter(get_settings())
+        for model in [body.default_model, *body.model_requirements.preferred_models]:
+            if model is not None and not router.is_allowed_model(model):
+                raise ValidationAppError(f"Model not permitted: {model}")
         derived = {f"tool:{t}" for t in normalized["allowed_tool_ids"]}
         high = any(t in HIGH_RISK_TOOLS or t.startswith("code_") and t not in _READONLY_CODE
                    for t in normalized["allowed_tool_ids"])

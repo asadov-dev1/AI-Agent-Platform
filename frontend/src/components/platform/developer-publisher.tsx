@@ -6,8 +6,9 @@ import { useAuth } from '@/components/providers/auth-provider';
 import { Badge, Card, Empty, ErrorNote, formatDate, Loading } from '@/components/ui/panel';
 import {
   createListing, createVersion, getPublisher, getPublisherAnalytics, listingHistory, listOwnListings, listVersions,
-  moderateListing, moderationQueue, registerPublisher, reviewVersion, rollbackListing, submitVersion, yankVersion,
-  type ListingKind, type OwnListing,
+  moderateListing, moderationQueue, registerPublisher, removeReview, reportedReviews, restoreReview, reviewVersion,
+  rollbackListing, submitVersion, updateListing, updatePublisher, yankVersion,
+  type ListingKind, type OwnListing, type Visibility,
 } from '@/lib/api/marketplace';
 import { useAction, useLoader } from '@/lib/use-loader';
 
@@ -18,12 +19,63 @@ const PLACEHOLDER: Record<ListingKind, string> = {
   integration: '{"base_url":"https://api.example.com","auth":{"type":"api_key","header":"X-Api-Key","prefix":""}}',
 };
 
+const VISIBILITY_HELP: Record<Visibility, string> = {
+  public: 'Public — searchable by everyone',
+  unlisted: 'Unlisted — only people with the link',
+  private: 'Private — only you',
+};
+
+/** Structured editor for agent packages: builds the JSON content and derives the declared capabilities. */
+function AgentPackageForm({ onBuilt }: { onBuilt: (content: Record<string, unknown>, caps: string[]) => void }): ReactElement {
+  const [prompt, setPrompt] = useState('');
+  const [tools, setTools] = useState('');
+  const [model, setModel] = useState('');
+  const [skills, setSkills] = useState('');
+  const [toolCalling, setToolCalling] = useState(false);
+  const [minContext, setMinContext] = useState('');
+  const [schema, setSchema] = useState('[]');
+  const [promptPublic, setPromptPublic] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const build = () => {
+    let configSchema: unknown;
+    try { configSchema = JSON.parse(schema || '[]'); } catch { setError('Settings schema must be a JSON array.'); return; }
+    if (!Array.isArray(configSchema)) { setError('Settings schema must be a JSON array.'); return; }
+    setError(null);
+    const toolIds = tools.split(/[\s,]+/).filter(Boolean);
+    onBuilt({
+      system_prompt: prompt, allowed_tool_ids: toolIds, default_model: model || null,
+      skills: skills.split('\n').map((x) => x.trim()).filter(Boolean),
+      model_requirements: { requires_tool_calling: toolCalling, min_context_tokens: minContext ? Number(minContext) : null, preferred_models: [] },
+      config_schema: configSchema, prompt_public: promptPublic,
+    }, toolIds.map((t) => `tool:${t}`));
+  };
+  return (
+    <fieldset className="panel-stack">
+      <legend>Agent package</legend>
+      <ErrorNote message={error} />
+      <textarea aria-label="System prompt" rows={5} placeholder="System prompt (private unless you choose to show it)" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+      <div className="panel-row">
+        <input aria-label="Tool ids" placeholder="Tool ids, e.g. calculator web_search" value={tools} onChange={(e) => setTools(e.target.value)} />
+        <input aria-label="Default model" placeholder="Default model (optional)" value={model} onChange={(e) => setModel(e.target.value)} />
+        <input aria-label="Minimum context tokens" type="number" placeholder="Min context tokens" value={minContext} onChange={(e) => setMinContext(e.target.value)} />
+        <label><input type="checkbox" checked={toolCalling} onChange={(e) => setToolCalling(e.target.checked)} /> Needs tool calling</label>
+      </div>
+      <textarea aria-label="Capabilities" rows={3} placeholder="Capabilities, one per line (shown on the listing)" value={skills} onChange={(e) => setSkills(e.target.value)} />
+      <textarea aria-label="Settings schema (JSON)" rows={3} value={schema} onChange={(e) => setSchema(e.target.value)}
+        placeholder='[{"key":"tone","label":"Tone","type":"enum","options":["formal","casual"],"required":true}]' />
+      <label><input type="checkbox" checked={promptPublic} onChange={(e) => setPromptPublic(e.target.checked)} /> Show the prompt publicly</label>
+      <button type="button" className="button-secondary panel-button-sm" onClick={build}>Use these fields</button>
+    </fieldset>
+  );
+}
+
 function ListingVersions({ listing, onChange }: { listing: OwnListing; onChange: () => void }): ReactElement {
   const { requestAuthenticated } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState('1.0.0');
   const [caps, setCaps] = useState('');
   const [content, setContent] = useState(PLACEHOLDER[listing.kind]);
+  const [changelog, setChangelog] = useState('');
   const versions = useLoader((r) => listVersions(r, listing.id), [listing.id, listing.status]);
   const history = useLoader((r) => listingHistory(r, listing.id), [listing.id, listing.status]);
   const { busy, act } = useAction(setError);
@@ -35,7 +87,7 @@ function ListingVersions({ listing, onChange }: { listing: OwnListing; onChange:
     try { parsed = JSON.parse(content) as Record<string, unknown>; } catch { setError('Content must be valid JSON.'); return; }
     void act(async () => {
       await createVersion(requestAuthenticated, listing.id, {
-        version, capabilities: caps.split(/[\s,]+/).filter(Boolean), content: parsed,
+        version, changelog, capabilities: caps.split(/[\s,]+/).filter(Boolean), content: parsed,
       });
       await versions.reload();
     });
@@ -58,11 +110,15 @@ function ListingVersions({ listing, onChange }: { listing: OwnListing; onChange:
           {listing.published_version_id === v.id ? <Badge value="live" /> : null}
         </div>
       ))}
+      {listing.kind === 'agent' ? (
+        <AgentPackageForm onBuilt={(built, derived) => { setContent(JSON.stringify(built, null, 2)); setCaps(derived.join(' ')); }} />
+      ) : null}
       <form className="panel-stack" onSubmit={create}>
         <div className="panel-row">
           <input aria-label="Version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
           <input aria-label="Capabilities" value={caps} onChange={(e) => setCaps(e.target.value)} placeholder="Declared capabilities, e.g. tool:calculator" />
         </div>
+        <input aria-label="Changelog" maxLength={2000} placeholder="What changed in this version?" value={changelog} onChange={(e) => setChangelog(e.target.value)} />
         <textarea aria-label="Package content (JSON)" rows={5} value={content} onChange={(e) => setContent(e.target.value)} />
         <button type="submit" className="button-primary panel-button-sm" disabled={busy}>Save draft version</button>
       </form>
@@ -78,7 +134,7 @@ function ListingVersions({ listing, onChange }: { listing: OwnListing; onChange:
 function PublisherDashboard(): ReactElement {
   const { requestAuthenticated } = useAuth();
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ kind: 'agent' as ListingKind, slug: '', name: '', summary: '', category: 'productivity' });
+  const [form, setForm] = useState({ kind: 'agent' as ListingKind, slug: '', name: '', summary: '', description: '', category: 'productivity', visibility: 'public' as Visibility });
   const [open, setOpen] = useState<number | null>(null);
   const listings = useLoader((r) => listOwnListings(r));
   const analytics = useLoader((r) => getPublisherAnalytics(r));
@@ -101,6 +157,10 @@ function PublisherDashboard(): ReactElement {
           <input aria-label="Name" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <input aria-label="Summary" placeholder="One-line summary" value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
           <input aria-label="Category" placeholder="category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
+          <select aria-label="Visibility" value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value as Visibility })}>
+            {(Object.keys(VISIBILITY_HELP) as Visibility[]).map((v) => <option key={v} value={v}>{VISIBILITY_HELP[v]}</option>)}
+          </select>
+          <textarea aria-label="Description" rows={2} maxLength={8000} placeholder="Full description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
           <button type="submit" className="button-primary panel-button-sm" disabled={busy}>Create draft</button>
         </form>
       </Card>
@@ -111,7 +171,12 @@ function PublisherDashboard(): ReactElement {
           const s = stats.get(l.id);
           return (
             <div key={l.id} className="panel-card">
-              <strong>{l.name}</strong> <Badge value={l.kind} /> <Badge value={l.status} />
+              <strong>{l.name}</strong> <Badge value={l.kind} /> <Badge value={l.status} />{' '}
+              <select aria-label={`Visibility of ${l.name}`} value={l.visibility} disabled={busy}
+                onChange={(e) => { const visibility = e.target.value as Visibility; void act(async () => { await updateListing(requestAuthenticated, l.id, { visibility }); await listings.reload(); }); }}>
+                {(Object.keys(VISIBILITY_HELP) as Visibility[]).map((v) => <option key={v} value={v}>{VISIBILITY_HELP[v]}</option>)}
+              </select>
+              {l.visibility === 'unlisted' ? <span className="panel-muted"> Link: <code className="panel-mono">/marketplace?listing={l.slug}</code></span> : null}
               <p className="panel-muted">
                 {l.install_count} installs ({s?.active_installs ?? 0} active) ·{' '}
                 {l.rating_average !== null ? `${l.rating_average}★ (${l.rating_count})` : 'no ratings'} · 30-day usage:{' '}
@@ -125,6 +190,46 @@ function PublisherDashboard(): ReactElement {
         })}
       </Card>
     </div>
+  );
+}
+
+function ReportedReviews(): ReactElement {
+  const { requestAuthenticated } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const reported = useLoader((r) => reportedReviews(r));
+  const { busy, act } = useAction(setError);
+  return (
+    <Card title="Reported reviews">
+      <ErrorNote message={error ?? reported.error} />
+      {reported.data && reported.data.length === 0 ? <Empty>No reported reviews.</Empty> : null}
+      {(reported.data ?? []).map((r) => (
+        <div key={r.id} className="panel-card">
+          <strong>{'★'.repeat(r.rating)}</strong> by {r.reviewer} on listing #{r.listing_id} {r.hidden ? <Badge value="hidden" /> : null}
+          <p>{r.body || <span className="panel-muted">(no text)</span>}</p>
+          <p className="panel-muted">{r.report_count} reports: {r.reasons.join(' · ')}</p>
+          <div className="panel-row">
+            <button type="button" className="button-secondary panel-button-sm" disabled={busy}
+              onClick={() => { void act(async () => { await restoreReview(requestAuthenticated, r.id); await reported.reload(); }); }}>Keep (clear reports)</button>
+            <button type="button" className="button-quiet panel-button-sm" disabled={busy}
+              onClick={() => { if (window.confirm('Delete this review?')) void act(async () => { await removeReview(requestAuthenticated, r.id); await reported.reload(); }); }}>Delete</button>
+          </div>
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+function PublisherBio({ bio, onSaved }: { bio: string | null; onSaved: () => void }): ReactElement {
+  const { requestAuthenticated } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const [value, setValue] = useState(bio ?? '');
+  const { busy, act } = useAction(setError);
+  return (
+    <form className="panel-row" onSubmit={(e: FormEvent) => { e.preventDefault(); void act(async () => { await updatePublisher(requestAuthenticated, { bio: value }); onSaved(); }); }}>
+      <ErrorNote message={error} />
+      <input aria-label="Publisher bio" maxLength={500} placeholder="Public bio shown on your publisher profile" value={value} onChange={(e) => setValue(e.target.value)} />
+      <button type="submit" className="button-secondary panel-button-sm" disabled={busy}>Save bio</button>
+    </form>
   );
 }
 
@@ -172,7 +277,9 @@ export function DeveloperPublisher({ isAdmin }: { isAdmin: boolean }): ReactElem
       {publisher.data ? (
         <>
           <p className="panel-muted">Publishing as <strong>{publisher.data.display_name}</strong> ({publisher.data.slug})
-            {publisher.data.verified ? ' · verified' : ''}{publisher.data.suspended ? ' · suspended' : ''}</p>
+            {publisher.data.verified ? ' · verified' : ''}{publisher.data.suspended ? ' · suspended' : ''}
+            {' '}· <a href={`/marketplace?publisher=${publisher.data.slug}`}>public profile</a></p>
+          <PublisherBio bio={publisher.data.bio} onSaved={() => { void publisher.reload(); }} />
           <PublisherDashboard />
         </>
       ) : (
@@ -187,7 +294,7 @@ export function DeveloperPublisher({ isAdmin }: { isAdmin: boolean }): ReactElem
           </form>
         </Card>
       )}
-      {isAdmin ? <Moderation /> : null}
+      {isAdmin ? <><Moderation /><ReportedReviews /></> : null}
     </div>
   );
 }

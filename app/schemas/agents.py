@@ -28,6 +28,7 @@ class AgentResponse(BaseModel):
     name: str
     description: str
     system_prompt: str
+    marketplace_managed: bool = False
     allowed_tool_ids: list[str]
     default_model: str | None
     visibility: str

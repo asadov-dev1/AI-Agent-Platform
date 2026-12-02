@@ -157,8 +157,16 @@ class AgentCatalogService:
             raise NotFoundError("Agent not found")
         return agent
 
-    async def update(self, agent_id: int, owner_id: int, changes: dict) -> CustomAgent:
+    async def _get_editable(self, agent_id: int, owner_id: int) -> CustomAgent:
         agent = await self.get_owned(agent_id, owner_id)
+        if agent.marketplace_managed:
+            raise ConflictError(
+                "This agent comes from a marketplace install; configure, update or uninstall it in the marketplace"
+            )
+        return agent
+
+    async def update(self, agent_id: int, owner_id: int, changes: dict) -> CustomAgent:
+        agent = await self._get_editable(agent_id, owner_id)
         if "allowed_tool_ids" in changes:
             changes["allowed_tool_ids"] = validate_tool_ids(changes["allowed_tool_ids"])
         behaviour_changed = any(
@@ -177,7 +185,7 @@ class AgentCatalogService:
         return agent
 
     async def request_publication(self, agent_id: int, owner_id: int, request: Request | None = None) -> CustomAgent:
-        agent = await self.get_owned(agent_id, owner_id)
+        agent = await self._get_editable(agent_id, owner_id)
         if agent.visibility == AgentVisibility.public.value and agent.review_status in (
             AgentReviewStatus.pending.value,
             AgentReviewStatus.approved.value,
@@ -198,7 +206,7 @@ class AgentCatalogService:
         return agent
 
     async def unpublish(self, agent_id: int, owner_id: int) -> CustomAgent:
-        agent = await self.get_owned(agent_id, owner_id)
+        agent = await self._get_editable(agent_id, owner_id)
         agent.visibility = AgentVisibility.private.value
         agent.review_status = AgentReviewStatus.none.value
         agent.review_note = None
@@ -208,7 +216,7 @@ class AgentCatalogService:
         return agent
 
     async def delete(self, agent_id: int, owner_id: int) -> None:
-        agent = await self.get_owned(agent_id, owner_id)
+        agent = await self._get_editable(agent_id, owner_id)
         await self._repo.delete(agent.id)
 
     # --- marketplace -------------------------------------------------------

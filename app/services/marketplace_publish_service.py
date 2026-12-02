@@ -73,12 +73,14 @@ class MarketplacePublishService:
             raise ConflictError("This publisher account is suspended")
         return publisher
 
-    async def register_publisher(self, user_id: int, *, slug: str, display_name: str, website: str | None) -> Publisher:
+    async def register_publisher(
+        self, user_id: int, *, slug: str, display_name: str, website: str | None, bio: str | None = None,
+    ) -> Publisher:
         if (await self._session.execute(
             select(Publisher.id).where(Publisher.user_id == user_id)
         )).first():
             raise ConflictError("You are already registered as a publisher")
-        publisher = Publisher(user_id=user_id, slug=slug, display_name=display_name, website=website)
+        publisher = Publisher(user_id=user_id, slug=slug, display_name=display_name, website=website, bio=bio)
         self._session.add(publisher)
         try:
             await self._session.flush()

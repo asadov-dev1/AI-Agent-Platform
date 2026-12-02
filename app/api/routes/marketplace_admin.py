@@ -19,6 +19,7 @@ from app.schemas.marketplace import (
     PublisherBrief,
     PublisherResponse,
     QueueItem,
+    ReportedReviewResponse,
     VersionDetail,
 )
 from app.services.marketplace_discovery_service import MarketplaceDiscoveryService
@@ -127,4 +128,22 @@ async def unverify_publisher(publisher_id: IdPath, payload: ModerationAction, re
 @router.delete("/reviews/{review_id}", status_code=204)
 async def delete_review(review_id: IdPath, _m: User = Moderator, session: AsyncSession = Depends(get_db_session)) -> None:
     await MarketplaceDiscoveryService(session).delete_review_as_moderator(review_id)
+    await session.commit()
+
+
+@router.get("/reviews/reported", response_model=list[ReportedReviewResponse])
+async def reported_reviews(offset: int = Query(default=0, ge=0, le=10_000), limit: int = Query(default=50, ge=1, le=100),
+                           _m: User = Moderator, session: AsyncSession = Depends(get_db_session)) -> list:
+    rows = await MarketplaceDiscoveryService(session).reported_reviews(offset, limit)
+    return [ReportedReviewResponse(
+        id=r.id, listing_id=r.listing_id, rating=r.rating, body=r.body, reviewer=name,
+        created_at=r.created_at, updated_at=r.updated_at, hidden=r.hidden,
+        report_count=r.report_count, reasons=reasons,
+    ) for r, name, reasons in rows]
+
+
+@router.post("/reviews/{review_id}/restore", status_code=204)
+async def restore_review(review_id: IdPath, _m: User = Moderator, session: AsyncSession = Depends(get_db_session)) -> None:
+    """Clears reports on a review judged acceptable and makes it visible again."""
+    await MarketplaceDiscoveryService(session).restore_review(review_id)
     await session.commit()

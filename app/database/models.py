@@ -54,7 +54,7 @@ from app.domain.media.models import MediaAsset, MediaPreference  # noqa: F401
 from app.domain.devices.models import Device, SyncTombstone  # noqa: F401
 from app.domain.developer.models import ApiKey, WebhookDelivery, WebhookEndpoint  # noqa: F401
 from app.domain.marketplace.models import (  # noqa: F401
-    Install, IntegrationCredential, Listing, ModerationEvent, Publisher, Review, UsageEvent, Version,
+    Install, IntegrationCredential, Listing, ModerationEvent, Publisher, Review, ReviewReport, UsageEvent, Version,
 )
 from app.domain.organizations.models import (  # noqa: F401
     Organization, OrganizationInvitation, OrganizationMember, OrganizationPolicyEntry,

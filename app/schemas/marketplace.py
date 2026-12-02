@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Kind = Literal["agent", "tool", "workflow_template", "integration"]
+Visibility = Literal["public", "unlisted", "private"]
 
 
 class _Req(BaseModel):
@@ -14,11 +15,13 @@ class PublisherCreate(_Req):
     slug: str = Field(min_length=3, max_length=40, pattern=r"^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$")
     display_name: str = Field(min_length=2, max_length=80)
     website: str | None = Field(default=None, max_length=255, pattern=r"^https://\S+$")
+    bio: str | None = Field(default=None, max_length=500)
 
 
 class PublisherUpdate(_Req):
     display_name: str | None = Field(default=None, min_length=2, max_length=80)
     website: str | None = Field(default=None, max_length=255, pattern=r"^https://\S+$")
+    bio: str | None = Field(default=None, max_length=500)
 
 
 class PublisherResponse(BaseModel):
@@ -26,6 +29,7 @@ class PublisherResponse(BaseModel):
     slug: str
     display_name: str
     website: str | None
+    bio: str | None = None
     verified: bool
     suspended: bool
     created_at: datetime
@@ -48,6 +52,7 @@ class ListingCreate(_Req):
     pricing_model: Literal["free", "paid"] = "free"
     price_cents: int = Field(default=0, ge=0, le=1_000_000)
     currency: str = Field(default="USD", pattern="^[A-Z]{3}$")
+    visibility: Visibility = "public"
 
 
 class ListingUpdate(_Req):
@@ -59,6 +64,7 @@ class ListingUpdate(_Req):
     pricing_model: Literal["free", "paid"] | None = None
     price_cents: int | None = Field(default=None, ge=0, le=1_000_000)
     currency: str | None = Field(default=None, pattern="^[A-Z]{3}$")
+    visibility: Visibility | None = None
 
 
 class VersionCreate(_Req):
@@ -122,12 +128,30 @@ class ListingResponse(BaseModel):
     rating_average: float | None
     rating_count: int
     installed: bool = False
+    visibility: str = "public"
 
 
 class ListingDetail(ListingResponse):
     content: dict | None = None
     changelog: str = ""
     versions: list[str] = Field(default_factory=list)
+    run_count_30d: int = 0
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class PublisherProfile(BaseModel):
+    slug: str
+    display_name: str
+    website: str | None
+    bio: str | None
+    verified: bool
+    created_at: datetime
+    listing_count: int
+    total_installs: int
+    rating_average: float | None
+    rating_count: int
+    listings: list[ListingResponse]
 
 
 class OwnListingResponse(BaseModel):
@@ -145,6 +169,7 @@ class OwnListingResponse(BaseModel):
     price_cents: int
     currency: str
     status: str
+    visibility: str = "public"
     published_version_id: int | None
     install_count: int
     rating_average: float | None
@@ -170,6 +195,10 @@ class InstallUpdateRequest(_Req):
 
 class InstallUpgradeRequest(_Req):
     accept_capabilities: list[str] = Field(default_factory=list, max_length=64)
+    # Target an approved version (pin / roll back); omitted = the live one.
+    version: str | None = Field(default=None, min_length=5, max_length=32)
+    # Replaces the install config, e.g. when the target version's config schema changed.
+    config: dict | None = None
 
 
 class InstallResponse(BaseModel):
@@ -182,6 +211,8 @@ class InstallResponse(BaseModel):
     installed_version: str
     published_version: str | None
     update_available: bool
+    available_versions: list[str] = Field(default_factory=list)
+    config_schema: list[dict] = Field(default_factory=list)
     granted_capabilities: list[str]
     config: dict
     custom_agent_ref: str | None
@@ -205,6 +236,17 @@ class ReviewResponse(BaseModel):
     reviewer: str
     created_at: datetime
     updated_at: datetime
+    own: bool = False
+
+
+class ReviewReportRequest(_Req):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class ReportedReviewResponse(ReviewResponse):
+    hidden: bool
+    report_count: int
+    reasons: list[str]
 
 
 class ModerationDecision(_Req):

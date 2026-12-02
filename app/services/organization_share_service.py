@@ -46,6 +46,11 @@ class OrganizationShareService:
         )
         if owned is None:
             raise NotFoundError("Resource not found")
+        if resource_type == "agent" and await self._session.scalar(
+            select(CustomAgent.marketplace_managed).where(CustomAgent.id == resource_id)
+        ):
+            # Installed marketplace agents are licensed per user: others install their own.
+            raise ValidationAppError("Marketplace agents cannot be shared; teammates can install the listing")
         share = await self._shares.add(ctx.org.id, resource_type, resource_id, user_id)
         await self._audit.record(
             "org.resource_shared", actor_user_id=user_id, organization_id=ctx.org.id,

@@ -15,7 +15,7 @@ from app.api.dependencies.rate_limit import rate_limiter
 from app.core.config import get_settings
 from app.database.session import get_db_session
 from app.domain.users.models import User
-from app.marketplace.manifest import is_compatible
+from app.marketplace.manifest import is_compatible, public_agent_content
 from app.schemas.marketplace import (
     CategoryCount,
     InstallRequest,
@@ -26,6 +26,8 @@ from app.schemas.marketplace import (
     ToolInvokeResponse,
     ListingDetail,
     ListingResponse,
+    PublisherProfile,
+    ReviewReportRequest,
     ReviewRequest,
     ReviewResponse,
 )
@@ -50,6 +52,26 @@ def listing_view(listing, publisher, version, installed: bool = False) -> dict:
         "install_count": listing.install_count,
         "rating_average": round(listing.rating_sum / listing.rating_count, 2) if listing.rating_count else None,
         "rating_count": listing.rating_count, "installed": installed,
+        "visibility": listing.visibility,
+    }
+
+
+def public_content(listing, version, viewer_id: int, publisher) -> dict:
+    """Package content as shown to a browser/installer: agent prompts stay
+    private to their publisher unless published openly."""
+    if listing.kind == "agent" and publisher.user_id != viewer_id:
+        return public_agent_content(version.content)
+    return version.content
+
+
+async def _detail(service: MarketplaceDiscoveryService, listing, publisher, version, user_id: int) -> dict:
+    installed = await service.installed_listing_ids(user_id, [listing.id])
+    return {
+        **listing_view(listing, publisher, version, listing.id in installed),
+        "content": public_content(listing, version, user_id, publisher), "changelog": version.changelog,
+        "versions": await service.approved_versions(listing.id),
+        "run_count_30d": await service.run_count(listing.id),
+        "created_at": listing.created_at, "updated_at": listing.updated_at,
     }
 
 
@@ -90,30 +112,66 @@ async def get_listing(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     service = MarketplaceDiscoveryService(session)
-    listing, publisher, version = await service.get(listing_id)
-    installed = await service.installed_listing_ids(current_user.id, [listing.id])
+    listing, publisher, version = await service.get(listing_id, current_user.id)
+    return await _detail(service, listing, publisher, version, current_user.id)
+
+
+@router.get("/listings/by-slug/{slug}", response_model=ListingDetail)
+async def get_listing_by_slug(
+    slug: Annotated[str, Path(min_length=3, max_length=64, pattern=r"^[a-z0-9-]+$")],
+    current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """The shareable link form; the only way to reach an unlisted listing."""
+    service = MarketplaceDiscoveryService(session)
+    listing, publisher, version = await service.get_by_slug(slug, current_user.id)
+    return await _detail(service, listing, publisher, version, current_user.id)
+
+
+@router.get("/publishers/{slug}", response_model=PublisherProfile)
+async def publisher_profile(
+    slug: Annotated[str, Path(min_length=3, max_length=40, pattern=r"^[a-z0-9-]+$")],
+    current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    service = MarketplaceDiscoveryService(session)
+    publisher, rows = await service.publisher_profile(slug)
+    installed = await service.installed_listing_ids(current_user.id, [l.id for l, _, _ in rows])
+    rating_sum = sum(l.rating_sum for l, _, _ in rows)
+    rating_count = sum(l.rating_count for l, _, _ in rows)
     return {
-        **listing_view(listing, publisher, version, listing.id in installed),
-        # Package content is public so users can inspect what they consent to.
-        "content": version.content, "changelog": version.changelog,
-        "versions": await service.approved_versions(listing.id),
+        "slug": publisher.slug, "display_name": publisher.display_name, "website": publisher.website,
+        "bio": publisher.bio, "verified": publisher.verified, "created_at": publisher.created_at,
+        "listing_count": len(rows), "total_installs": sum(l.install_count for l, _, _ in rows),
+        "rating_average": round(rating_sum / rating_count, 2) if rating_count else None,
+        "rating_count": rating_count,
+        "listings": [listing_view(l, p, v, l.id in installed) for l, p, v in rows],
     }
 
 
 @router.get("/listings/{listing_id}/reviews", response_model=list[ReviewResponse])
 async def list_reviews(
     listing_id: IdPath, offset: int = Query(default=0, ge=0, le=10_000), limit: int = Query(default=30, ge=1, le=100),
-    _user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+    current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
 ) -> list[ReviewResponse]:
-    rows = await MarketplaceDiscoveryService(session).list_reviews(listing_id, offset, limit)
-    return [_review(r, name) for r, name in rows]
+    rows = await MarketplaceDiscoveryService(session).list_reviews(listing_id, current_user.id, offset, limit)
+    return [_review(r, name, current_user.id) for r, name in rows]
 
 
-def _review(review, username: str) -> ReviewResponse:
+def _review(review, username: str, viewer_id: int | None = None) -> ReviewResponse:
     return ReviewResponse(
         id=review.id, listing_id=review.listing_id, rating=review.rating, body=review.body,
         reviewer=username, created_at=review.created_at, updated_at=review.updated_at,
+        own=viewer_id is not None and review.user_id == viewer_id,
     )
+
+
+@router.post("/listings/{listing_id}/reviews/{review_id}/report", status_code=status.HTTP_204_NO_CONTENT)
+async def report_review(
+    listing_id: IdPath, review_id: IdPath, payload: ReviewReportRequest,
+    current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db_session),
+    _rate: None = Depends(rate_limiter("marketplace_review_report", _settings.rate_limit_project_create_per_minute)),
+) -> None:
+    await MarketplaceDiscoveryService(session).report_review(listing_id, review_id, current_user.id, payload.reason)
+    await session.commit()
 
 
 @router.put("/listings/{listing_id}/review", response_model=ReviewResponse)
@@ -125,7 +183,7 @@ async def put_review(
     review, name = await MarketplaceDiscoveryService(session).upsert_review(
         listing_id, current_user.id, payload.rating, payload.body
     )
-    response = _review(review, name)
+    response = _review(review, name, current_user.id)
     await session.commit()
     return response
 
@@ -194,7 +252,10 @@ async def upgrade_install(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     service = MarketplaceInstallService(session)
-    install = await service.upgrade(install_id, current_user.id, payload.accept_capabilities)
+    install = await service.upgrade(
+        install_id, current_user.id, payload.accept_capabilities,
+        target_version=payload.version, config=payload.config,
+    )
     view = (await service.views([install]))[0]
     await session.commit()
     return view

@@ -32,6 +32,7 @@ LISTING_STATUSES = ("draft", "published", "suspended", "removed")
 VERSION_STATUSES = ("draft", "in_review", "approved", "rejected", "yanked")
 INSTALL_STATUSES = ("enabled", "disabled", "suspended")
 PRICING_MODELS = ("free", "paid")
+VISIBILITIES = ("public", "unlisted", "private")
 
 
 class ListingStatus(str, enum.Enum):
@@ -75,6 +76,7 @@ class Publisher(Base):
     slug: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
     display_name: Mapped[str] = mapped_column(String(80), nullable=False)
     website: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    bio: Mapped[str | None] = mapped_column(String(500), nullable=True)
     verified: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -90,6 +92,7 @@ class Listing(Base):
         CheckConstraint(_in("kind", KINDS), name="ck_mp_listings_kind"),
         CheckConstraint(_in("status", LISTING_STATUSES), name="ck_mp_listings_status"),
         CheckConstraint(_in("pricing_model", PRICING_MODELS), name="ck_mp_listings_pricing"),
+        CheckConstraint(_in("visibility", VISIBILITIES), name="ck_mp_listings_visibility"),
         CheckConstraint(
             "(pricing_model = 'free' AND price_cents = 0) OR "
             "(pricing_model = 'paid' AND price_cents > 0)",
@@ -123,6 +126,11 @@ class Listing(Base):
     price_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD", server_default="USD")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    # public: discoverable; unlisted: reachable by direct slug link only;
+    # private: only the publisher can see and install it.
+    visibility: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="public", server_default="public"
+    )
     published_version_id: Mapped[int | None] = mapped_column(
         ForeignKey("marketplace_versions.id", ondelete="SET NULL", use_alter=True,
                    name="fk_mp_listings_published_version"),
@@ -228,10 +236,34 @@ class Review(Base):
     )
     rating: Mapped[int] = mapped_column(Integer, nullable=False)
     body: Mapped[str] = mapped_column(String(2000), nullable=False, default="")
+    hidden: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    report_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class ReviewReport(Base):
+    """One user's abuse report against a review (one per reporter)."""
+
+    __tablename__ = "marketplace_review_reports"
+    __table_args__ = (
+        UniqueConstraint("review_id", "reporter_id", name="uq_mp_review_reports_review_reporter"),
+        Index("ix_mp_review_reports_reporter_id", "reporter_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[int] = mapped_column(
+        ForeignKey("marketplace_reviews.id", ondelete="CASCADE"), nullable=False
+    )
+    reporter_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String(300), nullable=False, default="", server_default="")
+    created_at: Mapped[datetime] = _now()
 
 
 class ModerationEvent(Base):

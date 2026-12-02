@@ -2,6 +2,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -81,6 +82,12 @@ class CustomAgent(Base):
         String(16), nullable=False, default=AgentReviewStatus.none.value
     )
     review_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Materialised from a marketplace install: the publisher's prompt is
+    # never shown to the installer and the agent is changed only through
+    # the install (update / configure / uninstall).
+    marketplace_managed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     install_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )

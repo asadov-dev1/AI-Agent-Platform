@@ -38,7 +38,7 @@ def own_listing(l) -> OwnListingResponse:
     return OwnListingResponse(
         id=l.id, slug=l.slug, kind=l.kind, name=l.name, summary=l.summary, description=l.description,
         category=l.category, tags=list(l.tags), pricing_model=l.pricing_model, price_cents=l.price_cents,
-        currency=l.currency, status=l.status, published_version_id=l.published_version_id,
+        currency=l.currency, status=l.status, visibility=l.visibility, published_version_id=l.published_version_id,
         install_count=l.install_count,
         rating_average=round(l.rating_sum / l.rating_count, 2) if l.rating_count else None,
         rating_count=l.rating_count, created_at=l.created_at, updated_at=l.updated_at,
@@ -47,7 +47,7 @@ def own_listing(l) -> OwnListingResponse:
 
 def publisher_response(p) -> PublisherResponse:
     return PublisherResponse(
-        id=p.id, slug=p.slug, display_name=p.display_name, website=p.website,
+        id=p.id, slug=p.slug, display_name=p.display_name, website=p.website, bio=p.bio,
         verified=p.verified, suspended=p.suspended, created_at=p.created_at,
     )
 
@@ -67,7 +67,8 @@ async def register(
     session: AsyncSession = Depends(get_db_session),
 ) -> PublisherResponse:
     publisher = await MarketplacePublishService(session).register_publisher(
-        current_user.id, slug=payload.slug, display_name=payload.display_name, website=payload.website
+        current_user.id, slug=payload.slug, display_name=payload.display_name, website=payload.website,
+        bio=payload.bio,
     )
     response = publisher_response(publisher)
     await session.commit()
