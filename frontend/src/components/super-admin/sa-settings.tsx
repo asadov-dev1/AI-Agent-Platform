@@ -24,7 +24,7 @@ export function SaSettings({ confirm }: { confirm: (r: ConfirmRequest) => void }
 
   const save = async <K extends keyof SaSettings>(key: K) => {
     setError(null); setSaved(null);
-    try { await saPutSetting(r, key, base[key]); setSaved(`Saved ${key.replace('_', ' ')}. Takes effect on every server within about 10 seconds.`); await loaded.reload(); setDraft(null); }
+    try { await saPutSetting(r, key, base[key]); setSaved(`Saved ${String(key).replace('_', ' ')}. Takes effect on every server within about 10 seconds.`); await loaded.reload(); setDraft(null); }
     catch (e) { setError(e instanceof Error ? e.message : 'Save failed'); }
   };
 
@@ -46,7 +46,8 @@ export function SaSettings({ confirm }: { confirm: (r: ConfirmRequest) => void }
         <button type="button" className="button-primary" onClick={() => void save('registration')}>Save registration</button>
       </Card>
       <Card title="Announcement banner">
-        <label className="panel-row"><input type="checkbox" checked={base.announcement.enabled} onChange={(e) => setDraft({ ...base, announcement: { ...base.announcement, enabled: e.target.checked } })} /> Show on the public site</label>
+        <label className="panel-row"><input type="checkbox" checked={base.announcement.enabled} onChange={(e) => setDraft({ ...base, announcement: { ...base.announcement, enabled: e.target.checked } })} /> Show the announcement</label>
+        <label className="field-label">Where<select className="field-control" value={base.announcement.audience ?? 'both'} onChange={(e) => setDraft({ ...base, announcement: { ...base.announcement, audience: e.target.value as SaSettings['announcement']['audience'] } })}><option value="both">Public website and signed-in app</option><option value="public">Public website only</option><option value="app">Signed-in app only</option></select></label>
         <label className="field-label">Level<select className="field-control" value={base.announcement.level} onChange={(e) => setDraft({ ...base, announcement: { ...base.announcement, level: e.target.value as SaSettings['announcement']['level'] } })}><option value="info">Info</option><option value="warning">Warning</option><option value="critical">Critical</option></select></label>
         <label className="field-label">Message<input className="field-control" maxLength={500} value={base.announcement.message} onChange={(e) => setDraft({ ...base, announcement: { ...base.announcement, message: e.target.value } })} /></label>
         <button type="button" className="button-primary" onClick={() => void save('announcement')}>Save announcement</button>

@@ -144,3 +144,6 @@
 .mk-footer a { text-decoration: none; color: var(--mk-muted); } .mk-footer a:hover { color: var(--mk-text); }
 .mk-footer-title { font-size: .85rem; text-transform: uppercase; letter-spacing: .1em; margin: 0 0 .8rem; }
 .mk-footer-base { margin-top: 2rem; font-size: .85rem; }
+.mk-shots { margin: 0; display: grid; gap: .6rem; }
+.mk-shot-main, .mk-shot-thumb { width: 100%; height: auto; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 20px 56px rgba(0,0,0,.44); }
+.mk-shot-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }

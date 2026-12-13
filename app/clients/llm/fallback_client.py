@@ -69,10 +69,24 @@ class FallbackLLMClient:
         return {"on_text": on_text}
 
     def _candidates(self, model: str | None) -> list[str]:
+        from app.agents.model_router import ModelRouter, policy_stored
+
         primary = model or self._default_model
+        router = ModelRouter(self._settings) if policy_stored() else None
+        if router is None or not router.policy_active:
+            # No super-admin policy stored: the environment configuration
+            # applies exactly as before (callers validate overrides).
+            if self._fallback_override is not None:
+                return [primary, *(m for m in self._fallback_override if m != primary)]
+            return [primary, *self._settings.fallbacks_for(primary)]
+        if not router.is_allowed_model(primary):
+            # Withdrawn by the platform policy after it was chosen (e.g. a
+            # queued message): never sent to a provider; use the default.
+            primary = router.default_model
         if self._fallback_override is not None:
-            return [primary, *(m for m in self._fallback_override if m != primary)]
-        return [primary, *self._settings.fallbacks_for(primary)]
+            # Re-checked against the current platform allow-list.
+            return [primary, *(m for m in self._fallback_override if m != primary and router.is_allowed_model(m))]
+        return [primary, *router.fallbacks_for(primary)]
 
     def _record(self, model: str, usage: LLMUsage) -> None:
         total = self.usage_by_model.setdefault(model, LLMUsage())

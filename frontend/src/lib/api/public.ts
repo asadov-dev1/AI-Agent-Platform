@@ -5,7 +5,7 @@ export interface PublicConfig {
   registration_message: string;
   maintenance: boolean;
   maintenance_message: string;
-  announcement: { level: 'info' | 'warning' | 'critical'; message: string } | null;
+  announcement: { level: 'info' | 'warning' | 'critical'; message: string; audience: 'public' | 'app' | 'both' } | null;
   features: Record<string, boolean>;
 }
 
@@ -52,3 +52,9 @@ export const submitContact = (payload: { kind: string; name: string; email: stri
 export const getDemoWorkspace = () => apiRequest<DemoWorkspace>('/api/v1/demo/workspace');
 export const sendDemoChat = (agent: string, message: string) =>
   apiRequest<DemoReply>('/api/v1/demo/chat', { method: 'POST', json: { agent, message } });
+
+export interface PublishedContent { slug: string; title: string; summary: string; published_at: string }
+export interface PublishedPage extends PublishedContent { body: string; version: number }
+export const getPublishedContent = (kind: 'docs' | 'changelog') => apiRequest<PublishedContent[]>(`/api/v1/public/content/${kind}`);
+export const getPublishedPage = (kind: 'docs' | 'changelog', slug: string) =>
+  apiRequest<PublishedPage>(`/api/v1/public/content/${kind}/${encodeURIComponent(slug)}`);

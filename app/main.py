@@ -14,6 +14,7 @@ from app.api.middleware.security_headers import SecurityHeadersMiddleware
 from app.api.routes import (
     public,
     super_admin,
+    support_access,
     admin,
     admin_billing,
     billing,
@@ -223,6 +224,7 @@ def create_app() -> FastAPI:
     app.include_router(extension.router)
     app.include_router(ops.router)
     app.include_router(super_admin.router)
+    app.include_router(support_access.router)
     app.include_router(public.router)
     app.include_router(public.demo_router)
     app.include_router(prometheus.router)

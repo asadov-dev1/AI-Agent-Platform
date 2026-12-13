@@ -19,7 +19,42 @@ from app.core.config import Settings
 from app.schemas.task_analysis import ComplexityLevel, TaskAnalysisResult
 
 
+def _policy():
+    """The super-admin model policy if it is valid against this process's
+    configuration; otherwise None (environment configuration applies).
+    An invalid stored policy is logged, never partially applied."""
+    from app.services.platform_settings_service import cached_document, validate_model_policy
+
+    document = cached_document()
+    if document is None:
+        return None
+    return document.model_policy, validate_model_policy
+
+
+def policy_stored() -> bool:
+    """Cheap check (no I/O): has a super administrator set any model policy?"""
+    loaded = _policy()
+    if loaded is None:
+        return False
+    p = loaded[0]
+    return p.allowed_models is not None or p.default_model is not None or p.fallback_models is not None
+
+
 class ModelRouter:
+    @staticmethod
+    def configured_models(settings: Settings) -> set[str]:
+        """Everything the environment configures, before the platform
+        policy narrows it."""
+        extra = {m.strip() for m in settings.allowed_models_extra.split(",") if m.strip()}
+        return {
+            settings.model_for_low_complexity,
+            settings.model_for_medium_complexity,
+            settings.model_for_high_complexity,
+            settings.openrouter_model,
+            *extra,
+            *settings.groq_model_ids,
+        }
+
     def __init__(self, settings: Settings):
         self._by_complexity = {
             ComplexityLevel.low: settings.model_for_low_complexity,
@@ -27,11 +62,53 @@ class ModelRouter:
             ComplexityLevel.high: settings.model_for_high_complexity,
         }
         self._default = settings.openrouter_model
-        extra = {m.strip() for m in settings.allowed_models_extra.split(",") if m.strip()}
-        self._allowed_models = (
-            set(self._by_complexity.values()) | {self._default} | extra | set(settings.groq_model_ids)
-        )
+        self._allowed_models = self.configured_models(settings)
+        self._platform_fallbacks: list[str] | None = None
+        self.policy_active = False
+        loaded = _policy()
+        if loaded is not None:
+            policy, validate = loaded
+            try:
+                validate(policy, self._allowed_models, self._default)
+            except Exception:  # noqa: BLE001 - stale policy vs. a changed environment
+                from app.core.logging import get_logger
+
+                get_logger(__name__).error("model_policy_invalid_ignored")
+            else:
+                self.policy_active = (
+                    policy.allowed_models is not None
+                    or policy.default_model is not None
+                    or policy.fallback_models is not None
+                )
+                if policy.allowed_models is not None:
+                    self._allowed_models = set(policy.allowed_models)
+                if policy.default_model is not None:
+                    self._default = policy.default_model
+                self._platform_fallbacks = policy.fallback_models
+                # A tier model the policy withdrew routes to the default.
+                self._by_complexity = {
+                    level: (model if model in self._allowed_models else self._default)
+                    for level, model in self._by_complexity.items()
+                }
         self._settings = settings
+
+    @property
+    def default_model(self) -> str:
+        return self._default
+
+    def fallbacks_for(self, model_id: str) -> list[str]:
+        """Ordered fallbacks: the platform policy chain if set, else the
+        environment's MODEL_FALLBACKS. With a policy active, only allowed
+        models are kept; without one, the environment chain applies as
+        configured (it is operator configuration, like the catalog)."""
+        if not self.policy_active:
+            return self._settings.fallbacks_for(model_id)
+        chain = (
+            self._platform_fallbacks
+            if self._platform_fallbacks is not None
+            else self._settings.fallbacks_for(model_id)
+        )
+        return [m for m in chain if m != model_id and m in self._allowed_models]
 
     @property
     def settings(self) -> Settings:
@@ -61,7 +138,7 @@ class ModelRouter:
                     "output_per_token_usd": (
                         None if pricing is None else format(pricing["output_per_token"], "f")
                     ),
-                    "fallbacks": self._settings.fallbacks_for(model_id),
+                    "fallbacks": self.fallbacks_for(model_id),
                 }
             )
         return entries

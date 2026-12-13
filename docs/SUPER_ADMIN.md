@@ -35,7 +35,9 @@ their own account from the console. The last active superadmin cannot be removed
 
 `GET dashboard` · `GET users` · `GET users/{id}` · `POST users/{id}/{suspend|reactivate|restore|revoke-sessions|revoke-api-keys|force-password-reset}` ·
 `POST users/{id}/delete` (body `confirm_username`; soft, reversible) · `PUT users/{id}/role` · `GET organizations` ·
-`GET jobs` · `POST jobs/{id}/{retry|cancel}` · `GET executions` · `GET settings` · `PUT settings/{feature_flags|registration|maintenance|announcement}` ·
+`GET jobs` · `POST jobs/{id}/{retry|cancel}` · `GET executions` · `GET settings` · `PUT settings/{feature_flags|registration|maintenance|announcement|model_policy}` · `GET models` ·
+`GET support-access` · `POST users/{id}/support-access` · `POST support-access/{id}/revoke` · `GET support-access/{id}/conversations[/{conversation_id}]` ·
+`GET|POST content` · `PUT|DELETE content/{id}` · `POST content/{id}/{publish|unpublish|restore}` · `GET content/{id}/revisions` ·
 `GET audit` (filters: action prefix, actor, resource, outcome, request id, time) · `GET contact-messages` · `POST contact-messages/{id}/status`.
 
 Each mutation writes an `audit_logs` row: `superadmin.*`, actor, target, `before`/`after`, request ID and IP.
@@ -73,3 +75,50 @@ no model, tool, sandbox or network calls. Every response carries `simulated: tru
   viewer or impersonation ("support access") feature.
 * Platform announcements cover the public site. They are not shown inside the authenticated app shell.
 * Documentation pages are static content in `frontend/src/lib/marketing/content.ts`, with no CMS.
+
+
+## Model allow-list and routing (`model_policy`)
+
+Stored in `platform_settings` under the key `model_policy`: `allowed_models` (null = all configured),
+`default_model` and `fallback_models` (null = `MODEL_FALLBACKS`, at most 5 models).
+
+* The policy can only narrow the catalog the environment configures (tier models, `OPENROUTER_MODEL`,
+  `ALLOWED_MODELS_EXTRA`, Groq ids). An unconfigured model is rejected with 422.
+* Saving is rejected if the result would leave no usable default. The policy is checked again whenever it is
+  applied: if a stored policy no longer matches a changed environment, it is logged and ignored, never
+  partially applied.
+* Enforced in `ModelRouter`, which handles manual overrides, tier routing, catalogs and user preferences, and
+  in `FallbackLLMClient`. If queued work names a model the policy has since withdrawn, it runs on the default
+  model and never on the withdrawn one. User fallback chains are filtered to allowed models.
+* API servers pick up a change within 10 s. Workers refresh it before each chat or workflow execution.
+* With no policy stored, behaviour is exactly as before.
+
+## Support access (consent-based)
+
+`support_access_grants`: `pending` → `approved` (by the user; `expires_at` = approval + 15–1440 min) |
+`denied` | `revoked` (by the user or the requesting super admin). "Expired" is computed at read time.
+
+* The request needs a reason of at least 10 characters. The user is notified and sees the reason in
+  Settings → Support access. At most 3 pending requests per user.
+* Only the requesting super admin can use an approved grant. Scope: read-only list of conversations and
+  their messages (id, role, content, status, time). No password hash, MFA secret, API key, provider or
+  integration credential, and no file download is reachable through a grant.
+* Audit entries: `superadmin.support_access.request|revoke|view` (each list or thread view, including denied
+  attempts) and `support_access.approve|deny|revoke`.
+* Only an interactive session of the account owner can decide; API keys are refused.
+
+## Documentation and changelog
+
+`content_entries` holds the current draft and the pinned `published_version`. `content_revisions` is
+append-only: one row per save. Saving uses optimistic concurrency (`expected_version`; 409 on conflict).
+Publishing pins a chosen revision. Restoring copies an old revision forward as a new version. The public API
+`GET /api/v1/public/content/{docs|changelog}[/{slug}]` serves only the published revision. Markdown is
+rendered by the frontend's React renderer; raw HTML is never injected. Published docs appear on `/docs`
+next to the built-in guides, and changelog entries appear at the top of `/changelog`. Every change is
+audited as `superadmin.content.*`.
+
+## Announcements
+
+The `announcement` setting has `audience`: `public`, `app` or `both`. The signed-in app shows it above every
+page. Info and warning messages can be dismissed per device; critical messages and maintenance notices
+cannot.

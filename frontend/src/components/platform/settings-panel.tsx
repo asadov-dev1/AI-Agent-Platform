@@ -6,6 +6,7 @@ import type { ReactElement } from 'react';
 import { MediaPrivacy } from '@/components/chat/media-tools';
 import { AccountSecurity } from '@/components/platform/account-security';
 import { ProviderManagement } from '@/components/platform/provider-management';
+import { SupportAccessConsent } from '@/components/platform/support-access-consent';
 import { useAuth } from '@/components/providers/auth-provider';
 import { Badge, Card, ErrorNote, Loading, PanelPage, formatDate } from '@/components/ui/panel';
 import { getMe } from '@/lib/api/platform';
@@ -16,7 +17,7 @@ export function SettingsPanel(): ReactElement {
   const { requestAuthenticated } = useAuth();
   const me = useLoader((r) => getMe(r));
   return (
-    <PanelPage title="Settings" description="Your profile, AI providers and models, sign-in security and privacy preferences.">
+    <PanelPage title="Settings" description="Your profile, AI providers and models, sign-in security, support access and privacy preferences.">
       <ErrorNote message={me.error} />
       <Card title="Profile">
         {me.loading && !me.data ? <Loading /> : null}
@@ -31,6 +32,7 @@ export function SettingsPanel(): ReactElement {
       </Card>
       <ProviderManagement />
       <AccountSecurity />
+      <SupportAccessConsent />
       <Card title="Privacy">
         <MediaPrivacy request={requestAuthenticated} />
         <p className="panel-muted">

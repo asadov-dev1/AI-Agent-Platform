@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
 import type { ReactElement } from 'react';
 
+import { ManagedDocPage } from '@/components/marketing/managed-content';
 import { PageHero } from '@/components/marketing/site-chrome';
 import { DOCS } from '@/lib/marketing/content';
 
@@ -13,13 +13,14 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const key = (await params).slug;
   const doc = DOCS.find((d) => d.slug === key);
-  return doc ? { title: doc.title, description: doc.summary } : {};
+  return doc ? { title: doc.title, description: doc.summary } : { title: 'Documentation' };
 }
 
 export default async function DocDetail({ params }: { params: Promise<{ slug: string }> }): Promise<ReactElement> {
   const { slug } = await params;
   const doc = DOCS.find((d) => d.slug === slug);
-  if (!doc) notFound();
+  // Not a built-in guide: a page published from the control center (or a 404 message).
+  if (!doc) return <ManagedDocPage slug={slug} />;
   return (
     <>
       <PageHero eyebrow="Documentation" title={doc.title} lead={doc.summary} />

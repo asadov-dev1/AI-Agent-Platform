@@ -1,5 +1,6 @@
 'use client';
 
+import { GetStarted } from '@/components/chat/get-started';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -651,6 +652,8 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                   <div className="loading-state">Loading messages…</div>
                 ) : messageError ? (
                   <div className="state-error">{messageError}</div>
+                ) : !activeConversationId ? (
+                  <GetStarted />
                 ) : activeMessages.length === 0 ? (
                   <div className="message-empty">
                     <div>

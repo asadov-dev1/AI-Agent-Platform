@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 
+import { AppAnnouncement } from '@/components/layout/app-announcement';
 import { SidebarNav } from '@/components/layout/app-sidebar';
 import { currentLabel, visibleGroups } from '@/components/layout/nav-config';
 import { useAuth } from '@/components/providers/auth-provider';
@@ -164,6 +165,7 @@ export function AppShell({ children }: { children: ReactNode }): ReactElement {
           </div>
         </header>
 
+        <AppAnnouncement />
         <main id="main-content" className="workspace-content" tabIndex={-1}>{children}</main>
       </div>
 

@@ -10,7 +10,9 @@
   No database access, no provider, tool or network calls; rate limited
   per IP and gated by the ``public_demo`` feature flag.
 """
-from fastapi import APIRouter, Depends, Request
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.features import feature_gate
@@ -20,6 +22,7 @@ from app.demo.fixtures import DEMO_WORKSPACE, demo_reply
 from app.domain.platform.models import ContactMessage
 from app.schemas.public import ContactRequest, DemoChatRequest, PublicConfigResponse
 from app.services.audit_service import AuditService
+from app.services.content_service import ContentService
 from app.services.platform_settings_service import get_settings_document
 
 router = APIRouter(prefix="/api/v1/public", tags=["public"])
@@ -40,7 +43,7 @@ async def public_config(
         maintenance=doc.maintenance.enabled,
         maintenance_message=doc.maintenance.message,
         announcement=(
-            {"level": announcement.level, "message": announcement.message}
+            {"level": announcement.level, "message": announcement.message, "audience": announcement.audience}
             if announcement.enabled and announcement.message
             else None
         ),
@@ -63,6 +66,27 @@ async def public_plans(
         _plan_response(p).model_dump(exclude={"id"})
         for p in await BillingRepository(session).list_plans()
     ]
+
+
+@router.get("/content/{kind}")
+async def published_content(
+    kind: Literal["docs", "changelog"],
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(rate_limiter("public_content", 120)),
+) -> list[dict]:
+    """Published documentation pages / changelog entries (titles only)."""
+    return await ContentService(session).published(kind)
+
+
+@router.get("/content/{kind}/{slug}")
+async def published_content_page(
+    kind: Literal["docs", "changelog"],
+    slug: str = Path(min_length=1, max_length=80, pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$"),
+    session: AsyncSession = Depends(get_db_session),
+    _rate_limit: None = Depends(rate_limiter("public_content", 120)),
+) -> dict:
+    """One published page: the pinned revision, never the draft."""
+    return await ContentService(session).published_one(kind, slug)
 
 
 @router.post("/contact", status_code=202)

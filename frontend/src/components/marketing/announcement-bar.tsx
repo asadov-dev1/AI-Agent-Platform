@@ -12,6 +12,6 @@ export function AnnouncementBar(): ReactElement | null {
   if (config.maintenance) {
     return <div className="mk-announce mk-announce-warning" role="status">{config.maintenance_message || 'The platform is undergoing maintenance.'}</div>;
   }
-  if (!config.announcement) return null;
+  if (!config.announcement || config.announcement.audience === 'app') return null;
   return <div className={`mk-announce mk-announce-${config.announcement.level}`} role="status">{config.announcement.message}</div>;
 }

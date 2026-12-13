@@ -11,9 +11,12 @@ import { ProviderManagement } from '@/components/platform/provider-management';
 import { useAuth } from '@/components/providers/auth-provider';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/super-admin/confirm';
 import { SaAudit, SaInbox } from '@/components/super-admin/sa-audit';
+import { SaContentManager } from '@/components/super-admin/sa-content';
 import { SaDashboard } from '@/components/super-admin/sa-dashboard';
+import { SaModels } from '@/components/super-admin/sa-models';
 import { SaJobs, SaOrganizations } from '@/components/super-admin/sa-operations';
 import { SaSettings } from '@/components/super-admin/sa-settings';
+import { SaSupport } from '@/components/super-admin/sa-support';
 import { SaUsers } from '@/components/super-admin/sa-users';
 import { Loading, tabListKeys } from '@/components/ui/panel';
 import { getMe } from '@/lib/api/platform';
@@ -22,7 +25,8 @@ import type { Me } from '@/types/platform';
 const SECTIONS = [
   ['dashboard', 'Dashboard'], ['users', 'Users'], ['organizations', 'Organizations'], ['execution', 'Jobs & executions'],
   ['marketplace', 'Marketplace'], ['billing', 'Billing'], ['providers', 'AI providers'], ['operations', 'Health & alerts'],
-  ['settings', 'Global settings'], ['audit', 'Audit'], ['inbox', 'Inbox'],
+  ['models', 'Models & routing'], ['support', 'Support access'], ['content', 'Docs & changelog'],
+  ['settings', 'Global settings & announcements'], ['audit', 'Audit'], ['inbox', 'Inbox'],
 ] as const;
 type Section = (typeof SECTIONS)[number][0];
 
@@ -82,6 +86,9 @@ export function SuperAdminConsole(): ReactElement {
           {section === 'billing' ? <AdminBilling /> : null}
           {section === 'providers' ? <><p className="panel-muted">Provider keys are configured server-side and are never displayed. Circuit state and model availability are live.</p><ProviderManagement /></> : null}
           {section === 'operations' ? <OpsPanel canWrite /> : null}
+          {section === 'models' ? <SaModels confirm={setPending} /> : null}
+          {section === 'support' ? <SaSupport confirm={setPending} selfId={me.id} /> : null}
+          {section === 'content' ? <SaContentManager confirm={setPending} /> : null}
           {section === 'settings' ? <SaSettings confirm={setPending} /> : null}
           {section === 'audit' ? <SaAudit /> : null}
           {section === 'inbox' ? <SaInbox /> : null}

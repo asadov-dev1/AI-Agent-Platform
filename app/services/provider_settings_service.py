@@ -45,6 +45,14 @@ async def load_effective_preferences(
     session: AsyncSession, settings: Settings, user_id: int | None
 ) -> EffectivePreferences:
     """The user's stored preferences, filtered by the current allow-list."""
+    # Refresh the platform model policy (cached, TTL-bound) so workers
+    # apply the super-admin allow-list without a restart.
+    from app.services.platform_settings_service import get_settings_document
+
+    try:
+        await get_settings_document(session)
+    except Exception:  # noqa: BLE001 - environment configuration still applies
+        pass
     if user_id is None:
         return EffectivePreferences(None, None)
     row = await session.get(UserModelPreference, user_id)
@@ -108,8 +116,8 @@ class ProviderSettingsService:
         return {
             "providers": providers,
             "models": models,
-            "platform_default_model": self._settings.openrouter_model,
-            "platform_fallbacks": self._settings.model_fallback_map().get("*", []),
+            "platform_default_model": self._router.default_model,
+            "platform_fallbacks": self._router.fallbacks_for(self._router.default_model),
         }
 
     async def get_preferences(self, user_id: int) -> dict:

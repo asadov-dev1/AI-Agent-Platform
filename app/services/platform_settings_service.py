@@ -52,6 +52,24 @@ class Announcement(BaseModel):
     enabled: bool = False
     level: Literal["info", "warning", "critical"] = "info"
     message: str = Field(default="", max_length=500)
+    # Where it is shown: the public website, the signed-in application, or both.
+    audience: Literal["public", "app", "both"] = "both"
+
+
+class ModelPolicy(BaseModel):
+    """Platform-wide narrowing of the operator-configured model catalog.
+
+    It can only REMOVE models from what the environment configures
+    (ALLOWED_MODELS_EXTRA, tier models, OPENROUTER_MODEL, Groq ids); it
+    can never add an arbitrary model string. ``allowed_models`` None =
+    every configured model. ``fallback_models`` None = the environment's
+    MODEL_FALLBACKS chain. Cross-field checks against the configured
+    catalog run in ``validate_model_policy`` at save time and again
+    whenever the policy is applied."""
+
+    allowed_models: list[str] | None = Field(default=None, max_length=100)
+    default_model: str | None = Field(default=None, max_length=128)
+    fallback_models: list[str] | None = Field(default=None, max_length=5)
 
 
 class SettingsDocument(BaseModel):
@@ -59,6 +77,7 @@ class SettingsDocument(BaseModel):
     registration: RegistrationPolicy = RegistrationPolicy()
     maintenance: MaintenancePolicy = MaintenancePolicy()
     announcement: Announcement = Announcement()
+    model_policy: ModelPolicy = ModelPolicy()
 
 
 SETTING_MODELS: dict[str, type[BaseModel]] = {
@@ -66,9 +85,46 @@ SETTING_MODELS: dict[str, type[BaseModel]] = {
     "registration": RegistrationPolicy,
     "maintenance": MaintenancePolicy,
     "announcement": Announcement,
+    "model_policy": ModelPolicy,
 }
 
 _cache: tuple[float, SettingsDocument] | None = None
+
+
+def cached_document() -> SettingsDocument | None:
+    """The last loaded document without I/O, for synchronous callers
+    (ModelRouter). API processes refresh it on every request through the
+    maintenance middleware; workers refresh it before each execution
+    (``load_effective_preferences``). None until first loaded."""
+    return _cache[1] if _cache is not None else None
+
+
+def validate_model_policy(policy: ModelPolicy, configured: set[str], env_default: str) -> None:
+    """Raises ValidationAppError unless the policy only references
+    configured models and leaves a usable default."""
+    from app.core.exceptions import ValidationAppError
+
+    allowed = configured if policy.allowed_models is None else set(policy.allowed_models)
+    if policy.allowed_models is not None:
+        if not policy.allowed_models:
+            raise ValidationAppError("At least one model must stay allowed")
+        if len(allowed) != len(policy.allowed_models):
+            raise ValidationAppError("Allowed models must not repeat")
+        unknown = sorted(allowed - configured)
+        if unknown:
+            raise ValidationAppError(f"Not a configured model: {', '.join(unknown)}")
+    if policy.default_model is not None and policy.default_model not in allowed:
+        raise ValidationAppError("The default model must be one of the allowed models")
+    if policy.default_model is None and env_default not in allowed:
+        raise ValidationAppError(
+            f"The configured default model ({env_default}) is not allowed: choose a default model"
+        )
+    if policy.fallback_models is not None:
+        if len(set(policy.fallback_models)) != len(policy.fallback_models):
+            raise ValidationAppError("Fallback models must not repeat")
+        bad = [m for m in policy.fallback_models if m not in allowed]
+        if bad:
+            raise ValidationAppError(f"Fallback model not allowed: {', '.join(bad)}")
 
 
 def invalidate_cache() -> None:
@@ -137,6 +193,14 @@ class PlatformSettingsService:
 
             fields = ", ".join(".".join(str(p) for p in e["loc"]) for e in exc.errors())  # type: ignore[attr-defined]
             raise ValidationAppError(f"Invalid value for {key}: {fields}") from None
+        if key == "model_policy":
+            from app.agents.model_router import ModelRouter
+            from app.core.config import get_settings
+
+            settings = get_settings()
+            validate_model_policy(
+                ModelPolicy.model_validate(after), ModelRouter.configured_models(settings), settings.openrouter_model
+            )
         before = getattr(await self.current(), key).model_dump()
         await self._session.execute(
             insert(PlatformSetting)

@@ -1799,3 +1799,43 @@ body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-ins
   .sa-nav button { white-space: nowrap; }
   .sa-split { grid-template-columns: 1fr; }
 }
+
+/* ---- in-app announcement, support access, content manager ---- */
+.app-announce { display: flex; align-items: center; justify-content: center; gap: 0.75rem; padding: 0.5rem 1rem; font-size: 0.9rem; border-bottom: 1px solid var(--border); }
+.app-announce-info { background: #1d2440; }
+.app-announce-warning { background: #4a3708; }
+.app-announce-critical { background: var(--accent-deep); }
+.app-announce-close { background: transparent; border: 0; color: var(--foreground); font-size: 1.1rem; line-height: 1; cursor: pointer; padding: 0.15rem 0.4rem; border-radius: var(--radius-control); }
+.app-announce-close:hover, .app-announce-close:focus-visible { background: var(--surface-hover); }
+.sa-model-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.sa-support-msg { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0.6rem 0.8rem; background: var(--surface-raised); }
+.sa-content-preview { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0.8rem 1rem; min-height: 8rem; background: var(--surface-raised); }
+.support-grants { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.support-grant { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 0.75rem 0.9rem; }
+.support-grant p { margin: 0.4rem 0; }
+
+/* ---- execution timeline (chat) ---- */
+.execution-timeline { flex-shrink: 0; margin: 0.75rem 1.5rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); padding: 0.6rem 0.8rem; font-size: 0.85rem; max-width: 52rem; }
+.execution-timeline-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; color: var(--foreground-muted); }
+.execution-timeline-title { font-weight: 600; color: var(--foreground-soft); }
+.execution-timeline-id { font-family: var(--font-mono, monospace); font-size: 0.78rem; }
+.execution-timeline-header .button-secondary { margin-left: auto; }
+.execution-timeline-steps { display: grid; gap: 0.3rem; max-height: 14rem; overflow-y: auto; }
+.execution-step { display: grid; grid-template-columns: 1.25rem 1fr; gap: 0.5rem; align-items: start; }
+.execution-step-icon { text-align: center; color: var(--foreground-muted); line-height: 1.4; }
+.step-completed .execution-step-icon, .step-tool-completed .execution-step-icon { color: var(--success); }
+.step-failed .execution-step-icon, .step-tool-failed .execution-step-icon { color: var(--danger); }
+.step-running .execution-step-icon { color: var(--warning); }
+.execution-step-content { min-width: 0; }
+.execution-step-label { font-weight: 500; color: var(--foreground-soft); display: inline; margin-right: 0.5rem; }
+.execution-step-meta { display: inline-flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; color: var(--foreground-muted); font-size: 0.78rem; }
+.execution-step-time { font-variant-numeric: tabular-nums; }
+.execution-step-result, .execution-step-contribution { color: var(--foreground-muted); margin-top: 0.15rem; overflow-wrap: anywhere; }
+.execution-step-error { color: var(--danger); margin-top: 0.15rem; overflow-wrap: anywhere; }
+
+/* ---- chat first-run guide ---- */
+.get-started { padding: 1.5rem; max-width: 60rem; margin: 0 auto; }
+.get-started-grid { list-style: none; margin: 1rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.6rem; }
+.get-started-card { display: grid; gap: 0.25rem; height: 100%; padding: 0.75rem 0.9rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--foreground); text-decoration: none; transition: border-color var(--transition-quick), background var(--transition-quick); }
+.get-started-card span { color: var(--foreground-muted); font-size: 0.85rem; }
+.get-started-card:hover, .get-started-card:focus-visible { border-color: var(--border-hover); background: var(--surface-raised); }

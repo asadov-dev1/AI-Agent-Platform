@@ -29,8 +29,24 @@ export interface SaSettings {
   feature_flags: Record<string, boolean>;
   registration: { mode: 'open' | 'closed'; message: string };
   maintenance: { enabled: boolean; message: string };
-  announcement: { enabled: boolean; level: 'info' | 'warning' | 'critical'; message: string };
+  announcement: { enabled: boolean; level: 'info' | 'warning' | 'critical'; message: string; audience: 'public' | 'app' | 'both' };
+  model_policy: SaModelPolicy;
 }
+export interface SaModelPolicy { allowed_models: string[] | null; default_model: string | null; fallback_models: string[] | null }
+export interface SaModelCatalog {
+  configured_models: string[]; environment_default_model: string; environment_fallbacks: string[]; policy: SaModelPolicy;
+  effective_default_model: string; effective_allowed_models: string[]; effective_fallbacks: string[];
+}
+export interface SaGrant {
+  id: number; user_id: number; requested_by: number | null; requested_by_username: string | null; reason: string;
+  duration_minutes: number; status: 'pending' | 'approved' | 'denied' | 'revoked' | 'expired';
+  decided_at: string | null; expires_at: string | null; created_at: string;
+}
+export interface SaContent {
+  id: number; kind: 'docs' | 'changelog'; slug: string; title: string; summary: string; body: string; version: number;
+  published_version: number | null; published_at: string | null; updated_at: string; created_at: string;
+}
+export interface SaRevision { version: number; title: string; summary: string; body: string; created_by: number | null; created_at: string }
 export type SaDashboard = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export const saDashboard = (r: Req) => r<SaDashboard>(`${S}/dashboard`);
@@ -54,3 +70,22 @@ export const saPutSetting = <K extends keyof SaSettings>(r: Req, key: K, value: 
 export const saAudit = (r: Req, p: Record<string, string | number | undefined>) => r<SaAudit[]>(`${S}/audit${qs({ ...p, limit: 200 })}`);
 export const saContacts = (r: Req, status?: string) => r<SaContact[]>(`${S}/contact-messages${qs({ status })}`);
 export const saContactStatus = (r: Req, id: number, status: string) => post<SaContact>(r, `${S}/contact-messages/${id}/status`, { status });
+export const saModels = (r: Req) => r<SaModelCatalog>(`${S}/models`);
+export const saGrants = (r: Req, userId?: number) => r<SaGrant[]>(`${S}/support-access${qs({ user_id: userId })}`);
+export const saRequestGrant = (r: Req, userId: number, reason: string, duration_minutes: number) =>
+  post<SaGrant>(r, `${S}/users/${userId}/support-access`, { reason, duration_minutes });
+export const saRevokeGrant = (r: Req, id: number) => post<SaGrant>(r, `${S}/support-access/${id}/revoke`);
+export const saGrantConversations = (r: Req, id: number) =>
+  r<{ id: number; title: string | null; created_at: string }[]>(`${S}/support-access/${id}/conversations`);
+export const saGrantMessages = (r: Req, id: number, conversationId: number) =>
+  r<{ id: number; role: string; content: string; status: string; created_at: string }[]>(`${S}/support-access/${id}/conversations/${conversationId}`);
+export const saContentList = (r: Req) => r<SaContent[]>(`${S}/content`);
+export const saContentCreate = (r: Req, body: { kind: string; slug: string; title: string; summary: string; body: string }) =>
+  post<SaContent>(r, `${S}/content`, body);
+export const saContentSave = (r: Req, id: number, body: { title: string; summary: string; body: string; expected_version: number }) =>
+  r<SaContent>(`${S}/content/${id}`, { method: 'PUT', json: body });
+export const saContentPublish = (r: Req, id: number, version?: number) => post<SaContent>(r, `${S}/content/${id}/publish`, { version: version ?? null });
+export const saContentUnpublish = (r: Req, id: number) => post<SaContent>(r, `${S}/content/${id}/unpublish`);
+export const saContentRevisions = (r: Req, id: number) => r<SaRevision[]>(`${S}/content/${id}/revisions`);
+export const saContentRestore = (r: Req, id: number, version: number) => post<SaContent>(r, `${S}/content/${id}/restore`, { version });
+export const saContentDelete = (r: Req, id: number) => r<void>(`${S}/content/${id}`, { method: 'DELETE' });
