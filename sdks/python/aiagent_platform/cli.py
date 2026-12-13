@@ -415,6 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-save", action="store_true", help="do not store this session on disk")
     sp.add_argument("--memory", action="store_true", help="let the agent search your platform memory")
     sp.add_argument("--output", choices=["text", "json"], default="text", help="scripting output: text, or JSON lines of events")
+    sp.add_argument("--theme", choices=["dark", "light", "mono", "contrast"], help="full-screen colour theme")
     sp.set_defaults(sessions_action=None, session_id=None, title=None)
     sp = add("code-sessions", cmd_code, "list, show, rename or delete saved `aiagent code` sessions of a project")
     sp.add_argument("sessions_action", choices=["list", "show", "rename", "delete"])
@@ -422,7 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--title")
     sp.add_argument("--dir", help="project root (default: current directory)")
     sp.set_defaults(prompt=None, print_prompt=None, model=None, auto_edit=False, allow_commands=False, cont=False,
-                    resume=None, no_tui=True, no_stream=False, no_save=False, memory=False, output="text")
+                    resume=None, no_tui=True, no_stream=False, no_save=False, memory=False, output="text", theme=None)
     sp = add("mcp", cmd_mcp, "run the MCP server over stdio")
     sp.add_argument("action", choices=["serve"])
     return p

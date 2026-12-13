@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,29 +18,45 @@ from .code_sessions import SessionStore, format_sessions
 from .coding_agent import Approvals, Cancelled, CodingAgent, Style, color_diff, is_destructive
 
 HELP = """Conversation
-  /new                  start a new session          /clear   same as /new
-  /sessions             list this project's sessions /resume <id>  reopen one
-  /rename <title>       rename this session          /delete <id>  delete a saved session
-  /compact              summarize history to free context   /context  context size
+  /new /clear            new session                  /sessions  /resume [id]  /rename <t>  /delete <id>
+  /compact               summarize to free context    /context   context size and loaded extensions
+  /plan                  current task plan            /checkpoints  /rewind <n>  undo back to a checkpoint
 Model and platform
-  /model [id]           show or switch the model     /models  allowed models
-  /status               providers, models, quota     /usage   tokens this session + quota
-  /memory on|off        let the agent search your platform memory
-Changes and project
-  /diff                 git diff of the working tree /git [args]  read-only git (status, log…)
-  /history              changes made this session    /undo    revert the last change (/undo! forces)
-  /run <command>        run a command yourself (asks if destructive)
-  /permissions [edits|commands auto|ask | reset]     /init    create AGENTS.md instructions
-  /help  /exit
-Keys: Enter send · Alt+Enter or Ctrl+J or "\\" at line end = newline · PgUp/PgDn scroll ·
-Ctrl+C / Esc cancel the running step · Ctrl+D quit · Approvals: y once, a always (session), n no."""
+  /model [id|default]    show or switch the model     /models  /status  /usage
+  /memory on|off         platform memory search       /remember <fact>  save to .aiagent/memory.md
+Files, commands, git
+  /diff  /history  /undo (/undo! forces)              /git [args]  read-only git
+  /commit [message]      commit all changes (asks)    /branch [name]  list, or create and switch
+  /conflicts             find merge conflicts and help resolve them      /review  review uncommitted changes
+  !<command>             run in your terminal (interactive)  /run <command>  run and show the output
+  /bg [read|kill <id>]   background processes         /cd <dir>  /pwd  /env [NAME=value | -NAME]
+Extensions
+  /tools  /mcp  /skills  /commands  /trust (project config)  /reload  /init (create AGENTS.md)
+  /permissions [edits|commands auto|ask | reset]      /theme [dark|light|mono|contrast]
+  /help  /exit           custom commands: .aiagent/commands/<name>.md → /<name> [args]
+Keys: Enter send · Alt+Enter / Ctrl+J / trailing "\\" newline · Tab complete (/commands, @files) ·
+Ctrl+P command palette · PgUp/PgDn scroll · Esc / Ctrl+C cancel · Ctrl+D quit · @path attaches a file.
+Approvals: y once · a always (this session) · n no. Approval is not a sandbox: approved commands run
+with your own permissions."""
 
 
 class Commands:
     def __init__(self, agent: CodingAgent, client: Any, store: SessionStore | None, *,
-                 confirm: Callable[[str], bool]):
+                 confirm: Callable[[str], bool], cfg: Any = None):
         self.agent, self.client, self.store = agent, client, store
         self.confirm = confirm  # yes/no question to the user (destructive /run, /delete)
+        self.cfg = cfg  # code_ext.CodeConfig
+        self.theme_changed: Callable[[str], None] | None = None
+
+    def names(self) -> list[str]:
+        """Every slash command, for completion and the palette."""
+        builtin = ["/help", "/new", "/clear", "/sessions", "/resume", "/rename", "/delete", "/compact", "/context",
+                   "/plan", "/checkpoints", "/rewind", "/model", "/models", "/status", "/usage", "/memory", "/remember",
+                   "/diff", "/history", "/undo", "/undo!", "/git", "/commit", "/branch", "/conflicts", "/review", "/run",
+                   "/bg", "/cd", "/pwd", "/env", "/tools", "/mcp", "/skills", "/commands", "/trust", "/reload", "/init",
+                   "/permissions", "/theme", "/exit"]
+        custom = ["/" + n for n in (self.agent.ext.commands() if self.agent.ext is not None else {})]
+        return builtin + [c for c in custom if c not in builtin]
 
     def save(self) -> None:
         if self.store is not None and len(self.agent.messages) > 1:
@@ -174,6 +194,130 @@ class Commands:
                     return "AGENTS.md already exists; it is loaded into every session."
                 return "__TURN__:Inspect this repository and create AGENTS.md at the root: a concise guide for coding agents " \
                        "with the project's purpose, layout, how to build, test and lint (exact commands), and code conventions."
+            if cmd == "/plan":
+                if not a.plan:
+                    return "No plan yet (the agent creates one for multi-step tasks)."
+                return "\n".join(f"{'✔' if st['status'] == 'done' else '▶' if st['status'] == 'in_progress' else '○'} {st['step']}" for st in a.plan)
+            if cmd == "/checkpoints":
+                if not a.checkpoints:
+                    return "No checkpoints yet (one is made at the start of every prompt)."
+                return "\n".join(f"{c['id']:>3}  {time.strftime('%H:%M:%S', time.localtime(c['at']))}  after change #{c['change_seq']}  {c['label']}"
+                                 for c in a.checkpoints) + "\n/rewind <n> restores files and conversation to before prompt n."
+            if cmd in ("/rewind", "/rewind!"):
+                if not arg.isdigit():
+                    return "Usage: /rewind <checkpoint number> (see /checkpoints)"
+                if not self.confirm(f"Rewind to checkpoint {arg}? Later file changes are reverted and later messages removed."):
+                    return "Not rewound."
+                return a.rewind(int(arg), force=cmd.endswith("!"))
+            if cmd == "/remember":
+                if not arg:
+                    return "Usage: /remember <fact>"
+                target = a.ws.root / ".aiagent" / "memory.md"
+                before = a.ws.current(target)
+                a.ws.apply(target, before, (before or "# Project memory (aiagent code)\n\n") + f"- {arg}\n")
+                a.messages[0]["content"] = a._system_prompt()
+                self.save()
+                return "Saved to .aiagent/memory.md (loaded into every session; /undo reverts)."
+            if cmd == "/commit":
+                status = a.ws.git(["status", "--short"])
+                if not status.strip() or status.startswith("(no output"):
+                    return "Nothing to commit."
+                if not arg:
+                    return "__TURN__:Review the uncommitted changes (git status and git diff), then stage the relevant files and " \
+                           "create one commit with a concise, conventional message describing why. Do not push."
+                risky = [ln[3:].strip() for ln in status.splitlines() if a.ws.is_sensitive(Path(ln[3:].strip().strip('"')))]
+                if risky:
+                    return ("Refusing to stage credential-like files: " + ", ".join(risky) +
+                            ". Add them to .gitignore or commit specific files with /run git commit.")
+                if not self.confirm(f"Commit all changes with message: {arg!r}?\n{status[:800]}"):
+                    return "Not committed."
+                msg = subprocess.list2cmdline([arg]) if os.name == "nt" else shlex.quote(arg)
+                return a.ws.run(f"git add -A && git commit -m {msg}", 120)
+            if cmd == "/branch":
+                if not arg:
+                    return a.ws.git(["branch", "-vv"])
+                if not re.fullmatch(r"[\w./-]+", arg):
+                    return "Invalid branch name."
+                return a.ws.run(f"git switch -c {arg}", 60)
+            if cmd == "/conflicts":
+                files = a.ws.run("git diff --name-only --diff-filter=U", 60)
+                names = [l for l in files.splitlines()[1:] if l.strip()]
+                if not names:
+                    return "No merge conflicts."
+                return "__TURN__:These files have merge conflicts: " + ", ".join(names) + \
+                       ". For each, read the conflict markers, understand both sides (use git log/show), resolve them " \
+                       "preserving both intents where possible, and show me the result. Do not commit."
+            if cmd == "/review":
+                return "__TURN__:Review my uncommitted changes (git diff, git status): look for bugs, missing error " \
+                       "handling, security problems and missing tests. Report findings ordered by severity; do not edit files."
+            if cmd == "/bg":
+                parts = arg.split()
+                if not parts:
+                    return a.ws.shell.list_background()
+                if parts[0] in ("read", "kill") and len(parts) == 2 and parts[1].isdigit():
+                    return a.ws.shell.read_background(int(parts[1])) if parts[0] == "read" else a.ws.shell.kill_background(int(parts[1]))
+                return "Usage: /bg [read|kill <id>]"
+            if cmd == "/pwd":
+                return str(a.ws.shell.cwd)
+            if cmd == "/cd":
+                target = a.ws.resolve(arg or ".")
+                if not target.is_dir():
+                    return f"Not a directory: {arg}"
+                a.ws.shell.cwd = target
+                return f"cwd: {a.ws.shell.rel_cwd()}"
+            if cmd == "/env":
+                env = a.ws.shell.env
+                if arg.startswith("-"):
+                    env.pop(arg[1:], None)
+                elif "=" in arg:
+                    k, _, v = arg.partition("=")
+                    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                        return "Invalid variable name."
+                    env[k] = v
+                self.save()
+                return "\n".join(f"{k}={'***' if re.search(r'(?i)secret|token|password|key', k) else v}" for k, v in env.items()) \
+                    or "No session variables. /env NAME=value adds one (passed to every command)."
+            if cmd == "/tools":
+                return "\n".join(f"{t['function']['name']:<40} {t['function'].get('description', '')[:70]}" for t in a.tools())
+            if cmd == "/mcp":
+                ext = a.ext
+                if ext is None or not ext.mcp:
+                    return "No MCP servers configured (mcpServers in code.json or .aiagent/config.json)."
+                return "\n".join(f"{n:<16} {'error: ' + c.error if c.error else str(len(c.tools)) + ' tools'}" for n, c in ext.mcp.items())
+            if cmd == "/skills":
+                sk = a.ext.skills() if a.ext is not None else {}
+                return "\n".join(f"{k.name:<24} {k.description}" for k in sk.values()) or \
+                    "No skills. Add .aiagent/skills/<name>/SKILL.md (frontmatter: name, description)."
+            if cmd == "/commands":
+                cm = a.ext.commands() if a.ext is not None else {}
+                return "\n".join(f"/{n:<20} {d}" for n, (d, _) in cm.items()) or \
+                    "No custom commands. Add .aiagent/commands/<name>.md; $ARGUMENTS is replaced by the arguments."
+            if cmd == "/trust":
+                if self.cfg is None or not self.cfg.project_file:
+                    return "This project has no .aiagent/config.json."
+                content = self.cfg.project_file.read_text("utf-8", errors="replace")[:3000]
+                if not self.confirm(f"Trust this project config? It can start programs (MCP servers, tools, hooks):\n{content}"):
+                    return "Not trusted."
+                return self.cfg.trust_project() + "\n" + self.handle("/reload")
+            if cmd == "/reload":
+                from .code_ext import CodeConfig, Extensions
+                if a.ext is not None:
+                    a.ext.stop()
+                self.cfg = CodeConfig.load(a.ws.root)
+                a.ext = Extensions(a.ws.root, self.cfg)
+                a.ext.start()
+                a.messages[0]["content"] = a._system_prompt()
+                return "Reloaded configuration, extensions and project instructions." + "".join(f"\n  ! {n}" for n in a.ext.notes)
+            if cmd == "/theme":
+                if arg not in ("dark", "light", "mono", "contrast"):
+                    return "Usage: /theme dark|light|mono|contrast"
+                if self.theme_changed:
+                    self.theme_changed(arg)
+                return f"Theme: {arg}"
+            if a.ext is not None:
+                expanded = a.ext.expand_command(cmd[1:], arg)
+                if expanded is not None:
+                    return "__TURN__:" + expanded
             return f"Unknown command {cmd}. /help lists commands."
         except KeyError as exc:
             return str(exc).strip("'\"")
@@ -226,6 +370,12 @@ def repl(agent: CodingAgent, commands: Commands) -> int:
             agent.out("")
             continue
         if not line:
+            continue
+        if line.startswith("!"):
+            code = agent.ws.shell.attach(line[1:].strip())
+            agent.messages.append({"role": "user", "content": f"(I ran `{line[1:].strip()}` in my terminal; exit code {code}.)"})
+            agent.messages.append({"role": "assistant", "content": "Noted."})
+            agent.out(s.dim(f"[exit code {code}]"))
             continue
         if line.startswith("/"):
             result = commands.handle(line)
@@ -298,8 +448,22 @@ def run(args: Any, client: Any, *, account: str = "") -> int:
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
     approvals = Approvals(auto_edit=args.auto_edit, allow_commands=args.allow_commands,
                           interactive=sys.stdin.isatty())
-    agent = CodingAgent(client, root, model=args.model, approvals=approvals, color=color,
-                        stream=not args.no_stream, memory=args.memory)
+    from .code_ext import CodeConfig, Extensions
+
+    cfg = CodeConfig.load(root)
+    perms = cfg.get("permissions") or {}
+    approvals.auto_edit = approvals.auto_edit or perms.get("edits") == "auto"
+    approvals.allow_commands = approvals.allow_commands or perms.get("commands") == "auto"
+    ext = Extensions(root, cfg)
+    ext.start()
+    agent = CodingAgent(client, root, model=args.model or cfg.get("model"), approvals=approvals, color=color,
+                        stream=not args.no_stream, memory=args.memory or bool(cfg.get("memory")), ext=ext,
+                        shell=cfg.get("shell"))
+    for note in ext.notes:
+        print(f"note: {note}", file=sys.stderr)
+    if sys.stdin.isatty():
+        agent.attach = agent.ws.shell.attach
+        agent.ask_text = lambda q: input(f"? {q}\n› ")
 
     if store is not None:
         agent.on_save = lambda: store.save(agent.session_id, agent.snapshot()) if len(agent.messages) > 1 else None
@@ -317,17 +481,28 @@ def run(args: Any, client: Any, *, account: str = "") -> int:
     def ask_yes(question: str) -> bool:
         return approvals.confirm("confirm", question, force_ask=True)
 
-    commands = Commands(agent, client, store, confirm=ask_yes)
-    if prompt is not None:
-        return run_once(agent, prompt.strip(), args.output)
-    if use_tui:
-        try:
-            from .code_tui import run_tui
-        except ImportError as exc:  # curses missing (Windows without windows-curses)
-            print(f"Full-screen mode unavailable ({exc}); using the line interface.", file=sys.stderr)
-        else:
-            return run_tui(agent, commands)
-    return repl(agent, commands)
+    commands = Commands(agent, client, store, confirm=ask_yes, cfg=cfg)
+    try:
+        if prompt is not None:
+            text = prompt.strip()
+            if text.startswith("/"):  # custom commands work in scripts too
+                expanded = commands.handle(text)
+                if expanded is None or not expanded.startswith("__TURN__:"):
+                    print(expanded or "")
+                    return 0
+                text = expanded[len("__TURN__:"):]
+            return run_once(agent, text, args.output)
+        if use_tui:
+            try:
+                from .code_tui import run_tui
+            except ImportError as exc:  # curses missing (Windows without windows-curses)
+                print(f"Full-screen mode unavailable ({exc}); using the line interface.", file=sys.stderr)
+            else:
+                return run_tui(agent, commands, theme=args.theme or cfg.get("theme") or "dark")
+        return repl(agent, commands)
+    finally:
+        agent.ws.shell.shutdown()
+        ext.stop()
 
 
 def sessions_command(store: SessionStore | None, args: Any) -> int:

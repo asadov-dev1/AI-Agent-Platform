@@ -17,7 +17,7 @@ from .types import (
 )
 
 DEFAULT_BASE_URL = "http://localhost:8000"
-USER_AGENT = "aiagent-platform-python/1.1.0"
+USER_AGENT = "aiagent-platform-python/1.2.0"
 _RETRY_STATUSES = frozenset({502, 503, 504})
 _IDEMPOTENT = frozenset({"GET", "HEAD", "DELETE", "PUT"})
 

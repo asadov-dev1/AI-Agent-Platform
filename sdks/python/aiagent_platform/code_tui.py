@@ -21,12 +21,31 @@ from typing import Any
 from .code_app import Commands, describe_error
 from .coding_agent import Cancelled, CodingAgent
 
-SLASH = ["/help", "/new", "/clear", "/sessions", "/resume", "/rename", "/delete", "/compact", "/context", "/model",
-         "/models", "/status", "/usage", "/memory", "/diff", "/git", "/history", "/undo", "/undo!", "/run",
-         "/permissions", "/init", "/exit"]
+THEMES = {
+    # role -> (foreground, attribute)
+    "dark": {"user": ("cyan", "bold"), "tool": ("magenta", ""), "add": ("green", ""), "del": ("red", ""),
+             "hunk": ("cyan", ""), "warn": ("yellow", "bold"), "err": ("red", "bold"), "dim": ("default", "dim"),
+             "prompt": ("cyan", "bold"), "bar": ("black/cyan", "bold")},
+    "light": {"user": ("blue", "bold"), "tool": ("magenta", ""), "add": ("green", ""), "del": ("red", ""),
+              "hunk": ("blue", ""), "warn": ("red", ""), "err": ("red", "bold"), "dim": ("default", "dim"),
+              "prompt": ("blue", "bold"), "bar": ("white/blue", "bold")},
+    "contrast": {"user": ("yellow", "bold"), "tool": ("cyan", "bold"), "add": ("green", "bold"), "del": ("red", "bold"),
+                 "hunk": ("cyan", "bold"), "warn": ("yellow", "bold"), "err": ("red", "bold"), "dim": ("white", ""),
+                 "prompt": ("yellow", "bold"), "bar": ("black/yellow", "bold")},
+    "mono": {k: ("default", a) for k, a in (("user", "bold"), ("tool", ""), ("add", "bold"), ("del", "dim"), ("hunk", "underline"),
+                                            ("warn", "bold"), ("err", "bold"), ("dim", "dim"), ("prompt", "bold"), ("bar", "reverse"))},
+}
 
 # colour roles -> pair numbers
 USER, ASSIST, TOOL, ADD, DEL, HUNK, WARN, ERR, DIM, BAR, PROMPT = range(1, 12)
+ROLE_PAIR = {"user": USER, "tool": TOOL, "add": ADD, "del": DEL, "hunk": HUNK, "warn": WARN, "err": ERR,
+             "dim": DIM, "bar": BAR, "prompt": PROMPT}
+ATTRS: dict[int, int] = {}
+
+
+def A(pair: int) -> int:
+    """Colour pair plus the theme's attribute for it."""
+    return curses.color_pair(pair) | ATTRS.get(pair, 0)
 
 
 @dataclass
@@ -40,6 +59,7 @@ class Pending:
     question: str
     answer: str | None = None
     done: threading.Event = field(default_factory=threading.Event)
+    text: bool = False  # free-text answer instead of y/n/a
 
 
 class TUI:
@@ -65,6 +85,15 @@ class TUI:
         agent.out = lambda text: self.events.put(("event", "info", {"message": text}))
         agent.approvals.ask = self._ask
         agent.approvals.interactive = True
+        agent.attach = self._attach_from_worker
+        agent.ask_text = self._ask_text
+        self.palette: list[str] | None = None  # command palette entries when open
+        self.palette_i = 0
+        self.palette_filter = ""
+        self.output_entry: Entry | None = None
+        self.plan_entry: Entry | None = None
+        self.theme = "dark"
+        commands.theme_changed = lambda name: self.events.put(("theme", name))
 
     # -- worker side -----------------------------------------------------------------------
     def _ask(self, question: str) -> str:
@@ -74,6 +103,38 @@ class TUI:
             if self.agent.cancel.is_set():
                 return "n"
         return p.answer or "n"
+
+    def _ask_text(self, question: str) -> str:
+        p = Pending(question.strip(), text=True)
+        self.events.put(("ask", p))
+        while not p.done.wait(0.1):
+            if self.agent.cancel.is_set():
+                return ""
+        return p.answer or ""
+
+    def _attach_from_worker(self, command: str) -> int:
+        box: dict = {}
+        done = threading.Event()
+        self.events.put(("attach", command, box, done))
+        while not done.wait(0.1):
+            if self.agent.cancel.is_set():
+                return 130
+        return box.get("code", 1)
+
+    def attach_now(self, command: str) -> int:
+        """UI thread only: give the terminal to a program, then take it back."""
+        curses.def_prog_mode()
+        curses.endwin()
+        print(f"\n$ {command}   (aiagent code: the program has the terminal; it returns here when it exits)\n", flush=True)
+        code = self.agent.ws.shell.attach(command)
+        try:
+            input(f"\n[exit code {code}] press Enter to return to aiagent code…")
+        except (EOFError, KeyboardInterrupt):
+            pass
+        curses.reset_prog_mode()
+        self.scr.clear()
+        self.dirty = True
+        return code
 
     def _work(self, text: str) -> None:
         try:
@@ -119,10 +180,25 @@ class TUI:
             self.streaming = None
             self.add("tool", f"› {d['label']}")
             self.state = f"tool: {d['name']}"
+        elif kind == "output":
+            if self.output_entry is None:
+                self.output_entry = Entry("output", "")
+                self.entries.append(self.output_entry)
+            lines = (self.output_entry.text + "\n" + d["line"]).lstrip("\n").split("\n")
+            self.output_entry.text = "\n".join(lines[-40:])  # live tail; the model gets the full output
         elif kind == "tool_done":
-            out = (d.get("output") or "").splitlines()
-            tail = "\n".join(out[-12:]) if out else d.get("summary", "")
-            self.add("output", tail)
+            self.output_entry = None
+            self.add("dim", f"  {d.get('summary', '')}")
+        elif kind == "plan":
+            text = "Plan\n" + "\n".join(f"{'✔' if st['status'] == 'done' else '▶' if st['status'] == 'in_progress' else '○'} {st['step']}"
+                                        for st in d["steps"])
+            if self.plan_entry is not None and self.plan_entry in self.entries:
+                self.entries.remove(self.plan_entry)
+            self.plan_entry = Entry("plan", text)
+            self.entries.append(self.plan_entry)
+            self.streaming = None
+        elif kind == "subagent":
+            self.add("dim", f"⇉ sub {d['index']}: {d['message']}")
         elif kind == "tool_error":
             self.add("error", f"✗ {d['message']}")
         elif kind == "diff":
@@ -133,7 +209,10 @@ class TUI:
             self.add("dim", f"applied change #{d['id']} to {d['path']}")
         elif kind == "command":
             self.streaming = None
-            self.add("tool", f"$ {d['command']}" + ("   [destructive]" if d.get("destructive") else ""))
+            self.output_entry = None
+            where = f"  (in {d['cwd']})" if d.get("cwd") not in (None, ".") else ""
+            mode = f"  [{d['mode']}]" if d.get("mode") else ""
+            self.add("tool", f"$ {d['command']}{where}{mode}" + ("   [destructive]" if d.get("destructive") else ""))
         elif kind == "running":
             self.state = "running command"
         elif kind == "usage":
@@ -158,8 +237,17 @@ class TUI:
                 self.state = "waiting for approval"
                 self.scroll = 0
                 curses.beep()
+            elif item[0] == "attach":
+                _, command, box, done = item
+                box["code"] = self.attach_now(command)
+                done.set()
+            elif item[0] == "theme":
+                self.theme = item[1]
+                _init_colors(self.theme)
+                self.scr.clear()
             elif item[0] == "idle":
                 self.busy, self.state, self.streaming = False, "ready", None
+                self.output_entry = None
             elif item[0] == "quit":
                 self.running = False
             self.dirty = True
@@ -177,6 +265,14 @@ class TUI:
         self.buf, self.cur, self.scroll = "", 0, 0
         if text in ("/exit", "/quit", "/q"):
             self.running = False
+            return
+        if text.startswith("!"):
+            command = text[1:].strip()
+            self.add("tool", f"$ {command}  [your terminal]")
+            code = self.attach_now(command)
+            self.add("dim", f"  exit code {code}")
+            self.agent.messages.append({"role": "user", "content": f"(I ran `{command}` in my terminal; exit code {code}.)"})
+            self.agent.messages.append({"role": "assistant", "content": "Noted."})
             return
         self.add("user", text)
         self.busy, self.state = True, "thinking"
@@ -205,7 +301,25 @@ class TUI:
 
     def key(self, k: Any) -> None:
         self.dirty = True
-        if self.pending is not None:
+        if self.palette is not None:
+            self._palette_key(k)
+            return
+        if self.pending is not None and self.pending.text:
+            if k == "\r" or k == curses.KEY_ENTER:
+                p, self.pending = self.pending, None
+                p.answer = self.buf
+                self.add("user", self.buf or "(no answer)")
+                self.buf, self.cur = "", 0
+                p.done.set()
+                self.state = "working"
+                return
+            if k in ("\x03", "\x1b"):
+                p, self.pending = self.pending, None
+                p.answer = ""
+                p.done.set()
+                return
+            # otherwise fall through to normal editing
+        elif self.pending is not None:
             if isinstance(k, str) and k.lower() in ("y", "n", "a"):
                 if k.lower() == "a" and "[a]lways" not in self.pending.question:
                     return
@@ -272,6 +386,8 @@ class TUI:
             self.buf, self.cur = self.buf[:cut] + self.buf[self.cur:], cut
         elif k == "\x0c":  # Ctrl-L
             self.scr.clear()
+        elif k == "\x10":  # Ctrl-P: command palette
+            self.palette, self.palette_i, self.palette_filter = self.commands.names(), 0, ""
         elif k == curses.KEY_UP:
             if "\n" in self.buf:
                 self._line_move(-1)
@@ -288,14 +404,64 @@ class TUI:
         elif k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
             self._page(k)
         elif k == "\t":
-            if self.buf.startswith("/") and " " not in self.buf:
-                options = [c for c in SLASH if c.startswith(self.buf)]
-                if len(options) == 1:
-                    self.buf = options[0] + " "; self.cur = len(self.buf)
-                elif options:
-                    self.add("dim", "  ".join(options))
+            self._complete()
         elif isinstance(k, str) and (k.isprintable() or k == " "):
             self.insert(k)
+
+    def _complete(self) -> None:
+        left = self.buf[:self.cur]
+        if left.startswith("/") and " " not in left:
+            options = [c for c in self.commands.names() if c.startswith(left)]
+            token, replace_from = left, 0
+        else:
+            m = __import__("re").search(r"@([\w./\\-]*)$", left)
+            if not m:
+                return
+            token, replace_from = m.group(1), m.start(1)
+            base = self.agent.ws.root
+            options = []
+            for p in self.agent.ws.walk(base, limit=20000):
+                rel = self.agent.ws.rel(p)
+                if rel.startswith(token) or (token and p.name.startswith(token)):
+                    options.append(rel)
+                if len(options) > 200:
+                    break
+        if not options:
+            return
+        common = options[0]
+        for o in options[1:]:
+            while not o.startswith(common):
+                common = common[:-1]
+        choice = options[0] + " " if len(options) == 1 else common
+        if len(options) > 1 and len(common) <= len(token):
+            self.add("dim", "  ".join(options[:40]) + (" …" if len(options) > 40 else ""))
+            return
+        self.buf = self.buf[:replace_from] + choice + self.buf[self.cur:]
+        self.cur = replace_from + len(choice)
+
+    def _palette_items(self) -> list[str]:
+        f = self.palette_filter.lower()
+        return [c for c in (self.palette or []) if f in c.lower()]
+
+    def _palette_key(self, k: Any) -> None:
+        items = self._palette_items()
+        if k in ("\x1b", "\x03", "\x10"):
+            self.palette = None
+        elif k == curses.KEY_UP:
+            self.palette_i = max(0, self.palette_i - 1)
+        elif k == curses.KEY_DOWN:
+            self.palette_i = min(len(items) - 1, self.palette_i + 1)
+        elif k == "\r" or k == curses.KEY_ENTER:
+            if items:
+                self.buf = items[min(self.palette_i, len(items) - 1)] + " "
+                self.cur = len(self.buf)
+            self.palette = None
+        elif k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            self.palette_filter = self.palette_filter[:-1]; self.palette_i = 0
+        elif isinstance(k, str) and k.isprintable():
+            self.palette_filter += k; self.palette_i = 0
+        elif k == curses.KEY_RESIZE:
+            self._resize()
 
     def _line_move(self, step: int) -> None:
         start = self.buf.rfind("\n", 0, self.cur) + 1
@@ -328,32 +494,32 @@ class TUI:
             return self._wrap_cache[2]
         out: list[tuple[str, int]] = []
         for e in self.entries:
-            prefix = {"user": "› ", "assistant": "", "result": "", "output": "  │ ", "diff": "  "}.get(e.role, "  ")
+            prefix = {"user": "› ", "assistant": "", "result": "", "output": "  │ ", "diff": "  ", "plan": "  "}.get(e.role, "  ")
             for raw in (e.text or "").splitlines() or [""]:
                 attr = self._attr(e.role, raw)
                 chunks = textwrap.wrap(raw.expandtabs(4), max(10, width - len(prefix) - 1), replace_whitespace=False,
                                        drop_whitespace=False, break_long_words=True) or [""]
                 for i, c in enumerate(chunks):
                     out.append(((prefix if i == 0 or e.role != "user" else "  ") + c, attr))
-            if e.role in ("assistant", "result", "user"):
+            if e.role in ("assistant", "result", "user", "plan"):
                 out.append(("", 0))
         self._wrap_cache = (*key, out)
         return out
 
     def _attr(self, role: str, line: str) -> int:
-        cp = curses.color_pair
         if role == "user":
-            return cp(USER) | curses.A_BOLD
+            return A(USER)
         if role == "diff":
             if line.startswith("+") and not line.startswith("+++"):
-                return cp(ADD)
+                return A(ADD)
             if line.startswith("-") and not line.startswith("---"):
-                return cp(DEL)
+                return A(DEL)
             if line.startswith("@@"):
-                return cp(HUNK)
-            return cp(DIM) | curses.A_DIM
-        return {"tool": cp(TOOL), "output": cp(DIM) | curses.A_DIM, "dim": cp(DIM) | curses.A_DIM,
-                "warn": cp(WARN), "error": cp(ERR) | curses.A_BOLD}.get(role, 0)
+                return A(HUNK)
+            return A(DIM)
+        if role == "plan":
+            return A(PROMPT)
+        return {"tool": A(TOOL), "output": A(DIM), "dim": A(DIM), "warn": A(WARN), "error": A(ERR)}.get(role, 0)
 
     def _put(self, y: int, x: int, text: str, attr: int = 0) -> None:
         h, w = self.scr.getmaxyx()
@@ -377,7 +543,7 @@ class TUI:
         left = f" aiagent code │ {a.ws.root.name} │ {a.model or a.served_model or 'default model'} │ {a.title or 'new session'}"
         right = f"{spin} {self.state} │ {a.tokens['total_tokens']:,} tok │ {len(a.ws.changes)} chg "
         bar = left[: max(0, w - len(right) - 1)].ljust(w - len(right)) + right
-        self._put(0, 0, bar[:w], curses.color_pair(BAR) | curses.A_BOLD)
+        self._put(0, 0, bar[:w], A(BAR))
 
         # input area
         width = w - 3
@@ -397,26 +563,32 @@ class TUI:
         shown = in_lines[first:first + max_in]
         if self.pending:
             q = self.pending.question.splitlines()
-            panel = [l.strip() for l in q][-3:]
+            panel = [l.strip()[: w - 3] for l in q][-6:]
             box_h = len(panel) + 2
         else:
             panel, box_h = [], 0
         input_top = h - len(shown) - 1
-        help_line = ("y yes · n no · a always this session · Esc/Ctrl-C no" if self.pending else
-                     "Enter send · Alt+Enter/Ctrl+J newline · PgUp/PgDn scroll · Esc cancel · /help")
-        self._put(h - 1, 0, help_line[: w - 1], curses.color_pair(DIM) | curses.A_DIM)
+        if self.pending and self.pending.text:
+            help_line = "Type your answer · Enter send · Esc skip"
+        elif self.pending:
+            help_line = "y yes · n no · a always this session · Esc/Ctrl-C no"
+        else:
+            help_line = (f"cwd {a.ws.shell.rel_cwd()} · " if a.ws.shell.cwd != a.ws.root else "") + \
+                "Enter send · Alt+Enter newline · Tab complete · Ctrl+P palette · Esc cancel · !cmd shell · /help"
+        self._put(h - 1, 0, help_line[: w - 1], A(DIM))
         for i, part in enumerate(shown):
-            self._put(input_top + i, 0, ("› " if i + first == 0 else "  "), curses.color_pair(PROMPT) | curses.A_BOLD)
+            self._put(input_top + i, 0, ("› " if i + first == 0 else "  "), A(PROMPT))
             self._put(input_top + i, 2, part)
-        self._put(input_top - 1, 0, "─" * (w - 1), curses.color_pair(DIM) | curses.A_DIM)
+        self._put(input_top - 1, 0, "─" * (w - 1), A(DIM))
 
         # approval panel
         top = input_top - 1 - box_h
         if self.pending:
-            self._put(top, 0, " Approval needed ".center(w - 1, "━"), curses.color_pair(WARN) | curses.A_BOLD)
+            title = " Question " if self.pending.text else " Approval needed "
+            self._put(top, 0, title.center(w - 1, "━"), A(WARN))
             for i, l in enumerate(panel):
-                self._put(top + 1 + i, 1, l, curses.color_pair(WARN) | curses.A_BOLD)
-            self._put(top + box_h - 1, 0, "━" * (w - 1), curses.color_pair(WARN))
+                self._put(top + 1 + i, 1, l, A(WARN))
+            self._put(top + box_h - 1, 0, "━" * (w - 1), A(WARN))
 
         # transcript
         area = top - 1
@@ -427,16 +599,27 @@ class TUI:
         for i, (text, attr) in enumerate(view):
             self._put(1 + i, 0, text, attr)
         if self.scroll:
-            self._put(1, w - 18, f" ↑ {self.scroll} lines up ", curses.color_pair(BAR))
+            self._put(1, w - 18, f" ↑ {self.scroll} lines up ", A(BAR))
         if not self.entries:
             intro = ["aiagent code — a coding agent in your terminal, on your platform's models.",
                      f"Project: {a.ws.root}",
                      "Describe a task. File changes and commands are shown and need your approval.",
                      "/help lists commands; /sessions and /resume reopen earlier work."]
             for i, t in enumerate(intro):
-                self._put(2 + i, 2, t, curses.color_pair(DIM) if i else curses.A_BOLD)
+                self._put(2 + i, 2, t, A(DIM) if i else curses.A_BOLD)
 
-        if self.pending:
+        if self.palette is not None:
+            items = self._palette_items()
+            ph = min(len(items) + 3, h - 4)
+            pw = min(60, w - 4)
+            y0, x0 = 2, (w - pw) // 2
+            self._put(y0, x0, f" Commands: {self.palette_filter}_ ".ljust(pw, "─"), A(BAR))
+            start = max(0, self.palette_i - (ph - 4))
+            for i, item in enumerate(items[start:start + ph - 3]):
+                sel = start + i == self.palette_i
+                self._put(y0 + 1 + i, x0, f" {item} ".ljust(pw), curses.A_REVERSE if sel else A(PROMPT))
+            self._put(y0 + min(len(items), ph - 3) + 1, x0, " ↑↓ choose · Enter insert · Esc close ".ljust(pw, "─"), A(DIM))
+        if self.pending and not self.pending.text or self.palette is not None:
             curses.curs_set(0)
         else:
             try:
@@ -470,30 +653,42 @@ class TUI:
                 self.worker.join(5)
 
 
-def _init_colors() -> None:
-    if not curses.has_colors():
-        return
-    curses.start_color()
-    try:
-        curses.use_default_colors()
-        bg = -1
-    except curses.error:
-        bg = curses.COLOR_BLACK
-    pairs = {USER: curses.COLOR_CYAN, ASSIST: -1, TOOL: curses.COLOR_MAGENTA, ADD: curses.COLOR_GREEN,
-             DEL: curses.COLOR_RED, HUNK: curses.COLOR_CYAN, WARN: curses.COLOR_YELLOW, ERR: curses.COLOR_RED,
-             DIM: -1, PROMPT: curses.COLOR_CYAN}
-    for n, fg in pairs.items():
+_COLORS = {"default": -1, "black": 0, "red": 1, "green": 2, "yellow": 3, "blue": 4, "magenta": 5, "cyan": 6, "white": 7}
+_ATTR = {"": 0, "bold": "A_BOLD", "dim": "A_DIM", "underline": "A_UNDERLINE", "reverse": "A_REVERSE"}
+
+
+def _init_colors(theme: str = "dark") -> None:
+    spec = THEMES.get(theme, THEMES["dark"])
+    has = curses.has_colors()
+    if has:
         try:
-            curses.init_pair(n, fg if bg == -1 or fg != -1 else curses.COLOR_WHITE, bg)
+            curses.start_color()
+        except curses.error:
+            has = False
+    bg = -1
+    if has:
+        try:
+            curses.use_default_colors()
+        except curses.error:
+            bg = curses.COLOR_BLACK
+    for role, (color, attr) in spec.items():
+        pair = ROLE_PAIR[role]
+        ATTRS[pair] = getattr(curses, _ATTR[attr]) if _ATTR[attr] else 0
+        if not has:
+            continue
+        fg_name, _, bg_name = color.partition("/")
+        fg, pbg = _COLORS.get(fg_name, -1), _COLORS.get(bg_name, bg) if bg_name else bg
+        if fg == -1 and pbg != -1 and bg == curses.COLOR_BLACK:
+            fg = curses.COLOR_WHITE
+        try:
+            curses.init_pair(pair, fg if fg != -1 or bg == -1 else curses.COLOR_WHITE, pbg)
         except curses.error:
             pass
-    try:
-        curses.init_pair(BAR, curses.COLOR_BLACK, curses.COLOR_CYAN)
-    except curses.error:
-        pass
+    if not has:
+        ATTRS[BAR] = curses.A_REVERSE
 
 
-def run_tui(agent: CodingAgent, commands: Commands) -> int:
+def run_tui(agent: CodingAgent, commands: Commands, theme: str = "dark") -> int:
     import os
 
     os.environ.setdefault("ESCDELAY", "25")  # Esc responds immediately
@@ -502,8 +697,12 @@ def run_tui(agent: CodingAgent, commands: Commands) -> int:
         curses.raw()  # Ctrl-C reaches us as a key, not SIGINT
         curses.nonl()  # Enter = "\r", Ctrl-J = "\n"
         scr.keypad(True)
-        _init_colors()
+        _init_colors(theme)
         ui = TUI(scr, agent, commands)
+        ui.theme = theme
+        if agent.ext is not None:
+            for note in agent.ext.notes:
+                ui.add("warn", note)
         if len(agent.messages) > 1:
             ui.add("dim", f"Resumed session {agent.session_id[:12]}: {agent.title or ''}")
             for m in agent.messages[1:]:

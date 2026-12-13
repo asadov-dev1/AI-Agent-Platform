@@ -34,12 +34,80 @@ aiagent code-sessions list|show|rename|delete [id] [--title T]
 ```
 
 Keys (full screen): Enter sends; Alt+Enter, Ctrl+J or a trailing `\` add a line; Up/Down history (or move
-between lines of a multi-line prompt); PgUp/PgDn scroll; Tab completes slash commands; Esc or Ctrl-C cancels
-the running step (a running command is killed); Ctrl-D or Ctrl-C twice quits. Approvals appear as a panel:
-`y` once, `a` always for this session, `n` no.
+between lines of a multi-line prompt); PgUp/PgDn scroll; Tab completes slash commands and `@file` paths;
+Ctrl+P opens the command palette; Esc or Ctrl-C cancels the running step (a running command's process tree is
+killed); Ctrl-D or Ctrl-C twice quits. `!command` runs a program attached to your terminal (editors, REPLs,
+prompts) and returns to the session. `@path` in a prompt attaches that file. Approvals appear as a panel: `y`
+once, `a` always for this session, `n` no. Themes: `--theme` or `/theme dark|light|mono|contrast`.
 
-Slash commands: `/new /sessions /resume /rename /delete /compact /context /model /models /status /usage
-/memory on|off /diff /git /history /undo /undo! /run /permissions /init /help /exit`.
+Slash commands (`/help` lists them all): sessions `/new /sessions /resume /rename /delete`; context
+`/compact /context /plan /checkpoints /rewind`; platform `/model /models /status /usage /memory`; files
+`/diff /history /undo /remember`; git `/git /commit /branch /conflicts /review`; shell `/run /bg /cd /pwd /env`;
+extensions `/tools /mcp /skills /commands /trust /reload /init /permissions /theme`. Custom commands from
+`.aiagent/commands/<name>.md` (or `.claude/commands`, or the user config dir) become `/<name> [args]`
+(`$ARGUMENTS`, `$1`…); they also work in scripting mode (`aiagent code -p "/fix 12"`).
+
+## Commands and the shell
+
+Commands run through the real shell (`$SHELL`, else `/bin/sh`; on Windows `cmd`, or PowerShell with
+`"shell": "pwsh"` / `AIAGENT_SHELL`), so pipes, redirection, globbing, `&&`, variables and arguments work as
+in a terminal. There is no allowlist of programs. The working directory persists between commands (`cd`
+works; leaving the project resets it to the root; on Windows only a plain `cd dir` is tracked). Output streams
+live into the interface; the model gets the exit code and up to 20,000 characters. Default timeout 120 s
+(1800 s max); `background=true` (or the agent's choice) starts servers and watchers, managed with `/bg` or
+the `process` tool; `stdin` feeds input; `interactive=true` hands the terminal to the program.
+
+## Agent capabilities
+
+* Planning: `update_plan` shows a live step list (`/plan`).
+* Subagents: `delegate` runs up to 4 read-only subagents in parallel (list/find/read/search/outline/symbols/
+  git only; 15 rounds each; cancelled with the parent; tokens counted in the session).
+* Code navigation: `find_symbol` (definitions) and `find_references` (whole-word) across the repository,
+  `outline` per file. These are regex-based, not a language server: dynamic or generated code can be missed.
+* Editing: `edit_file` (exact replacements, several per call), `apply_patch` (unified diffs over many files;
+  located by context with offset tolerance; every file is validated before any is written), `write_file`,
+  `delete_file`. Edits are computed against the file's current content, so the user's own changes are kept;
+  a stale replacement fails instead of overwriting.
+* `ask_user` for decisions, `remember` for project memory (`.aiagent/memory.md`, loaded into every session),
+  `use_skill` for skills.
+* Errors from tools, commands and hooks go back to the model, which retries differently; malformed tool
+  arguments are reported to the model rather than crashing the turn.
+
+## Extensions
+
+Configuration: `<config dir>/code.json` (user) merged with `<project>/.aiagent/config.json` (project).
+Keys: `model`, `theme`, `shell`, `memory`, `permissions` (`edits`/`commands`: `ask`|`auto`), `mcpServers`,
+`tools`, `hooks`. See the docstring of `sdks/python/aiagent_platform/code_ext.py` for an example.
+
+* **Project trust:** `mcpServers`, `tools` and `hooks` in a project file start programs, so they are ignored
+  until you review the file and run `/trust`. The trust is bound to the file's SHA-256: any change asks again.
+* **MCP client:** stdio servers (JSON-RPC 2.0). Their tools appear as `mcp__<server>__<tool>`; each call asks
+  for approval (`a` approves that server for the session). `/mcp` shows status. The CLI also still provides
+  an MCP *server* for the platform API (`aiagent mcp serve`).
+* **Custom tools:** `{"name", "description", "command", "parameters"}`; `{param}` placeholders are replaced
+  with shell-quoted values; they run through the same approval as commands.
+* **Hooks:** `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, each `[{"matcher": regex, "command"}]`.
+  The event is JSON on stdin. A `PreToolUse` hook exiting 2 blocks the tool (stderr is the reason given to the
+  model); `PostToolUse` and `UserPromptSubmit` output is added to the context.
+* **Skills:** `.aiagent/skills/<name>/SKILL.md` (also `.claude/skills` and the user config dir) with `name`
+  and `description` frontmatter; listed in the system prompt and loaded with `use_skill`.
+* **Project instructions:** `AGENTS.md`, `CLAUDE.md`, `.aiagent/instructions.md` (`/init` writes AGENTS.md).
+
+## Git
+
+The `git` tool runs read-only subcommands without approval (status, diff, log, show, blame, branch/tag
+listing, stash list/show, config reads, remotes…). Everything that changes the repository goes through
+`run_command` and approval. `push`, `reset --hard`, `clean`, `rebase`, `restore`, `checkout -- .`, `branch
+-D`, `stash drop` always ask, even with `--allow-commands`. `/commit [msg]` refuses to stage credential-like
+files; without a message the agent reviews the diff and writes one. `/branch name` creates and switches;
+`/conflicts` finds conflicted files and asks the agent to resolve them (no commit); `/review` reviews
+uncommitted changes without editing.
+
+## Checkpoints
+
+A checkpoint is recorded at the start of every prompt (`/checkpoints`). `/rewind n` reverts every file change
+made after it (refusing files you changed since, unless `/rewind! n`) and truncates the conversation.
+Checkpoints, the plan, the working directory and `/env` variables are saved with the session.
 
 ## Architecture
 
@@ -87,11 +155,13 @@ prompt (project instructions, git status) is rebuilt on resume.
   patterns miss is treated as a normal command (asked unless commands are on auto).
 * Credential-looking files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*secret*`, `.npmrc`, `.netrc`, …) are
   never read or written without explicit approval, even in auto modes; `search` skips them.
-* Commands run in the project root with the CLI's credentials and variables that look like secrets
-  (`*_TOKEN`, `*API_KEY*`, `*PASSWORD*`, `*_SECRET*`) removed from their environment; stdin is closed;
-  120 s default timeout (600 s max), output capped at 20,000 characters; the process group is killed on
-  timeout or cancel.
-* The `git` tool allows only read-only subcommands and refuses `--output`.
+* **Approval is not isolation.** An approved command runs with your user's permissions and can reach
+  anything you can. Path confinement applies to the file tools, not to what a command does. Use
+  `--allow-commands` only in projects you trust, and a container or VM when you need real isolation.
+* Commands run with the CLI's credentials and variables that look like secrets (`*_TOKEN`, `*API_KEY*`,
+  `*PASSWORD*`, `*_SECRET*`) removed from their environment; the process tree is killed on timeout or cancel;
+  background processes are stopped when the session ends.
+* MCP servers, custom tools and hooks run as your user too; project-defined ones need `/trust`.
 * Without a TTY, every action that needs approval is declined.
 * Tool output is labelled to the model as untrusted data. At most 40 tool rounds per turn; the context is
   compacted automatically past ~250k tokens.
@@ -103,8 +173,16 @@ prompt (project instructions, git status) is rebuilt on resume.
   save/resume/rename/delete and account isolation.
 * `tests/api/test_agent_runtime.py`: scopes, allow-list, tool-call passthrough, usage, streaming
   (delta before done, metered) and validation before streaming, `/status`.
+* `sdks/python/tests/test_coding_agent_ext.py`: real shell (pipes, redirection, env, cwd persistence, exit
+  codes, stdin, timeout), background processes, patch application, symbol lookup, apply_patch + rewind,
+  hooks blocking a tool, untrusted project config ignored until trusted, custom commands, skills, a real MCP
+  stdio server round trip with approval, subagents being read-only.
 * Manually on Linux: the full-screen interface driven through a pseudo-terminal against a local fake
-  streaming server (prompt → streamed answer → approval panel → file written → `/history` → Ctrl-D, terminal
-  restored, session saved), and scripting mode in text and JSON.
-* Not yet verified: a real multi-step session with a real provider model; macOS and Windows terminals;
-  the deployed server (the new endpoints are not deployed until the API image is rebuilt).
+  streaming server (streamed answer, approval panel, plan, live command output, Ctrl+P palette, `@file`
+  completion, `!` interactive command, `/plan`, Ctrl-D with the terminal restored), and scripting mode in
+  text and JSON.
+* Not yet verified: a real multi-step session with a real provider model; macOS and Windows terminals and
+  shells (the Windows code paths — `cmd`/PowerShell, `taskkill`, `windows-curses` — have not been run); the
+  deployed server (the stream/status endpoints are not deployed until the API image is rebuilt).
+* Not included: a language server (navigation is regex-based), image input, a sandbox for commands, a web
+  or IDE client for this agent, and an automatic self-update command (update with pipx/pip as above).
