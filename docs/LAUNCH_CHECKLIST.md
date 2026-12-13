@@ -39,8 +39,8 @@ docker compose exec \
 cd frontend && NEXT_PUBLIC_API_URL=https://<api-origin> npm run build && npx next start -p <free port>
 ```
 
-The new migrations `c6e8a0b2d4f7` and `d7f9b1c3e5a8` only create empty tables (`llm_providers`, (`support_access_grants`,
-`content_entries`, `content_revisions`). It does not alter existing tables. Downgrade drops those tables.
+The new migrations `c6e8a0b2d4f7` and `d7f9b1c3e5a8` only create empty tables (`llm_providers`, `support_access_grants`,
+`content_entries`, `content_revisions`). They do not alter existing tables. Downgrade drops those tables.
 
 ## After deploying: verify (about 15 minutes)
 
