@@ -33,7 +33,6 @@ SCOPES: tuple[str, ...] = tuple(
     for resource in RESOURCES
     for mode in ("read", "write")
     if not (resource in ("catalog", "usage") and mode == "write")
-    and not (resource == "runtime" and mode == "read")
 )
 
 # (compiled path regex, resource). First match wins.

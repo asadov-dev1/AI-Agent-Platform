@@ -151,16 +151,23 @@ def cmd_agents(args: argparse.Namespace) -> None:
 
 
 def cmd_code(args: argparse.Namespace) -> None:
-    from .coding_agent import run
+    import hashlib
+
+    from .code_app import run
 
     key, url = config.resolve()
     if args.base_url:
         url = args.base_url
     if not key:
         raise SystemExit("Not logged in. Run `aiagent login` or set AIAGENT_API_KEY.")
+    # Sessions are stored per account: the key id when known, otherwise a
+    # hash of the key (the key itself is never written to session files).
+    cfg = config.load()
+    account = str(cfg["key_id"]) if cfg.get("key_id") and cfg.get("api_key") == key else \
+        "k" + hashlib.sha256(key.encode()).hexdigest()[:16]
     # Model calls with tools can take minutes; the agent loop itself is local.
     with Client(key, base_url=url, timeout=330.0) as c:
-        raise SystemExit(run(args, c))
+        raise SystemExit(run(args, c, account=account))
 
 
 def cmd_models(args: argparse.Namespace) -> None:
@@ -394,12 +401,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("usage", cmd_usage, "usage summary or quota")
     sp.add_argument("--quota", action="store_true")
 
-    sp = add("code", cmd_code, "interactive coding agent in this folder (local tools, you approve each change)")
-    sp.add_argument("prompt", nargs="?", help="run one task and exit instead of the interactive session")
+    sp = add("code", cmd_code, "coding agent in this folder (full-screen; local tools, you approve each change)")
+    sp.add_argument("prompt", nargs="?", help="run one task and exit (scripting mode); '-' reads it from stdin")
+    sp.add_argument("-p", "--print", dest="print_prompt", metavar="PROMPT", help="same as the positional prompt")
     sp.add_argument("--dir", help="project root (default: current directory)")
     sp.add_argument("--model", help="model id (default: your platform default)")
     sp.add_argument("--auto-edit", action="store_true", help="apply file changes without asking (still shown)")
-    sp.add_argument("--allow-commands", action="store_true", help="run commands without asking (still shown)")
+    sp.add_argument("--allow-commands", action="store_true", help="run commands without asking (destructive ones still ask)")
+    sp.add_argument("-c", "--continue", dest="cont", action="store_true", help="resume the latest session of this project")
+    sp.add_argument("-r", "--resume", metavar="ID", help="resume a saved session (id or unique prefix)")
+    sp.add_argument("--no-tui", action="store_true", help="line-oriented interface instead of full-screen")
+    sp.add_argument("--no-stream", action="store_true", help="wait for complete answers instead of streaming")
+    sp.add_argument("--no-save", action="store_true", help="do not store this session on disk")
+    sp.add_argument("--memory", action="store_true", help="let the agent search your platform memory")
+    sp.add_argument("--output", choices=["text", "json"], default="text", help="scripting output: text, or JSON lines of events")
+    sp.set_defaults(sessions_action=None, session_id=None, title=None)
+    sp = add("code-sessions", cmd_code, "list, show, rename or delete saved `aiagent code` sessions of a project")
+    sp.add_argument("sessions_action", choices=["list", "show", "rename", "delete"])
+    sp.add_argument("session_id", nargs="?")
+    sp.add_argument("--title")
+    sp.add_argument("--dir", help="project root (default: current directory)")
+    sp.set_defaults(prompt=None, print_prompt=None, model=None, auto_edit=False, allow_commands=False, cont=False,
+                    resume=None, no_tui=True, no_stream=False, no_save=False, memory=False, output="text")
     sp = add("mcp", cmd_mcp, "run the MCP server over stdio")
     sp.add_argument("action", choices=["serve"])
     return p
@@ -429,6 +452,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("conversations send needs content")
     if args.command == "webhooks" and action == "redeliver" and args.delivery_id is None:
         parser.error("webhooks redeliver needs a delivery id")
+    if args.command == "code" and args.print_prompt:
+        args.prompt = args.print_prompt
     try:
         args.fn(args)
     except APIError as exc:

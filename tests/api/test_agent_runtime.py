@@ -58,3 +58,37 @@ async def test_model_allow_list_and_scopes(client, db_session, provider):
     ok = await _mint(client, h, scopes=("runtime:write",))
     r = await client.post(URL, headers=_bearer(ok["key"]), json={"messages": [{"role": "user", "content": "x"}], "tools": TOOLS})
     assert r.status_code == 200, r.text
+
+
+async def test_stream_emits_text_then_done_and_meters(client, db_session, monkeypatch):
+    async def fake_stream(self, payload, on_text):
+        await on_text.begin()
+        await on_text.delta("Hel")
+        await on_text.delta("lo")
+        await on_text.end()
+        return {"choices": [{"message": {"content": "Hello"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}}
+
+    monkeypatch.setattr(OpenRouterClient, "_stream", fake_stream)
+    monkeypatch.setattr(OpenRouterClient, "supports_streaming", True, raising=False)
+    h = await register_and_login(client, "term_stream")
+    r = await client.post("/api/v1/agent-runtime/stream", headers=h,
+                          json={"messages": [{"role": "user", "content": "hi"}], "session_id": "s2"})
+    assert r.status_code == 200, r.text
+    text = r.text
+    assert "event: delta" in text and "event: done" in text
+    assert text.index("event: delta") < text.index("event: done")
+    assert '"content":"Hello"' in text
+    usage = (await db_session.execute(select(Usage))).scalars().all()
+    assert len(usage) == 1 and usage[0].total_tokens == 7
+
+
+async def test_stream_validates_before_streaming_and_status(client, provider):
+    h = await register_and_login(client, "term_status")
+    bad = await client.post("/api/v1/agent-runtime/stream", headers=h,
+                            json={"messages": [{"role": "user", "content": "x"}], "model": "evil/model"})
+    assert bad.status_code == 422
+    st = await client.get("/api/v1/agent-runtime/status", headers=h)
+    assert st.status_code == 200, st.text
+    body = st.json()
+    assert body["default_model"] and "quota" in body and isinstance(body["models"], list)

@@ -17,7 +17,7 @@ from .types import (
 )
 
 DEFAULT_BASE_URL = "http://localhost:8000"
-USER_AGENT = "aiagent-platform-python/1.0.0"
+USER_AGENT = "aiagent-platform-python/1.1.0"
 _RETRY_STATUSES = frozenset({502, 503, 504})
 _IDEMPOTENT = frozenset({"GET", "HEAD", "DELETE", "PUT"})
 
@@ -108,6 +108,34 @@ class Client:
     def _sleep(attempt: int, retry_after: float | None) -> None:
         delay = retry_after if retry_after is not None else min(8.0, 0.5 * (2 ** attempt))
         time.sleep(min(60.0, delay) * (1 + random.random() * 0.1))
+
+    def post_sse(self, path: str, json_body: Any, *, read_timeout: float = 330.0) -> Iterator[StreamEvent]:
+        """POST, then yield the Server-Sent Events of the response. Not
+        retried here: the caller knows whether a retry is safe. Closing the
+        generator closes the connection (the server cancels the call)."""
+        try:
+            with self._http.stream("POST", path, json=json_body, headers={"Accept": "text/event-stream"},
+                                   timeout=httpx.Timeout(15.0, read=read_timeout)) as response:
+                if not response.is_success:
+                    response.read()
+                    raise _to_error(response)
+                event, data = "message", []
+                for line in response.iter_lines():
+                    if line == "":
+                        if data:
+                            yield StreamEvent(event, _json_or_text("\n".join(data)), None)
+                        event, data = "message", []
+                    elif line.startswith(":"):
+                        continue
+                    else:
+                        name, _, value = line.partition(":")
+                        value = value[1:] if value.startswith(" ") else value
+                        if name == "event":
+                            event = value
+                        elif name == "data":
+                            data.append(value)
+        except httpx.HTTPError as exc:
+            raise ConnectionFailed(f"{type(exc).__name__}: {exc}") from exc
 
     def stream_sse(self, path: str, *, params: dict[str, Any] | None = None,
                    last_event_id: str | None = None) -> Iterator[StreamEvent]:

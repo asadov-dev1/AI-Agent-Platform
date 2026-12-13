@@ -46,3 +46,9 @@ MCP: `aiagent mcp serve` (stdio). Example client config:
 MCP tools include `run_goal` (accepts `idempotency_key`) and `cancel_workflow_run`. Only tools the key's scopes allow are advertised, and the platform enforces them again on every call.
 
 Tests: `python -m pytest sdks/python/tests`.
+
+## Terminal coding agent
+
+`aiagent code` opens a full-screen coding agent in the current project (streaming answers, diffs and
+approvals, sessions you can resume, undo, git inspection, test/build commands). `aiagent code -p "task"`
+runs one task for scripts. Install, keys, commands and the safety model: `docs/TERMINAL_AGENT.md`.
