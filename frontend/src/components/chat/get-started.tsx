@@ -13,7 +13,7 @@ const STEPS: { href: string; title: string; copy: string }[] = [
   { href: '/memory', title: 'Memory', copy: 'What the assistant remembers about you, editable and deletable.' },
   { href: '/marketplace', title: 'Marketplace', copy: 'Install reviewed agents, tools and workflow templates.' },
   { href: '/settings', title: 'AI providers & models', copy: 'Your default model, fallback chain and account security.' },
-  { href: '/developer', title: 'Developer tools', copy: 'API keys, webhooks, SDKs, CLI and MCP.' },
+  { href: '/developer', title: 'Developer tools', copy: 'API keys, webhooks, SDKs, MCP and the terminal coding agent (aiagent code).' },
 ];
 
 /** First-run guide shown in Chat when no conversation is open. Every entry

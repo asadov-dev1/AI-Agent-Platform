@@ -150,6 +150,19 @@ def cmd_agents(args: argparse.Namespace) -> None:
         _out(args, c.agents.list(), ["agent_id", "display_name", "source", "description"])
 
 
+def cmd_code(args: argparse.Namespace) -> None:
+    from .coding_agent import run
+
+    key, url = config.resolve()
+    if args.base_url:
+        url = args.base_url
+    if not key:
+        raise SystemExit("Not logged in. Run `aiagent login` or set AIAGENT_API_KEY.")
+    # Model calls with tools can take minutes; the agent loop itself is local.
+    with Client(key, base_url=url, timeout=330.0) as c:
+        raise SystemExit(run(args, c))
+
+
 def cmd_models(args: argparse.Namespace) -> None:
     with _client(args) as c:
         _out(args, c.catalog.models())
@@ -381,6 +394,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("usage", cmd_usage, "usage summary or quota")
     sp.add_argument("--quota", action="store_true")
 
+    sp = add("code", cmd_code, "interactive coding agent in this folder (local tools, you approve each change)")
+    sp.add_argument("prompt", nargs="?", help="run one task and exit instead of the interactive session")
+    sp.add_argument("--dir", help="project root (default: current directory)")
+    sp.add_argument("--model", help="model id (default: your platform default)")
+    sp.add_argument("--auto-edit", action="store_true", help="apply file changes without asking (still shown)")
+    sp.add_argument("--allow-commands", action="store_true", help="run commands without asking (still shown)")
     sp = add("mcp", cmd_mcp, "run the MCP server over stdio")
     sp.add_argument("action", choices=["serve"])
     return p

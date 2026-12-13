@@ -142,9 +142,30 @@ export const PRODUCTS: Product[] = [
     safeguards: ['Every published version is reviewed', 'Entitlements are checked on the server'],
     appPath: '/marketplace',
   },
+  {
+    slug: 'terminal',
+    name: 'Terminal coding agent',
+    summary: 'An interactive coding agent in your terminal that works on your local project.',
+    description:
+      'Run `aiagent code` in a project folder. The agent lists, reads and searches your files, proposes edits as diffs and runs your tests, all on your machine. Model calls go through the platform, so your organization’s models, providers, quotas and usage reporting apply to the terminal as well.',
+    points: [
+      'Interactive session or one-shot `aiagent code "task"`',
+      'Every edit shown as a coloured diff; /undo reverts applied changes',
+      'Uses the models and providers your administrator configured, with automatic fallback',
+      'Reads project instructions from AGENTS.md',
+    ],
+    safeguards: [
+      'File changes and commands ask for approval (once, always for the session, or no)',
+      'Paths are confined to the project root; .git internals and symlink escapes are refused',
+      'Credential files (.env, keys, certificates) are never read without explicit consent',
+      'API keys need the dedicated runtime:write scope; usage is metered per model',
+    ],
+    appPath: '/developer',
+  },
 ];
 
 export const DIFFERENTIATORS = [
+  { title: 'One control plane for every surface', copy: 'Web, terminal, API, extension and MCP all use the same accounts, models, providers, quotas and audit log. Administrators add AI providers and restrict models from the Super Admin panel, with no redeploy.' },
   { title: 'Security is the architecture', copy: 'Argon2id passwords, rotating refresh tokens with replay detection, MFA, scoped API keys, ownership checks at the repository layer and an append-only audit log.' },
   { title: 'Humans stay in control', copy: 'High-risk tools, browser actions and autonomous steps pause for approval. You see what will happen before it happens.' },
   { title: 'Real execution, real evidence', copy: 'Every run is persisted with events, usage and cost. Research claims carry their sources. Nothing is a black box.' },
@@ -297,6 +318,24 @@ export const INSTALL_GUIDES: InstallGuide[] = [
     firstLaunch: ['Only tools your key’s scopes allow are advertised over MCP, and the platform enforces scopes again on every call.'],
     updates: 'Reinstall the SDK from the repository after upgrading the platform.',
     troubleshooting: [{ problem: '403 “This API key lacks the required scope”', fix: 'Create a key with the needed scope; keys can never call administrative endpoints.' }],
+  },
+  {
+    slug: 'terminal',
+    name: 'Terminal coding agent',
+    availability: 'available',
+    status: 'Ships with the Python SDK as `aiagent code`. Verified on Linux; it uses only the Python standard library, but it has not yet been tested on macOS or Windows terminals.',
+    prerequisites: ['Python 3.10+', 'An account on the platform (`aiagent login` creates a key that includes runtime:write)'],
+    steps: [
+      { title: 'Install', detail: '', code: 'pip install ./sdks/python\nexport AIAGENT_BASE_URL=https://your-host\naiagent login' },
+      { title: 'Start in your project', detail: 'Type a task. Approve each change with y (once), a (always this session) or n.', code: 'cd my-project\naiagent code' },
+      { title: 'One-shot and automation', detail: 'Without a terminal, changes and commands that need approval are declined unless you allow them.', code: 'aiagent code "Fix the failing test in tests/test_api.py"\naiagent code --auto-edit --allow-commands "Run the linter and fix the warnings"' },
+    ],
+    firstLaunch: ['/help lists the commands: /model, /models, /undo, /changes, /usage, /clear, /exit.', 'Add an AGENTS.md file to give the agent project rules.'],
+    updates: 'Reinstall the SDK after upgrading the platform.',
+    troubleshooting: [
+      { problem: '403 “This API key lacks the required scope”', fix: 'Your key predates the terminal agent. Run `aiagent login` again, or create a key with the runtime:write scope.' },
+      { problem: '“Model not permitted”', fix: 'Your administrator restricted the models. Run /models and pick an allowed one with /model <id>.' },
+    ],
   },
   {
     slug: 'extension',

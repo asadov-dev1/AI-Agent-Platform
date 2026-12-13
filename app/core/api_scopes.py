@@ -25,6 +25,7 @@ RESOURCES: dict[str, str] = {
     "notifications": "Notifications",
     "usage": "Usage records and quota status",
     "extension": "Browser extension actions, status and task progress",
+    "runtime": "Model calls for the terminal coding agent (aiagent code)",
 }
 
 SCOPES: tuple[str, ...] = tuple(
@@ -32,6 +33,7 @@ SCOPES: tuple[str, ...] = tuple(
     for resource in RESOURCES
     for mode in ("read", "write")
     if not (resource in ("catalog", "usage") and mode == "write")
+    and not (resource == "runtime" and mode == "read")
 )
 
 # (compiled path regex, resource). First match wins.
@@ -53,6 +55,7 @@ _SURFACE: tuple[tuple[re.Pattern, str], ...] = tuple(
         # Only the extension's own working endpoints: pairing approval,
         # connection management and permissions need an interactive login.
         (r"^/api/v1/extension/(actions|tasks|status)(/|$)", "extension"),
+        (r"^/api/v1/agent-runtime(/|$)", "runtime"),
         (r"^/api/v1/public(/|$)", "public"),
     )
 )

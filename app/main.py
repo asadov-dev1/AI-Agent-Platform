@@ -17,6 +17,7 @@ from app.api.routes import (
     support_access,
     admin,
     admin_billing,
+    agent_runtime,
     billing,
     agents,
     approvals,
@@ -225,6 +226,7 @@ def create_app() -> FastAPI:
     app.include_router(ops.router)
     app.include_router(super_admin.router)
     app.include_router(support_access.router)
+    app.include_router(agent_runtime.router)
     app.include_router(public.router)
     app.include_router(public.demo_router)
     app.include_router(prometheus.router)
