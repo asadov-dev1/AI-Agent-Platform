@@ -89,3 +89,15 @@ export const saContentUnpublish = (r: Req, id: number) => post<SaContent>(r, `${
 export const saContentRevisions = (r: Req, id: number) => r<SaRevision[]>(`${S}/content/${id}/revisions`);
 export const saContentRestore = (r: Req, id: number, version: number) => post<SaContent>(r, `${S}/content/${id}/restore`, { version });
 export const saContentDelete = (r: Req, id: number) => r<void>(`${S}/content/${id}`, { method: 'DELETE' });
+export interface SaProvider {
+  id: number; slug: string; display_name: string; endpoint: string; api_key_hint: string; models: string[];
+  model_ids: string[]; enabled: boolean; created_at: string; updated_at: string;
+}
+export interface SaProviderTest { ok: boolean; status: number | null; latency_ms: number | null; error: string | null; models: string[] }
+export const saProviders = (r: Req) => r<SaProvider[]>(`${S}/providers`);
+export const saProviderCreate = (r: Req, body: { slug: string; display_name: string; endpoint: string; api_key: string; models: string[] }) =>
+  post<SaProvider>(r, `${S}/providers`, body);
+export const saProviderUpdate = (r: Req, id: number, body: Partial<{ display_name: string; endpoint: string; api_key: string; models: string[]; enabled: boolean }>) =>
+  r<SaProvider>(`${S}/providers/${id}`, { method: 'PATCH', json: body });
+export const saProviderDelete = (r: Req, id: number) => r<void>(`${S}/providers/${id}`, { method: 'DELETE' });
+export const saProviderTest = (r: Req, id: number, discover = false) => post<SaProviderTest>(r, `${S}/providers/${id}/test${discover ? '?discover=true' : ''}`);

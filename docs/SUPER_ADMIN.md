@@ -122,3 +122,20 @@ audited as `superadmin.content.*`.
 The `announcement` setting has `audience`: `public`, `app` or `both`. The signed-in app shows it above every
 page. Info and warning messages can be dismissed per device; critical messages and maintenance notices
 cannot.
+
+## AI providers (no env or code change)
+
+Super Admin → AI providers → **Add provider**: id, display name, https endpoint (base URL or full
+`/chat/completions` URL), API key and model ids. **Fetch model list** calls the provider's `/models`
+endpoint. Models are addressed as `p/<id>/<model>` and appear in every model picker within ~10 s.
+
+* Any API that speaks the OpenAI chat-completions format. Providers with a different wire format (native
+  Anthropic Messages, Gemini) need a gateway that speaks it.
+* Key: Fernet-encrypted at rest (HKDF from `APP_SECRET_KEY`, purpose `llm-provider-key`), held decrypted
+  only in process memory, never returned (4-character hint) and never written to the audit log.
+* Endpoint: https, port 443, no credentials, query or fragment, and every resolved address must be public
+  (no internal network or cloud metadata). Checked on save and on test; a DNS change after that is not
+  re-checked on every call.
+* Each provider has its own circuit breaker (`p:<id>`) and appears in the provider health overview.
+  Disable or delete takes effect within ~10 s. The `model_policy` allow-list still applies on top.
+* Migration `d7f9b1c3e5a8` (one new table, `llm_providers`).

@@ -27,7 +27,7 @@ from app.domain.sandbox.models import (  # noqa: F401
 from app.domain.usages.models import UsageRecord  # noqa: F401
 from app.domain.audit.models import AuditLog  # noqa: F401
 from app.domain.quotas.models import UserQuota  # noqa: F401
-from app.domain.providers.models import UserModelPreference  # noqa: F401
+from app.domain.providers.models import LlmProvider, UserModelPreference  # noqa: F401
 from app.domain.notifications.models import Notification  # noqa: F401
 from app.domain.jobs.models import BackgroundJob  # noqa: F401
 from app.domain.files.models import MessageAttachment, ProjectFile  # noqa: F401

@@ -109,6 +109,8 @@ class _StreamAssembler:
         return data
 
 
+from app.services import provider_registry  # noqa: E402
+
 GROQ_PREFIX = "groq/"
 
 
@@ -138,6 +140,8 @@ class OpenRouterClient:
                 "groq", settings.circuit_failure_threshold, settings.circuit_reset_timeout_seconds
             ),
         }
+        self._breaker_threshold = settings.circuit_failure_threshold
+        self._breaker_reset = settings.circuit_reset_timeout_seconds
         self._groq_api_key = settings.groq_api_key
         self._groq_base_url = settings.groq_base_url
         self._total_timeout = (
@@ -149,6 +153,14 @@ class OpenRouterClient:
     def _route(self, payload: dict) -> tuple[str, str, str, dict]:
         """(provider, url, api_key, payload) for this call's model."""
         model = payload.get("model") or ""
+        custom = provider_registry.split_model(model)
+        if custom is not None:
+            provider = provider_registry.get(custom[0])
+            if provider is None or custom[1] not in provider.models:
+                error = ProviderError("Model provider is not configured")
+                error.upstream_status = 400
+                raise error
+            return (f"p:{provider.slug}", provider.endpoint, provider.api_key, {**payload, "model": custom[1]})
         if model.startswith(GROQ_PREFIX):
             if not self._groq_api_key:
                 error = ProviderError("Model provider is not configured")
@@ -167,6 +179,8 @@ class OpenRouterClient:
         the PROVIDER is unhealthy (timeout, network, 5xx, malformed) trip the
         circuit; 429 and 4xx are about the request/quota, not provider health."""
         provider = self._route(payload)[0]
+        if provider not in self._breakers:
+            self._breakers[provider] = get_breaker(provider, self._breaker_threshold, self._breaker_reset)
         breaker = self._breakers[provider]
         try:
             breaker.before_call()

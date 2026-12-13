@@ -133,6 +133,13 @@ def invalidate_cache() -> None:
 
 
 async def _load(session: AsyncSession) -> SettingsDocument:
+    # Providers added in the Super Admin panel share this refresh cycle.
+    from app.services import provider_registry
+
+    try:
+        await provider_registry.reload(session)
+    except Exception:  # noqa: BLE001 - keep the previous snapshot
+        logger.warning("llm_provider_registry_unavailable")
     rows = (await session.execute(select(PlatformSetting))).scalars().all()
     values = {}
     for row in rows:

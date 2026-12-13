@@ -45,7 +45,10 @@ class ModelRouter:
     def configured_models(settings: Settings) -> set[str]:
         """Everything the environment configures, before the platform
         policy narrows it."""
+        from app.services import provider_registry
+
         extra = {m.strip() for m in settings.allowed_models_extra.split(",") if m.strip()}
+        extra |= provider_registry.all_model_ids()
         return {
             settings.model_for_low_complexity,
             settings.model_for_medium_complexity,
@@ -125,7 +128,10 @@ class ModelRouter:
             entries.append(
                 {
                     "model_id": model_id,
-                    "provider": "groq" if model_id.startswith("groq/") else "openrouter",
+                    "provider": (
+                        model_id.split("/")[1] if model_id.startswith("p/")
+                        else "groq" if model_id.startswith("groq/") else "openrouter"
+                    ),
                     "tiers": [
                         level.value
                         for level, tier_model in self._by_complexity.items()

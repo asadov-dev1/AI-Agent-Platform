@@ -241,6 +241,84 @@ async def model_catalog(_admin: Admin, session: Session) -> dict:
     }
 
 
+# ----- AI providers (added here; no env or code change) ---------------------------
+
+
+class ProviderCreateBody(BaseModel):
+    slug: str = Field(min_length=2, max_length=40, pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
+    display_name: str = Field(min_length=1, max_length=80)
+    endpoint: str = Field(min_length=12, max_length=280)
+    api_key: str = Field(min_length=8, max_length=500)
+    models: list[str] = Field(default_factory=list, max_length=200)
+
+
+class ProviderUpdateBody(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    endpoint: str | None = Field(default=None, min_length=12, max_length=280)
+    api_key: str | None = Field(default=None, min_length=8, max_length=500)
+    models: list[str] | None = Field(default=None, max_length=200)
+    enabled: bool | None = None
+
+
+def _provider_service(session):
+    from app.core.config import get_settings
+    from app.services.llm_provider_admin_service import LlmProviderAdminService
+
+    return LlmProviderAdminService(session, get_settings())
+
+
+async def _provider_audit(session, admin, action, row, request, **details):
+    # Never the key: only which fields changed.
+    await AuditService(session).record(
+        f"superadmin.provider.{action}", actor_user_id=admin.id, resource_type="llm_provider",
+        resource_id=row.id, details={"slug": row.slug, **details}, request=request,
+    )
+
+
+@router.get("/providers")
+async def list_providers(_admin: Admin, session: Session) -> list[dict]:
+    return await _provider_service(session).list()
+
+
+@router.post("/providers", status_code=201)
+async def create_provider(body: ProviderCreateBody, request: Request, admin: Admin, session: Session) -> dict:
+    from app.services.llm_provider_admin_service import view
+
+    row = await _provider_service(session).create(
+        body.slug, body.display_name, body.endpoint, body.api_key, body.models, admin.id
+    )
+    await _provider_audit(session, admin, "create", row, request, endpoint=row.endpoint, models=len(row.models))
+    await session.commit()
+    await session.refresh(row)
+    return view(row)
+
+
+@router.patch("/providers/{provider_id}")
+async def update_provider(provider_id: IdPath, body: ProviderUpdateBody, request: Request, admin: Admin, session: Session) -> dict:
+    from app.services.llm_provider_admin_service import view
+
+    row, changed = await _provider_service(session).update(
+        provider_id, display_name=body.display_name, endpoint=body.endpoint, api_key=body.api_key,
+        models=body.models, enabled=body.enabled, actor=admin.id,
+    )
+    await _provider_audit(session, admin, "update", row, request, changed=changed)
+    await session.commit()
+    await session.refresh(row)
+    return view(row)
+
+
+@router.delete("/providers/{provider_id}", status_code=204)
+async def delete_provider(provider_id: IdPath, request: Request, admin: Admin, session: Session) -> None:
+    row = await _provider_service(session).delete(provider_id)
+    await _provider_audit(session, admin, "delete", row, request)
+    await session.commit()
+
+
+@router.post("/providers/{provider_id}/test")
+async def test_provider(provider_id: IdPath, admin: Admin, session: Session, discover: bool = False) -> dict:
+    return await _provider_service(session).test(provider_id, discover)
+
+
 # ----- support access (consent-based, time-limited) ------------------------------
 
 

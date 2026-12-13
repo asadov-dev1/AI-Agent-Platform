@@ -31,6 +31,8 @@ _PROVIDERS = (("openrouter", "OpenRouter"), ("groq", "Groq"))
 
 
 def provider_of(model_id: str) -> str:
+    if model_id.startswith("p/"):
+        return model_id.split("/")[1]
     return "groq" if model_id.startswith("groq/") else "openrouter"
 
 
@@ -73,6 +75,10 @@ class ProviderSettingsService:
         self._router = ModelRouter(settings)
 
     def _configured(self, provider: str) -> bool:
+        from app.services import provider_registry
+
+        if provider_registry.get(provider) is not None:
+            return True
         if provider == "groq":
             return bool(self._settings.groq_api_key)
         return bool(self._settings.openrouter_api_key)
@@ -99,9 +105,13 @@ class ProviderSettingsService:
                 }
             )
         providers = []
-        for provider_id, name in _PROVIDERS:
+        from app.services import provider_registry
+
+        entries = [(pid, name, pid) for pid, name in _PROVIDERS]
+        entries += [(p.slug, p.display_name, f"p:{p.slug}") for p in provider_registry.providers()]
+        for provider_id, name, breaker_key in entries:
             configured = self._configured(provider_id)
-            snap = get_breaker(provider_id, threshold, reset).snapshot()
+            snap = get_breaker(breaker_key, threshold, reset).snapshot()
             providers.append(
                 {
                     "provider_id": provider_id,

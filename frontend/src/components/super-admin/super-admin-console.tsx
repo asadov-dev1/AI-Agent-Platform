@@ -7,13 +7,13 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { OpsPanel } from '@/components/platform/ops-panel';
 import { AdminBilling } from '@/components/platform/billing-admin';
 import { Moderation, ReportedReviews } from '@/components/platform/developer-publisher';
-import { ProviderManagement } from '@/components/platform/provider-management';
 import { useAuth } from '@/components/providers/auth-provider';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/super-admin/confirm';
 import { SaAudit, SaInbox } from '@/components/super-admin/sa-audit';
 import { SaContentManager } from '@/components/super-admin/sa-content';
 import { SaDashboard } from '@/components/super-admin/sa-dashboard';
 import { SaModels } from '@/components/super-admin/sa-models';
+import { SaProviders } from '@/components/super-admin/sa-providers';
 import { SaJobs, SaOrganizations } from '@/components/super-admin/sa-operations';
 import { SaSettings } from '@/components/super-admin/sa-settings';
 import { SaSupport } from '@/components/super-admin/sa-support';
@@ -84,7 +84,7 @@ export function SuperAdminConsole(): ReactElement {
           {section === 'execution' ? <SaJobs confirm={setPending} /> : null}
           {section === 'marketplace' ? <div className="panel-stack"><Moderation /><ReportedReviews /></div> : null}
           {section === 'billing' ? <AdminBilling /> : null}
-          {section === 'providers' ? <><p className="panel-muted">Provider keys are configured server-side and are never displayed. Circuit state and model availability are live.</p><ProviderManagement /></> : null}
+          {section === 'providers' ? <SaProviders confirm={setPending} /> : null}
           {section === 'operations' ? <OpsPanel canWrite /> : null}
           {section === 'models' ? <SaModels confirm={setPending} /> : null}
           {section === 'support' ? <SaSupport confirm={setPending} selfId={me.id} /> : null}

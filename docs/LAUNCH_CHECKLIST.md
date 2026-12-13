@@ -5,8 +5,8 @@ access, and none of them were done automatically.
 
 ## Blockers (owner action required)
 
-1. **The live database is 35 migrations behind.** Live `alembic_version` = `a0b4c3d5e6f7`. Code head =
-   `c6e8a0b2d4f7`. The running images predate the Super Admin, public site, marketplace monetization and
+1. **The live database is 36 migrations behind.** Live `alembic_version` = `a0b4c3d5e6f7`. Code head =
+   `d7f9b1c3e5a8`. The running images predate the Super Admin, public site, marketplace monetization and
    provider-management work. Back up, migrate and redeploy using the steps below.
 2. **No super administrator exists yet** (live count 0). Bootstrap one after the migration.
 3. **Production configuration is not set in `.env`.** `ENVIRONMENT=development` and `TRUSTED_HOSTS` is unset.
@@ -25,7 +25,7 @@ Present (values not displayed): `APP_SECRET_KEY`, `DATABASE_URL`, `REDIS_URL`, `
 ```
 # 1. Backup (outside the build context; never overwrite an existing dump)
 scripts/backup.sh ../backups
-# 2. Build and migrate (35 revisions, a0b4c3d5e6f7 -> c6e8a0b2d4f7)
+# 2. Build and migrate (36 revisions, a0b4c3d5e6f7 -> d7f9b1c3e5a8)
 docker compose build
 docker compose run --rm migrate
 # 3. Restart only this project's services
@@ -39,7 +39,7 @@ docker compose exec \
 cd frontend && NEXT_PUBLIC_API_URL=https://<api-origin> npm run build && npx next start -p <free port>
 ```
 
-The new migration `c6e8a0b2d4f7` only creates three empty tables (`support_access_grants`,
+The new migrations `c6e8a0b2d4f7` and `d7f9b1c3e5a8` only create empty tables (`llm_providers`, (`support_access_grants`,
 `content_entries`, `content_revisions`). It does not alter existing tables. Downgrade drops those tables.
 
 ## After deploying: verify (about 15 minutes)
