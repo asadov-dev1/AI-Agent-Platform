@@ -28,6 +28,12 @@ State verified on the development host on **2026-12-29**. Items marked
   verification in `RELEASE_READINESS_REPORT.md`). Android debug APK builds
   locally with JDK 21; GitHub Actions includes Android debug, unsigned
   Windows/macOS desktop and iOS simulator build jobs.
+- Release builds from committed `cba8db5`: backend images verified
+  (`.release/images-cba8db5/release.json`), frontend release build verified
+  (`.release/frontend-cba8db5/release.json`), Linux desktop `.deb` built
+  (`.release/desktop-cba8db5/ai-agent-platform-desktop_0.1.0_amd64.deb`).
+  The repository was pushed to `asadov-dev1/AI-Agent-Platform`; hosted CI is
+  active.
 
 ## Remaining blockers / owner action required
 
@@ -42,10 +48,10 @@ State verified on the development host on **2026-12-29**. Items marked
    frontend server is deployed. For a public deployment set the public HTTPS
    origin in `.env` (`TRUSTED_HOSTS`, `CORS_ALLOWED_ORIGINS`) and build/serve
    the frontend with `NEXT_PUBLIC_API_URL=https://<api-origin>`.
-3. **GitHub repository operations:** push the repository, then configure
-   `production`/`staging` Environments with required reviewers,
-   `DEPLOY_ENABLED`, and deploy host/SSH secrets to enable hosted CI and the
-   manual deploy job. Do not set live Stripe keys in staging.
+3. **GitHub repository operations:** the repository is pushed and CI is active;
+   configure `production`/`staging` Environments with required reviewers,
+   `DEPLOY_ENABLED`, and deploy host/SSH secrets to enable the manual deploy
+   job. Do not set live Stripe keys in staging.
 4. **Backup key custody:** copy `/home/ali/.config/aiagent/backup.key` into the
    organisation secret manager and two sealed offline copies in separate
    physical locations; record only the `key_id`. Never commit the key.

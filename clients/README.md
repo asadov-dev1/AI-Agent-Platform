@@ -79,13 +79,18 @@ never committed or logged.
 * Android debug APK built locally with a user-level Temurin JDK 21 and Android
   SDK 35 (`clients/mobile/android/app/build/outputs/apk/debug/app-debug.apk`,
   ~4.7 MB, git-ignored). This is an unsigned debug artifact.
-* Linux `.deb` is built by `scripts/desktop_release_build.sh` from a clean
-  committed revision; AppImage remains unsupported (see above).
+* Linux `.deb` built from clean committed revision `cba8db5` via
+  `scripts/desktop_release_build.sh cba8db5 https://app.test:8443`:
+  `.release/desktop-cba8db5/ai-agent-platform-desktop_0.1.0_amd64.deb`
+  (sha256 `15dd44d3d8dfe905be414d8b27e85c7b70a8e654716e3c8fa9f5a23d1bf0b7bf`),
+  including the shipped sandbox/context-isolation and `.deb` postinst checks.
+  AppImage remains unsupported (see above).
 * `.github/workflows/ci.yml` now includes `android-build` (debug APK),
   `desktop-windows` (unsigned NSIS `.exe`), `desktop-macos` (unsigned `.dmg`) and
   `ios-simulator-build` (Xcode simulator build with `CODE_SIGNING_ALLOWED=NO`).
   These jobs produce unsigned/debug/simulator artifacts for verification; they
-  do not sign or publish.
+  do not sign or publish. Trivy action pins were refreshed to `v0.36.0` so the
+  nested `setup-trivy` action resolves.
 
 ## Not yet done / needs external input
 
