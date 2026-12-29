@@ -84,7 +84,21 @@ jobs:
       - name: Build the TypeScript SDK (so its end-to-end test runs instead of skipping)
         run: cd sdks/typescript && npm ci && npm test
       - name: Tests
-        run: python -m pytest tests migration_tests -q
+        run: |
+          set -o pipefail
+          python -m pytest tests migration_tests -q 2>&1 | tee pytest.log
+      - name: Report failing tests (annotation)
+        if: failure()
+        run: |
+          python - <<'PY'
+          import os
+          if not os.path.exists("pytest.log"):
+              raise SystemExit(0)
+          lines = open("pytest.log", errors="replace").read().splitlines()
+          tail = "\n".join(lines[-80:])
+          msg = tail.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          print(f"::error title=backend tests failed::{msg[:8000]}")
+          PY
       - name: Python SDK, CLI and MCP tests
         run: PYTHONPATH=sdks/python python -m pytest sdks/python/tests -q
       - name: Dependency vulnerability report (fails on high/critical)
@@ -228,21 +242,40 @@ jobs:
         if: matrix.suite == 'desktop-deb'
         run: |
           set -euo pipefail
-          python -m alembic upgrade head
-          scripts/desktop_release_build.sh HEAD https://app.test:8443 .release/desktop
-          scripts/frontend_release_build.sh HEAD https://api.test:8444 .release/frontend
-          scripts/desktop_deb_verify.sh .release/desktop/*.deb .release/frontend | tee desktop-verify.txt
-          # `! grep` would NOT fail the step under the default `bash -e`; test explicitly.
-          if grep -E 'LEFTOVER|CHANGED|MISSING|signed in failed|sign-in failed|no page target' desktop-verify.txt; then
-            echo "desktop verification reported a failure" >&2; exit 1
-          fi
-          grep -q 'RESULT user-data-preserved ok' desktop-verify.txt
-          grep -q 'RESULT no-sandbox-flag-in-cmdlines 0' desktop-verify.txt
-          grep -q 'RESULT installed-paths-with-whitespace 0' desktop-verify.txt
-          grep -qx 'RESULT desktop-name AI Agent Platform' desktop-verify.txt
-          grep -qx 'RESULT desktop-wmclass ai-agent-platform-desktop' desktop-verify.txt
-          grep -q 'RESULT sandbox-mode 4755 root' desktop-verify.txt
-          test "$(grep -c 'signed in, stable' desktop-verify.txt)" -eq 2
+          {
+            python -m alembic upgrade head
+            scripts/desktop_release_build.sh HEAD https://app.test:8443 .release/desktop
+            scripts/frontend_release_build.sh HEAD https://api.test:8444 .release/frontend
+            scripts/desktop_deb_verify.sh .release/desktop/*.deb .release/frontend | tee desktop-verify.txt
+            # `! grep` would NOT fail the step under the default `bash -e`; test explicitly.
+            if grep -E 'LEFTOVER|CHANGED|MISSING|signed in failed|sign-in failed|no page target' desktop-verify.txt; then
+              echo "desktop verification reported a failure" >&2; exit 1
+            fi
+            grep -q 'RESULT user-data-preserved ok' desktop-verify.txt
+            grep -q 'RESULT no-sandbox-flag-in-cmdlines 0' desktop-verify.txt
+            grep -q 'RESULT installed-paths-with-whitespace 0' desktop-verify.txt
+            grep -qx 'RESULT desktop-name AI Agent Platform' desktop-verify.txt
+            grep -qx 'RESULT desktop-wmclass ai-agent-platform-desktop' desktop-verify.txt
+            grep -q 'RESULT sandbox-mode 4755 root' desktop-verify.txt
+            test "$(grep -c 'signed in, stable' desktop-verify.txt)" -eq 2
+          } 2>&1 | tee desktop-deb-step.log
+      - name: Report desktop-deb failure details (annotation)
+        if: failure() && matrix.suite == 'desktop-deb'
+        run: |
+          python - <<'PY'
+          import os
+          paths = ["desktop-deb-step.log", "desktop-verify.txt", ".e2e/desktop-verify/app.log",
+                   ".e2e/desktop-verify/api.log", ".e2e/desktop-verify/fe.log",
+                   ".e2e/desktop-verify/container.log"]
+          parts = []
+          for path in paths:
+              if os.path.exists(path):
+                  lines = open(path, errors="replace").read().splitlines()
+                  parts.append(f"== {path} ==\n" + "\n".join(lines[-40:]))
+          if parts:
+              msg = "\n".join(parts).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=desktop-deb failed::{msg[:8000]}")
+          PY
       - name: Desktop credential bridge without a keyring (real Electron, disposable container)
         if: matrix.suite == 'desktop-deb'
         run: |

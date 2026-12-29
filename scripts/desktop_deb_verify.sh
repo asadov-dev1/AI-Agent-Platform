@@ -34,6 +34,10 @@ cleanup() { docker logs desk-verify >"$W/container.log" 2>&1 || true; for p in "
 trap cleanup EXIT
 # isolated API + frontend
 ( . scripts/e2e_env.sh; export CORS_ALLOWED_ORIGINS=https://app.test:8443
+  # The app reaches the API as api.test:8444 over the socat TLS proxy; the
+  # repository .env (when present on a developer host) may allow only
+  # localhost/127.0.0.1, which makes TrustedHostMiddleware reject it.
+  export TRUSTED_HOSTS="api.test,localhost,127.0.0.1"
   exec "${PYTHON:-.venv/bin/python}" -m uvicorn app.main:app --host 127.0.0.1 --port 8111 ) >"$W/api.log" 2>&1 & PIDS+=($!)
 [ -d "$FE/node_modules" ] || (cd "$FE" && npm ci --omit=dev --no-audit --no-fund >/dev/null 2>&1)
 ( cd "$FE" && exec node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3101 ) >"$W/fe.log" 2>&1 & PIDS+=($!)
@@ -98,7 +102,15 @@ docker rm -f desk-verify >/dev/null 2>&1 || true
 docker run -d --name desk-verify -e TESTER_UID="$(id -u)" --network host --memory 2g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --add-host app.test:127.0.0.1 --add-host api.test:127.0.0.1 \
   -v "$W:/w" "${DESK_VERIFY_IMAGE:-ubuntu:22.04}" bash /w/inner.sh >/dev/null
 signin() { local n=$1; for _ in $(seq 120); do [ -f "$W/ready$n" ] && break; sleep 1; done
-  node scripts/desktop_cdp_signin.mjs 9333 "$W/cred" | tee -a "$W/signin.log" | sed "s/^/SIGNIN$n /"; touch "$W/done$n"; }
+  local rc=0
+  node scripts/desktop_cdp_signin.mjs 9333 "$W/cred" | tee -a "$W/signin.log" | sed "s/^/SIGNIN$n /" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "RESULT signin$n-FAILED exit=$rc"
+    echo "--- app.log ---"; tail -n 60 "$W/app.log" 2>/dev/null || true
+    echo "--- container output ---"; docker logs desk-verify 2>&1 | tail -n 100 || true
+    exit "$rc"
+  fi
+  touch "$W/done$n"; }
 signin 1; signin 2
 for _ in $(seq 120); do docker logs desk-verify 2>&1 | grep -q '^FINISHED' && break; sleep 1; done
 docker logs desk-verify >"$W/container.log" 2>&1; grep -E "^(STEP|RESULT)" "$W/container.log" | tee "$W/results.txt"

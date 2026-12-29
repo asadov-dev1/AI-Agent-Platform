@@ -4,7 +4,8 @@ const [port, credFile] = process.argv.slice(2);
 const [user, pass] = fs.readFileSync(credFile, 'utf8').trim().split('\n');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let target;
-for (let i = 0; i < 60 && !target; i++) {
+// 90 s allows for a cold Electron/Xvfb start on a busy hosted runner.
+for (let i = 0; i < 180 && !target; i++) {
   try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch {}
   if (!target) await sleep(500);
 }

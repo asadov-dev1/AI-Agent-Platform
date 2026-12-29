@@ -28,10 +28,11 @@ State verified on the development host on **2026-12-29**. Items marked
   verification in `RELEASE_READINESS_REPORT.md`). Android debug APK builds
   locally with JDK 21; GitHub Actions includes Android debug, unsigned
   Windows/macOS desktop and iOS simulator build jobs.
-- Release builds from committed `cba8db5`: backend images verified
-  (`.release/images-cba8db5/release.json`), frontend release build verified
-  (`.release/frontend-cba8db5/release.json`), Linux desktop `.deb` built
-  (`.release/desktop-cba8db5/ai-agent-platform-desktop_0.1.0_amd64.deb`).
+- Release builds verified: backend images from final commit `f5e9151`
+  (`.release/images-f5e9151/release.json`, Trivy 0 fixable HIGH/CRITICAL),
+  frontend release build from `cba8db5`
+  (`.release/frontend-cba8db5/release.json`), Linux desktop `.deb` from
+  `cba8db5` (`.release/desktop-cba8db5/ai-agent-platform-desktop_0.1.0_amd64.deb`).
   The repository was pushed to `asadov-dev1/AI-Agent-Platform`; hosted CI is
   active.
 
