@@ -10,6 +10,7 @@ import re
 import time
 
 from sqlalchemy import event
+from sqlalchemy import exc as sa_exc
 
 from app.core.logging import get_logger
 from app.core.metrics import DB_POOL_WAIT_TIMEOUTS, DB_QUERY_DURATION, DB_SLOW_QUERIES
@@ -24,6 +25,25 @@ def operation_of(statement: str) -> str:
     return match.group(1).upper() if match else "OTHER"
 
 
+def _connection_info(connection):
+    """Per-DBAPI-connection monitoring state, or ``None`` when unavailable.
+
+    SQLAlchemy's temporary Connection used for dialect initialization wraps an
+    ``_AdhocProxiedConnection`` whose ``info`` raises NotImplementedError.
+    Monitoring callbacks must never raise there: a ``handle_error`` listener
+    that raises replaces the real database exception with its own, and
+    SQLAlchemy's dialect initialization can swallow that replacement and
+    continue on an invalidated connection.
+    """
+    if connection is None:
+        return None
+    try:
+        info = connection.info
+    except (AttributeError, NotImplementedError, sa_exc.SQLAlchemyError):
+        return None
+    return info if isinstance(info, dict) else None
+
+
 def install_query_monitor(engine, slow_ms: int) -> None:
     sync_engine = engine.sync_engine
     if getattr(sync_engine, "_query_monitor_installed", False):
@@ -32,12 +52,15 @@ def install_query_monitor(engine, slow_ms: int) -> None:
 
     @event.listens_for(sync_engine, "before_cursor_execute")
     def _before(conn, cursor, statement, parameters, context, executemany):
-        conn.info.setdefault("query_start", []).append(time.perf_counter())
+        info = _connection_info(conn)
+        if info is not None:
+            info.setdefault("query_start", []).append(time.perf_counter())
 
     @event.listens_for(sync_engine, "after_cursor_execute")
     def _after(conn, cursor, statement, parameters, context, executemany):
-        starts = conn.info.get("query_start")
-        if not starts:
+        info = _connection_info(conn)
+        starts = info.get("query_start") if info is not None else None
+        if not isinstance(starts, list) or not starts:
             return
         elapsed = time.perf_counter() - starts.pop()
         operation = operation_of(statement)
@@ -55,8 +78,9 @@ def install_query_monitor(engine, slow_ms: int) -> None:
 
     @event.listens_for(sync_engine, "handle_error")
     def _error(context):
-        starts = context.connection.info.get("query_start") if context.connection is not None else None
-        if starts:
+        info = _connection_info(context.connection)
+        starts = info.get("query_start") if info is not None else None
+        if isinstance(starts, list) and starts:
             starts.pop()
         if type(context.original_exception).__name__ == "TimeoutError":
             DB_POOL_WAIT_TIMEOUTS.inc()

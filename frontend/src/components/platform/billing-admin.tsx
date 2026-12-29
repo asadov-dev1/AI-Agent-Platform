@@ -1,18 +1,19 @@
 'use client';
 
 import { MarketplaceCommission } from '@/components/platform/marketplace-commerce';
-import { useState, type ReactElement } from 'react';
+import { useRef, useState, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
 import { Badge, Card, Empty, ErrorNote, formatDate, Loading } from '@/components/ui/panel';
 import {
-  adminAccounts, adminBillingAudit, adminCancel, adminEvents, adminPayments, adminPlans, adminReconcile,
-  adminRefund, adminRequeue, adminUpdatePlan, type AdminAccount, type Plan,
+  adminAccounts, adminAdjustments, adminBillingAudit, adminCancel, adminCreateAdjustment, adminEvents,
+  adminPayments, adminPlans, adminReconcile, adminRefund, adminRequeue, adminUpdatePlan,
+  type AdminAccount, type Plan,
 } from '@/lib/api/billing';
 import { LIMIT_LABELS, money } from '@/lib/billing-format';
 import { useAction, useLoader } from '@/lib/use-loader';
 
-function PlanEditor({ plan, onSaved }: { plan: Plan; onSaved: () => void }): ReactElement {
+export function PlanEditor({ plan, onSaved, onCancel }: { plan: Plan; onSaved: () => void; onCancel?: () => void }): ReactElement {
   const { requestAuthenticated: r } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [month, setMonth] = useState(String(plan.price_cents_month));
@@ -47,8 +48,93 @@ function PlanEditor({ plan, onSaved }: { plan: Plan; onSaved: () => void }): Rea
         ))}
       </div>
       <p className="panel-muted">Empty = inherit the platform default; 0 = unlimited.</p>
-      <button type="button" className="button-primary panel-button-sm" disabled={busy} onClick={() => void save()}>Save plan</button>
+      <div className="panel-row">
+        <button type="button" className="button-primary panel-button-sm" disabled={busy} onClick={() => void save()}>Save plan</button>
+        {onCancel ? <button type="button" className="button-quiet panel-button-sm" disabled={busy} onClick={onCancel}>Cancel</button> : null}
+      </div>
     </Card>
+  );
+}
+
+/** Ledger of manual credits/adjustments for one billing account. */
+export function AccountAdjustments({ accountId, canWrite }: { accountId: number; canWrite: boolean }): ReactElement {
+  const { requestAuthenticated: r } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [kind, setKind] = useState<'credit' | 'adjustment'>('credit');
+  const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('');
+  const pendingKey = useRef<{ signature: string; key: string } | null>(null);
+  const ledger = useLoader((req) => adminAdjustments(req, accountId), [accountId]);
+
+  const submit = async () => {
+    setError(null); setNotice(null);
+    const amountCents = Number(amount);
+    if (!Number.isInteger(amountCents) || amountCents < 1 || amountCents > 1_000_000_000_000) {
+      setError('Summa 1 dan 1 000 000 000 000 sentgacha butun son bo\'lishi kerak.');
+      return;
+    }
+    const trimmed = reason.trim();
+    if (trimmed.length < 3) {
+      setError('Sabab kamida 3 belgidan iborat bo\'lishi kerak.');
+      return;
+    }
+    const signature = `${accountId}:${kind}:${amountCents}:${trimmed}`;
+    if (!pendingKey.current || pendingKey.current.signature !== signature) {
+      pendingKey.current = { signature, key: crypto.randomUUID() };
+    }
+    setBusy(true);
+    try {
+      await adminCreateAdjustment(r, accountId, { kind, amount_cents: amountCents, reason: trimmed }, pendingKey.current.key);
+      pendingKey.current = null;
+      setAmount(''); setReason('');
+      setNotice('Tuzatish yozildi.');
+      await ledger.reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Tuzatish yozilmadi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="panel-stack">
+      <ErrorNote message={error ?? ledger.error} />
+      {notice ? <div role="status" className="sa-notice">{notice}</div> : null}
+      {ledger.loading && !ledger.data ? <Loading /> : null}
+      {(ledger.data ?? []).length === 0 && !ledger.loading ? <Empty>Tuzatishlar yo&apos;q.</Empty> : null}
+      {(ledger.data ?? []).map((a) => (
+        <div key={a.id} className="panel-row">
+          <Badge value={a.kind} />
+          <span>{money(a.amount_cents, a.currency)}</span>
+          <span className="panel-muted">{a.reason}</span>
+          <span className="panel-muted">{formatDate(a.created_at)}</span>
+        </div>
+      ))}
+      {canWrite ? (
+        <div className="panel-stack">
+          <div className="panel-row">
+            <label className="panel-stack" htmlFor={`adj-kind-${accountId}`}>
+              <span className="sa-field-label">Turi</span>
+              <select id={`adj-kind-${accountId}`} className="sa-field-control" value={kind} onChange={(e) => setKind(e.target.value as 'credit' | 'adjustment')}>
+                <option value="credit">Kredit</option>
+                <option value="adjustment">Tuzatish</option>
+              </select>
+            </label>
+            <label className="panel-stack" htmlFor={`adj-amount-${accountId}`}>
+              <span className="sa-field-label">Summa (sent)</span>
+              <input id={`adj-amount-${accountId}`} className="sa-field-control" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            </label>
+            <label className="panel-stack" htmlFor={`adj-reason-${accountId}`}>
+              <span className="sa-field-label">Sabab</span>
+              <input id={`adj-reason-${accountId}`} className="sa-field-control" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
+            </label>
+            <button type="button" className="button-secondary panel-button-sm" disabled={busy} onClick={() => void submit()}>Qo&apos;shish</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

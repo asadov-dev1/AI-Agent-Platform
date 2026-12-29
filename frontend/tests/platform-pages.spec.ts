@@ -21,7 +21,8 @@ test('platform pages render without hydration errors; upload round-trip works', 
   const nav = page.getByRole('complementary', { name: 'Primary' });
   for (const [label, heading] of [
     ['Notifications', 'Notifications'], ['Memory', 'Memory'], ['Agents', 'Agents'],
-    ['Workflows', 'Workflows'], ['Evaluations', 'Evaluations'],
+    ['Workflows', 'Workflows'], ['Approvals', 'Ruxsatlar'], ['Integrations', 'Integratsiyalar'],
+    ['Evaluations', 'Evaluations'],
   ] as const) {
     await nav.getByRole('link', { name: label }).click();
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible({ timeout: 15000 });

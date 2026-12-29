@@ -10,6 +10,8 @@ export interface ConfirmRequest {
   /** When set, the user must type this exact text to enable confirmation. */
   typeToConfirm?: string;
   withReason?: boolean;
+  /** Minimum number of non-whitespace characters required in the reason. */
+  reasonMinLength?: number;
   onConfirm: (reason: string) => Promise<void> | void;
 }
 
@@ -26,7 +28,9 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
     if (!request && dialog.open) dialog.close();
   }, [request]);
   if (!request) return <dialog ref={ref} />;
-  const blocked = request.typeToConfirm !== undefined && typed !== request.typeToConfirm;
+  const reasonTooShort = request.withReason === true
+    && reason.trim().length < (request.reasonMinLength ?? 0);
+  const blocked = (request.typeToConfirm !== undefined && typed !== request.typeToConfirm) || reasonTooShort;
   const confirm = async () => {
     setBusy(true);
     try { await request.onConfirm(reason); onClose(); } finally { setBusy(false); }

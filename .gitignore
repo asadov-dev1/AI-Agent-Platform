@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *.pyo
+*.egg-info/
 
 # Virtual environments
 venv/
@@ -57,3 +58,9 @@ clients/mobile/android/capacitor-cordova-android-plugins/
 
 # Local release build output (scripts/frontend_release_build.sh)
 /.release/
+
+# Local encrypted database/file backups (never commit; keep off-build-context)
+/backups/
+
+# Local deploy state (rollback tags / rollback compose overrides)
+/.deploy/

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent, type ReactElement } from 'react';
 
 import { buyListing } from '@/lib/api/billing';
@@ -172,8 +173,9 @@ function Reviews({ listing, onChange }: { listing: ListingDetail; onChange: () =
 }
 
 /** Full listing page: package facts (never the private prompt), versions, reviews and install. */
-export function ListingDetailView({ listing, onBack, onPublisher, onChange }: {
+export function ListingDetailView({ listing, onBack, onPublisher, onChange, onInstalled }: {
   listing: ListingDetail; onBack: () => void; onPublisher: (slug: string) => void; onChange: () => void;
+  onInstalled?: () => void;
 }): ReactElement {
   const c = listing.content ?? {};
   const skills = asStrings(c.skills);
@@ -226,8 +228,18 @@ export function ListingDetailView({ listing, onBack, onPublisher, onChange }: {
         {listing.visibility === 'unlisted' ? <p className="panel-muted">Share link: <code className="panel-mono">{shareUrl}</code></p> : null}
       </Card>
       {listing.installed
-        ? <Card title="Installed"><p>Manage settings and versions under “My installs”.{listing.kind === 'agent' ? ' The agent is available in chat, workflows and goal runs.' : ''}</p></Card>
-        : <InstallBox listing={listing} onInstalled={onChange} />}
+        ? (
+          <Card title="Installed">
+            <p>
+              Manage settings and versions under “My installs”.
+              {listing.kind === 'agent' ? ' The agent is available in chat, workflows and goal runs.' : ''}
+            </p>
+            {listing.kind === 'integration' ? (
+              <p><Link className="button-secondary panel-button-sm" href="/integrations">Set up credentials in Integrations</Link></p>
+            ) : null}
+          </Card>
+        )
+        : <InstallBox listing={listing} onInstalled={onInstalled ?? onChange} />}
       <Reviews listing={listing} onChange={onChange} />
     </div>
   );

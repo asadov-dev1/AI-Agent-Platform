@@ -1,18 +1,24 @@
 'use client';
 
-import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import Link from 'next/link';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 
 import { useAuth } from '@/components/providers/auth-provider';
+import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
 import { Badge, Card, Empty, ErrorNote, Loading } from '@/components/ui/panel';
 import {
   ConfigFields, initialConfig, ListingDetailView, price, PublisherProfileView, rating,
 } from '@/components/platform/marketplace-detail';
 import {
-  changeInstallVersion, checkHealth, getConnection, getListing, getListingBySlug, listCategories, listInstalls,
-  searchListings, setApiKey, setInstallConfig, setInstallEnabled, uninstallListing,
+  changeInstallVersion, checkHealth, deleteCredentials, getConnection, getListing, getListingBySlug, invokeInstall,
+  listCategories, listInstalls, oauthStart, searchListings, setApiKey, setInstallConfig, setInstallEnabled,
+  setOAuth2Credentials, uninstallListing,
   type ConfigValues, type Install, type ListingDetail, type ListingFilters, type ListingKind,
 } from '@/lib/api/marketplace';
+import { getSandbox, terminateSandbox } from '@/lib/api/sandbox';
+import { listProjects } from '@/lib/api/workspaces';
 import { useAction, useLoader } from '@/lib/use-loader';
+import type { SandboxItem } from '@/types/api';
 
 const KINDS: Array<{ value: ListingKind | ''; label: string }> = [
   { value: '', label: 'All types' }, { value: 'agent', label: 'Agents' }, { value: 'tool', label: 'Tools' },
@@ -21,30 +27,330 @@ const KINDS: Array<{ value: ListingKind | ''; label: string }> = [
 
 type View = { kind: 'browse' } | { kind: 'listing'; listing: ListingDetail } | { kind: 'publisher'; slug: string };
 
+const PENDING_OAUTH_KEY = 'pending_oauth_install_id';
+
 function IntegrationControls({ install }: { install: Install }): ReactElement {
   const { requestAuthenticated } = useAuth();
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [key, setKey] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const conn = useLoader((r) => getConnection(r, install.id), [install.id]);
   const { busy, act } = useAction(setError);
+  const c = conn.data;
+  const authType = c?.auth_type ?? null;
+  const enabled = install.status === 'enabled';
+  const dirtyOAuth = clientId.trim() !== '' || clientSecret.trim() !== '';
+
+  const saveKey = async () => {
+    setError(null); setNotice(null);
+    if (key.trim().length < 8) { setError('API key must be at least 8 characters.'); return; }
+    if (await act(async () => { await setApiKey(requestAuthenticated, install.id, key.trim()); })) {
+      setKey('');
+      await conn.reload();
+      setNotice('API key saved.');
+    }
+  };
+
+  const saveOAuth2 = async () => {
+    setError(null); setNotice(null);
+    const id = clientId.trim();
+    const secret = clientSecret.trim();
+    if (!id || !secret) { setError('Client ID and client secret are required.'); return; }
+    if (await act(async () => { await setOAuth2Credentials(requestAuthenticated, install.id, id, secret); })) {
+      setClientId(''); setClientSecret('');
+      await conn.reload();
+      setNotice('OAuth client credentials saved.');
+    }
+  };
+
+  const connectOAuth = async () => {
+    setError(null); setNotice(null);
+    const redirectUri = `${window.location.origin}/integrations/callback`;
+    sessionStorage.setItem(PENDING_OAUTH_KEY, String(install.id));
+    try {
+      const result = await oauthStart(requestAuthenticated, install.id, redirectUri);
+      if (typeof result?.authorize_url !== 'string' || !/^https?:\/\//i.test(result.authorize_url)) {
+        sessionStorage.removeItem(PENDING_OAUTH_KEY);
+        setError('The provider did not return a valid authorization URL.');
+        return;
+      }
+      window.location.assign(result.authorize_url);
+    } catch (caught) {
+      sessionStorage.removeItem(PENDING_OAUTH_KEY);
+      setError(caught instanceof Error ? caught.message : 'Could not start OAuth connection.');
+    }
+  };
+
+  const removeCredentials = async () => {
+    setError(null); setNotice(null);
+    if (!window.confirm('Remove stored credentials for this integration?')) return;
+    if (await act(async () => { await deleteCredentials(requestAuthenticated, install.id); })) {
+      await conn.reload();
+      setNotice('Credentials removed.');
+    }
+  };
+
+  const runHealth = async () => {
+    setError(null); setNotice(null);
+    if (await act(async () => { await checkHealth(requestAuthenticated, install.id); })) {
+      await conn.reload();
+      setNotice('Health check completed.');
+    }
+  };
+
   return (
     <div className="panel-stack">
       <ErrorNote message={error ?? conn.error} />
+      {notice ? <div className="sa-notice" role="status">{notice}</div> : null}
       <p className="panel-muted">
-        {conn.data?.connected ? `Connected (${conn.data.hint ?? 'no key'})` : 'Not connected'}
-        {conn.data?.health_status ? ` · health: ${conn.data.health_status}${conn.data.health_detail ? ` (${conn.data.health_detail})` : ''}` : ''}
+        {authType ? `${authType} · ` : ''}
+        {c?.connected ? `Connected (${c.hint ?? 'no key'})` : 'Not connected'}
+        {c?.health_status ? ` · health: ${c.health_status}${c.health_detail ? ` (${c.health_detail})` : ''}` : ''}
       </p>
-      <form className="panel-row" onSubmit={(e: FormEvent) => {
-        e.preventDefault();
-        void act(async () => { await setApiKey(requestAuthenticated, install.id, key); setKey(''); await conn.reload(); });
-      }}>
-        <input type="password" autoComplete="off" aria-label="API key" placeholder="API key (stored encrypted, never shown again)" value={key} onChange={(e) => setKey(e.target.value)} />
-        <button type="submit" className="button-secondary panel-button-sm" disabled={busy || key.length < 8}>Save key</button>
-        <button type="button" className="button-secondary panel-button-sm" disabled={busy || !conn.data?.connected}
-          onClick={() => { void act(async () => { await checkHealth(requestAuthenticated, install.id); await conn.reload(); }); }}>
-          Check health
-        </button>
+      {!enabled ? <p className="panel-muted">Enable this integration to manage credentials.</p> : null}
+
+      {authType === 'api_key' ? (
+        <form className="panel-row" onSubmit={(e: FormEvent) => { e.preventDefault(); void saveKey(); }}>
+          <input
+            type="password"
+            autoComplete="off"
+            aria-label="API key"
+            placeholder="API key (stored encrypted, never shown again)"
+            disabled={!enabled || busy}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <button type="submit" className="button-secondary panel-button-sm" disabled={!enabled || busy || key.trim().length < 8}>Save key</button>
+          <button type="button" className="button-secondary panel-button-sm" disabled={!enabled || busy || !c?.connected}
+            onClick={() => void runHealth()}>
+            Check health
+          </button>
+        </form>
+      ) : authType === 'oauth2' ? (
+        <div className="panel-stack">
+          <div className="panel-row">
+            <input
+              aria-label="OAuth client ID"
+              placeholder="OAuth client ID"
+              disabled={!enabled || busy}
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+            />
+            <input
+              type="password"
+              autoComplete="off"
+              aria-label="OAuth client secret"
+              placeholder="OAuth client secret"
+              disabled={!enabled || busy}
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+            />
+          </div>
+          <div className="panel-row">
+            <button type="button" className="button-secondary panel-button-sm" disabled={!enabled || busy || !clientId.trim() || !clientSecret.trim()}
+              onClick={() => void saveOAuth2()}>
+              Save client credentials
+            </button>
+            <button type="button" className="button-primary panel-button-sm" disabled={!enabled || busy || dirtyOAuth}
+              onClick={() => void connectOAuth()}>
+              Connect with OAuth
+            </button>
+            <button type="button" className="button-secondary panel-button-sm" disabled={!enabled || busy || !c?.connected}
+              onClick={() => void runHealth()}>
+              Check health
+            </button>
+          </div>
+          {dirtyOAuth ? <p className="panel-muted">Save the client credentials before connecting.</p> : null}
+        </div>
+      ) : authType === 'none' ? (
+        <div className="panel-row">
+          <span className="panel-muted">No credentials needed for this integration.</span>
+          <button type="button" className="button-secondary panel-button-sm" disabled={!enabled || busy || !c?.connected}
+            onClick={() => void runHealth()}>
+            Check health
+          </button>
+        </div>
+      ) : c ? (
+        <p className="panel-muted">Unknown authentication type for this integration.</p>
+      ) : null}
+
+      {c?.hint ? (
+        <div className="panel-row">
+          <button type="button" className="button-quiet panel-button-sm sa-danger" disabled={busy}
+            onClick={() => void removeCredentials()}>
+            Remove credentials
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+interface ToolInputSchema {
+  type?: string;
+  properties?: Record<string, { type?: string }>;
+  required?: string[];
+}
+
+/** Runs an installed tool package in the sandbox and shows the result. */
+function ToolInvokeControls({ install }: { install: Install }): ReactElement {
+  const { requestAuthenticated } = useAuth();
+  const { selectedProjectId } = useWorkspaceProject();
+  const listing = useLoader((r) => getListing(r, install.listing_id), [install.listing_id]);
+  const projects = useLoader((r) => listProjects(r), []);
+  const [chosenProjectId, setChosenProjectId] = useState<number | null>(null);
+  const projectRows = projects.data ?? [];
+  const projectId = chosenProjectId !== null && projectRows.some((p) => p.id === chosenProjectId)
+    ? chosenProjectId
+    : selectedProjectId !== null && (projectRows.length === 0 || projectRows.some((p) => p.id === selectedProjectId))
+      ? selectedProjectId
+      : projectRows[0]?.id ?? null;
+  const [input, setInput] = useState('{}');
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [sandboxId, setSandboxId] = useState<number | null>(null);
+  const [sandbox, setSandbox] = useState<SandboxItem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const stoppedRef = useRef(false);
+
+  useEffect(() => {
+    if (sandboxId === null) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const next = await getSandbox(requestAuthenticated, sandboxId);
+        if (cancelled || stoppedRef.current) return;
+        setSandbox(next);
+        if (['queued', 'starting', 'running'].includes(next.status)) {
+          timer = window.setTimeout(() => { void tick(); }, 2000);
+        }
+      } catch (caught) {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : 'Sandbox holatini olib bo\'lmadi.');
+      }
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [sandboxId, requestAuthenticated]);
+
+  const schema = (listing.data?.content?.input_schema ?? null) as ToolInputSchema | null;
+  const properties = schema?.properties ?? {};
+  const required = schema?.required ?? [];
+  const fieldsSummary = Object.entries(properties)
+    .map(([key, definition]) => `${key}${required.includes(key) ? '*' : ''} (${definition?.type ?? 'any'})`)
+    .join(', ');
+
+  const invoke = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input || '{}');
+    } catch {
+      setError('Kirish noto\'g\'ri JSON.');
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setError('Kirish JSON obyekt bo\'lishi kerak.');
+      return;
+    }
+    const values = parsed as Record<string, unknown>;
+    for (const field of required) {
+      if (!(field in values) || values[field] === undefined || values[field] === null || values[field] === '') {
+        setError(`Majburiy maydon yo'q: ${field}`);
+        return;
+      }
+    }
+    if (projectId === null) {
+      setError('Loyiha tanlanmagan.');
+      return;
+    }
+    setBusy(true);
+    stoppedRef.current = false;
+    try {
+      const result = await invokeInstall(requestAuthenticated, install.id, projectId, values);
+      setSandbox(null);
+      setSandboxId(result.sandbox_id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Tool ishga tushmadi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    if (sandboxId === null) return;
+    setError(null);
+    setNotice(null);
+    stoppedRef.current = true;
+    setBusy(true);
+    try {
+      const next = await terminateSandbox(requestAuthenticated, sandboxId);
+      setSandbox(next);
+      setNotice(`Sandbox #${sandboxId} to'xtatildi.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Toolni to\'xtatib bo\'lmadi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const active = ['queued', 'starting', 'running'].includes(sandbox?.status ?? '');
+
+  return (
+    <div className="panel-stack">
+      <ErrorNote message={error ?? listing.error} />
+      {notice ? <div className="sa-notice" role="status">{notice}</div> : null}
+      <p className="panel-muted">Kirish maydonlari: {fieldsSummary || 'yo\'q'}</p>
+      <form className="panel-stack" onSubmit={(e) => void invoke(e)}>
+        <label className="sa-field-label" htmlFor={`tool-project-${install.id}`}>Loyiha</label>
+        <select
+          id={`tool-project-${install.id}`}
+          className="sa-field-control"
+          value={projectId ?? ''}
+          onChange={(e) => setChosenProjectId(e.target.value ? Number(e.target.value) : null)}
+        >
+          {(projects.data ?? []).map((project) => (
+            <option key={project.id} value={project.id}>{project.name}</option>
+          ))}
+        </select>
+        <label className="sa-field-label" htmlFor={`tool-input-${install.id}`}>Kirish (JSON)</label>
+        <textarea
+          id={`tool-input-${install.id}`}
+          className="sa-field-control font-mono"
+          rows={3}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <div className="panel-row">
+          <button type="submit" className="button-primary panel-button-sm" disabled={busy}>
+            Ishga tushirish
+          </button>
+          {active && sandboxId !== null ? (
+            <button type="button" className="button-secondary panel-button-sm" disabled={busy} onClick={() => void stop()}>
+              To&apos;xtatish
+            </button>
+          ) : null}
+        </div>
       </form>
+      {sandbox ? (
+        <div className="panel-stack">
+          <div className="panel-row">
+            <strong>Sandbox #{sandbox.id}</strong>
+            <Badge value={sandbox.status} />
+          </div>
+          {sandbox.status === 'running' ? <p className="panel-muted">Tool bajarilmoqda; natija avtomatik yangilanadi.</p> : null}
+          {sandbox.status === 'failed' || sandbox.status === 'timed_out' ? <p>Tool muvaffaqiyatsiz yakunlandi.</p> : null}
+          {sandbox.stdout ? <pre className="sandbox-stdout">{sandbox.stdout}</pre> : null}
+          {sandbox.stderr ? <pre className="sandbox-stderr">{sandbox.stderr}</pre> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -114,7 +420,15 @@ function InstallRow({ install: i, onChange }: { install: Install; onChange: () =
           </form>
         </details>
       ) : null}
-      {i.kind === 'integration' && i.status === 'enabled' ? <IntegrationControls install={i} /> : null}
+      {i.kind === 'integration' && i.status !== 'suspended' ? (
+        <div className="panel-stack">
+          <IntegrationControls install={i} />
+          <p className="panel-muted">
+            <Link href="/integrations">Manage all integrations</Link>
+          </p>
+        </div>
+      ) : null}
+      {i.kind === 'tool' && i.status === 'enabled' ? <ToolInvokeControls install={i} /> : null}
     </div>
   );
 }
@@ -156,7 +470,8 @@ export function DeveloperMarketplace(): ReactElement {
         <ErrorNote message={error} />
         <ListingDetailView listing={view.listing} onBack={() => go({ kind: 'browse' })}
           onPublisher={(slug) => go({ kind: 'publisher', slug })}
-          onChange={() => { void refresh(); void openListing(() => getListingBySlug(requestAuthenticated, view.listing.slug)); }} />
+          onChange={() => { void refresh(); void openListing(() => getListingBySlug(requestAuthenticated, view.listing.slug)); }}
+          onInstalled={() => { void refresh(); go({ kind: 'browse' }); }} />
       </div>
     );
   }
@@ -206,7 +521,7 @@ export function DeveloperMarketplace(): ReactElement {
             </p>
             <button type="button" className="button-secondary panel-button-sm" disabled={busy}
               onClick={() => { void openListing(() => getListing(requestAuthenticated, l.id)); }}>
-              View details
+              Review &amp; install
             </button>
           </div>
         ))}

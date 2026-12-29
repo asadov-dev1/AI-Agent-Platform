@@ -35,7 +35,9 @@ while [ $# -gt 0 ]; do case "$1" in
 PY="${DEPLOY_PYTHON:-$( [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3 )}"
 STATE="${DEPLOY_STATE_DIR:-./.deploy}"; TS=$(date -u +%Y%m%dT%H%M%SZ)
 DC=(docker compose --env-file "$ENV_FILE" $COMPOSE_ARGS)
-ROLLOUT_ORDER=(api worker worker-jobs worker-control worker-billing beat sandbox-worker)
+# docker-socket-proxy is started before sandbox-worker because the rollout
+# uses --no-deps, so Compose will not bring the proxy up on demand.
+ROLLOUT_ORDER=(api worker worker-jobs worker-control worker-billing beat docker-socket-proxy sandbox-worker)
 DONE=()
 say() { echo "[deploy $(date -u +%H:%M:%S)] $*"; }
 run() { say "+ $*"; [ "$DRY" = 1 ] || "$@"; }
@@ -99,9 +101,12 @@ run "${DC[@]}" run --rm migrate
 
 # 6. rollout
 trap 'rc=$?; if [ $rc -ne 0 ] && [ "$DRY" = 0 ]; then rollback; fi' EXIT
+SERVICES="$("${DC[@]}" config --services)"
 for svc in "${ROLLOUT_ORDER[@]}"; do
   if [ "$DRY" = 1 ]; then say "(dry-run) would roll $svc and wait until healthy"; continue; fi
-  "${DC[@]}" config --services | grep -qx "$svc" || continue
+  # Capture once: piping into `grep -q` can SIGPIPE docker compose under
+  # `set -o pipefail`, making an existing service look absent.
+  grep -qx "$svc" <<< "$SERVICES" || continue
   [ -f "$STATE/prev-$TS-$svc" ] || { say "$svc not running before; starting without rollback target"; }
   DONE+=("$svc")
   say "rolling $svc"

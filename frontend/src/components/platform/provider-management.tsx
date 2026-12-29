@@ -36,17 +36,25 @@ function price(value: string | null): string {
 export function ProviderManagement(): ReactElement {
   const { requestAuthenticated } = useAuth();
   const overview = useLoader((r) => getProviderOverview(r), [], 30_000);
+  const candidate = overview.data as unknown;
+  const data = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+    && Array.isArray((candidate as ProviderOverview).providers)
+    && Array.isArray((candidate as ProviderOverview).models)
+    && (candidate as ProviderOverview).preferences
+    && typeof (candidate as ProviderOverview).preferences === 'object'
+    ? (candidate as ProviderOverview)
+    : null;
   return (
     <>
       <ErrorNote message={overview.error} />
-      {overview.loading && !overview.data ? <Card title="AI providers"><Loading /></Card> : null}
-      {overview.data ? (
+      {overview.loading && !data ? <Card title="AI providers"><Loading /></Card> : null}
+      {data ? (
         <>
-          <ProviderStatusCard data={overview.data} onRefresh={() => void overview.reload()} />
+          <ProviderStatusCard data={data} onRefresh={() => void overview.reload()} />
           {/* Remounts (re-reads the stored values) whenever they change. */}
           <PreferencesCard
-            key={JSON.stringify([overview.data.preferences.default_model, overview.data.preferences.fallback_models])}
-            data={overview.data}
+            key={JSON.stringify([data.preferences.default_model, data.preferences.fallback_models])}
+            data={data}
             save={async (body) => { await updateModelPreferences(requestAuthenticated, body); await overview.reload(); }}
           />
         </>

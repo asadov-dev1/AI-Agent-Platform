@@ -17,6 +17,7 @@ _RDIP=$(docker inspect ai-agent-platform-redis-1 --format '{{range .NetworkSetti
 _PGUSER=$(grep '^POSTGRES_USER=' "$_ROOT/.env" | cut -d= -f2-)
 _PW=$(grep '^POSTGRES_PASSWORD=' "$_ROOT/.env" | cut -d= -f2-)
 _PWQ=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$_PW")
+export ENVIRONMENT=development
 export DATABASE_URL="postgresql+asyncpg://${_PGUSER}:${_PWQ}@${_PGIP}:5432/aiagent_test"
 export REDIS_URL="redis://${_RDIP}:6379/14"
 export CELERY_BROKER_URL="redis://${_RDIP}:6379/15"

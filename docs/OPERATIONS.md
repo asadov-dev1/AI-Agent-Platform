@@ -132,6 +132,12 @@ BACKUP_KEY_FILE=... scripts/restore.sh files    /backups/aiagent_<ts> /new/empty
 * Restore never overwrites: `database` refuses an existing name, `files` refuses a non-empty directory.
 * Step-by-step backup / restore / migration-rollback procedure, with tested vs untested steps and the
   per-migration downgrade risks: `docs/DATABASE_RECOVERY_RUNBOOK.md`.
+* **Live state (2026-12-29, development host):** key at `/home/ali/.config/aiagent/backup.key` (mode 600,
+  `key_id` `4070f16c90fc3b49`), encrypted sets in `/home/ali/aiagent-backups` (outside the build context,
+  mounted read-only at `/var/lib/ai-agent/backups`), nightly cron at 03:15, pre-deploy backup enabled.
+  `restore.sh verify` restored the live set to a scratch DB (113 tables, 79 users) and `restore.sh files`
+  verified extraction into a temp dir. Offline copies of the key remain an owner action
+  (`docs/BACKUP_KEY_LIFECYCLE.md`). Old unencrypted dumps were shredded.
 * **Disaster recovery runbook** (manual cut-over by design): (1) stop API/workers/beat; (2) `restore.sh database`
   into a new name; (3) check `alembic_version` matches the release you will run; (4) point `DATABASE_URL`
   at the new database; (5) `restore.sh files` into a fresh volume and mount it; (6) start Postgres-dependent
@@ -141,20 +147,29 @@ BACKUP_KEY_FILE=... scripts/restore.sh files    /backups/aiagent_<ts> /new/empty
 
 ## 8. CI/CD
 
-`.github/workflows/ci.yml`: lint (syntax class), shell parse, **migration safety gate**, migrations
-apply/`alembic check`/downgrade/upgrade, tests, **dependency vulnerability report** (fails on high+),
-frontend type/lint/test/build/audit, **gitleaks**, image build + **Trivy** (fixable HIGH/CRITICAL fails).
-`security.yml`: CodeQL, dependency-review (PRs), weekly full dependency report. `dependabot.yml`: pip, npm,
-Docker, Actions. `release.yml`: a `vX.Y.Z` tag re-runs CI, builds the image with provenance + SBOM,
-scans it, attests it; **deploy is a separate manual `workflow_dispatch` job** bound to a GitHub Environment
-(required reviewers) and gated by the repository variable `DEPLOY_ENABLED=true`. Tagging never deploys.
+`.github/workflows/ci.yml`: lint (syntax class), class-shadowing guard, shell parse, **migration safety
+gate**, migrations apply/`alembic check`/downgrade/upgrade, tests, **dependency vulnerability report**
+(fails on high+), frontend type/lint/test/build/audit, client tests, **gitleaks**, image build + **Trivy**
+(fixable HIGH/CRITICAL fails), plus client package jobs: Android debug APK, unsigned Windows NSIS installer,
+unsigned macOS dmg and iOS simulator build. These package jobs produce unsigned/simulator artifacts only;
+store-ready signing, notarisation and store submission need external credentials. `security.yml`: CodeQL,
+dependency-review (PRs), weekly full dependency report. `dependabot.yml`: pip, npm, Docker, Actions.
+`release.yml`: a `vX.Y.Z` tag re-runs CI, builds the image with provenance + SBOM, scans it, attests it;
+**deploy is a separate manual `workflow_dispatch` job** bound to a GitHub Environment (required reviewers)
+and gated by the repository variable `DEPLOY_ENABLED=true`. Tagging never deploys. Hosted deployment
+secrets (`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`, `DEPLOY_PATH`) are not set
+on this host; the live rollout was performed locally with `scripts/deploy.sh`.
 
 ## 9. Deployment safety
 
 `scripts/validate_env.py --env-file F --environment production` (reuses the application's own startup
 validators, never prints values) → `scripts/deploy.sh` (validate → snapshot rollback images → optional
-verified backup → build → migrate → API (`/ready`) → workers (healthy) → beat → sandbox-worker → verify
-alembic head; **automatic rollback** of touched services on any failure; `--dry-run` shows the plan).
+verified backup → build → migrate → API (`/ready`) → workers (healthy) → beat → docker-socket-proxy →
+sandbox-worker → verify alembic head; **automatic rollback** of touched services on any failure;
+`--dry-run` shows the plan). The proxy precedes sandbox-worker because rollout uses `--no-deps`. The
+service list is captured once before the loop so `grep -q` cannot SIGPIPE under `pipefail` and silently
+skip a service. Live rollout from this tree succeeded with the production overlay (API loopback
+`127.0.0.1:8001`, 2 workers, beat, proxy, sandbox-worker, PostgreSQL/Redis production settings).
 Staging = the same script with `--environment staging --env-file .env.staging` and its own compose project
 (`COMPOSE_PROJECT_NAME`) and ports (see `DEPLOYMENT.md` §2); the validator forbids live Stripe keys in staging.
 
@@ -195,11 +210,27 @@ per-user plan limits: sandbox create (API + code exec), file upload (project's o
 Measurement matches what `org_usage` displays (consolidated across current members), so the number on the
 billing page is the number enforced.
 
-## Prerequisites to go live (not done by the repository)
+## Prerequisites to go live (state checked 2026-12-29)
 
-1. Apply migration `c2a4e6f8b1d3` (`docker compose run --rm migrate`) -- adds 3 tables, nothing altered.
-2. Set `METRICS_TOKEN`, `ALERT_WEBHOOK_URL`/`SECRET`, `BACKUP_STATUS_FILE`; run Prometheus/Grafana/Alertmanager.
-3. Generate the backup key, schedule `scripts/backup.sh`, perform one `restore.sh verify`.
-4. In GitHub: `production`/`staging` Environments with required reviewers, `DEPLOY_ENABLED`, deploy secrets, enable Dependabot/CodeQL.
-5. `CREATE EXTENSION pg_stat_statements;` (prod overlay already preloads it; requires a Postgres restart once).
+Done on the development host:
+1. Live database is migrated to the current head `d7f9b1c3e5a8` (single head verified).
+2. `METRICS_TOKEN` is set (`/metrics` 401 without token, 200 with it); `BACKUP_STATUS_FILE` is set and the
+   status file is mounted read-only into API/worker. `ALERT_WEBHOOK_URL`/`ALERT_WEBHOOK_SECRET` are still
+   unset, so alerts only log/store locally.
+3. Backup key generated, nightly cron installed, encrypted backup verified and restore-verified; old
+   unencrypted dumps retired. Offline key copies still need a human.
+4. `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;` applied on the live database after the prod
+   overlay preload (`pg_stat_statements` extension present and queryable).
+
+Still external/manual:
+1. In GitHub: push this repo, configure `production`/`staging` Environments with required reviewers,
+   `DEPLOY_ENABLED`, and deploy host/SSH secrets; the public repo was empty before the 2026-12-29 push.
+2. Live Stripe credentials (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`): `BILLING_PROVIDER=disabled` on
+   this host; manual billing works, hosted checkout cannot be enabled/tested.
+3. Alert webhook URL + >=24-char secret and Prometheus/Grafana/Alertmanager deployment if external
+   alert delivery/dashboards are required.
+4. Public HTTPS origin/reverse proxy and frontend production build (`NEXT_PUBLIC_API_URL`) for a public
+   deployment; current live API is loopback-only on `127.0.0.1:8001`.
+5. Signed/store-published client builds: Android keystore, Apple certificates/profiles/notarisation,
+   Windows code-signing certificate. CI produces unsigned debug APK / NSIS / dmg / simulator artifacts only.
 6. To use queue isolation: add `docker-compose.scale.yml`, set `SCALE_OVERLAY=1`.

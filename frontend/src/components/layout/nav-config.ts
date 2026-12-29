@@ -37,6 +37,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: '/agents', label: 'Agents' },
       { href: '/workflows', label: 'Workflows' },
+      { href: '/approvals', label: 'Approvals' },
       { href: '/goals', label: 'Goals' },
       { href: '/proactive', label: 'Proactive' },
       { href: '/control-center', label: 'Control center' },
@@ -51,6 +52,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: '/workspaces', label: 'Workspaces & projects' },
       { href: '/organizations', label: 'Organizations' },
       { href: '/marketplace', label: 'Marketplace' },
+      { href: '/integrations', label: 'Integrations' },
       { href: '/notifications', label: 'Notifications', badge: 'unread' },
       { href: '/devices', label: 'Devices' },
       { href: '/extension', label: 'Browser extension' },

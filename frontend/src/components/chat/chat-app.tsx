@@ -13,17 +13,17 @@ import { listMessages, sendMessage } from '@/lib/api/messages';
 import { subscribeToMessageStream } from '@/lib/sse/message-stream';
 import { mergeStreamingReplies, type StreamingReply } from '@/lib/sse/reply-stream';
 import { useChatCatalogs } from '@/lib/use-chat-catalogs';
-import { createSandbox, listSandboxes, getSandboxEvents, terminateSandbox } from '@/lib/api/sandbox';
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
 import { MessageItemComponent } from '@/components/chat/message-item';
 import { ExecutionTimeline } from '@/components/chat/execution-timeline';
+import { SandboxPanel } from '@/components/chat/sandbox-panel';
 import { cancelExecution, decideApproval, listFiles, uploadFile } from '@/lib/api/platform';
 import { getMediaCapabilities, synthesizeSpeech, transcribeClip, type MediaCapabilities } from '@/lib/api/media';
 import { useSpeechPlayback, useVoiceRecorder } from '@/components/chat/use-voice';
 import { MediaPrivacy, MediaTools } from '@/components/chat/media-tools';
 import type { FileItem } from '@/types/platform';
 import { listExecutionEvents } from '@/lib/api/executions';
-import type { ConversationItem, MessageItem, ExecutionEventItem, ProjectItem, SandboxItem, SandboxEventItem } from '@/types/api';
+import type { ConversationItem, MessageItem, ExecutionEventItem, ProjectItem } from '@/types/api';
 
 const PROVIDER_LABELS: Record<string, string> = { openrouter: 'OpenRouter', groq: 'Groq' };
 
@@ -98,19 +98,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [hasMoreConversations, setHasMoreConversations] = useState(true);
   const { models, agents, isLoading: isLoadingCatalogs } = useChatCatalogs();
-
-  // Sandbox execution state
-  const [sandboxes, setSandboxes] = useState<SandboxItem[]>([]);
-  const [activeSandboxId, setActiveSandboxId] = useState<number | null>(null);
-  const [sandboxEvents, setSandboxEvents] = useState<SandboxEventItem[]>([]);
-  const [sandboxError, setSandboxError] = useState<string | null>(null);
-  const [isExecutingSandbox, setIsExecutingSandbox] = useState(false);
-  const [sandboxCommand, setSandboxCommand] = useState('');
-  const [sandboxRuntime, setSandboxRuntime] = useState<'python' | 'node'>('python');
   const [showSandboxPanel, setShowSandboxPanel] = useState(false);
-  const [sandboxFiles, setSandboxFiles] = useState<Record<string, string>>({});
-  const [sandboxEnvironment, setSandboxEnvironment] = useState<Record<string, string>>({});
-
 
   // Files of the selected project that can be attached to a message.
   useEffect(() => {
@@ -190,7 +178,12 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
   const agentSelect = <select value={preferredAgentId} onChange={e => setPreferredAgentId(e.target.value)} className="composer-select" aria-label="Preferred agent" disabled={isLoadingCatalogs} aria-busy={isLoadingCatalogs}><option value="">{isLoadingCatalogs ? 'Loading agents…' : activeProject?.default_agent_id ? `Project default (${getAgentDisplayName(activeProject.default_agent_id)})` : 'Any agent'}</option>{agents.map(a => <option key={a.agent_id} value={a.agent_id}>{a.display_name}</option>)}</select>;
 
 
-  const scrollToBottom = useCallback(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, []);
+  const scrollToBottom = useCallback(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; setShowScrollButton(false); }, []);
+  const onMessageScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setShowScrollButton(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
+  }, []);
 
   const loadConversations = useCallback(async (reset = false) => {
     if (!isAuthenticated) return;
@@ -239,11 +232,17 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     const apply = (conv: ConversationItem) => {
       if (cancelled) return;
       activeConversationProjectRef.current = conv.project_id;
-      if (conv.project_id !== null) setSelectedProjectId(conv.project_id);
+      if (conv.project_id != null) setSelectedProjectId?.(conv.project_id);
     };
     const known = conversations.find((c) => c.id === activeConversationId);
     if (known) apply(known);
-    else void getConversation(requestAuthenticated, activeConversationId).then(apply).catch(() => { /* messages load reports errors */ });
+    else {
+      try {
+        void getConversation(requestAuthenticated, activeConversationId).then(apply).catch(() => { /* messages load reports errors */ });
+      } catch {
+        // Conversation metadata is optional; the message list reports load errors.
+      }
+    }
     return () => { cancelled = true; };
   // Runs per opened conversation only.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -392,32 +391,6 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     try { const conv = await createConversation(requestAuthenticated, { title: null, projectId: selectedProjectId }); setConversations(c => mergeConversationList(c, [conv])); setActiveConversationId(conv.id); router.push(`/chat/${conv.id}`); } catch (e) { setConversationError(e instanceof Error ? e.message : 'Could not create conversation.'); }
   }, [isAuthenticated, requestAuthenticated, router, selectedProjectId]);
 
-  const loadSandboxes = useCallback(async () => {
-    if (!selectedProjectId) return;
-    try { const data = await listSandboxes(requestAuthenticated, { projectId: selectedProjectId, limit: 20 }); setSandboxes(data); }
-    catch (error) { console.error('Failed to load sandboxes:', error); }
-  }, [requestAuthenticated, selectedProjectId]);
-
-  const executeSandbox = useCallback(async () => {
-    if (!isAuthenticated || !selectedProjectId || !sandboxCommand.trim()) return;
-    setIsExecutingSandbox(true); setSandboxError(null);
-    try {
-      const sandbox = await createSandbox(requestAuthenticated, { runtime: sandboxRuntime, command: sandboxCommand.trim(), files: sandboxFiles, environment: sandboxEnvironment, conversationId: activeConversationId, timeoutSeconds: 30, maxOutputBytes: 1024 * 1024 }, selectedProjectId);
-      setSandboxes(c => [sandbox, ...c]); setActiveSandboxId(sandbox.id); setShowSandboxPanel(false); setSandboxCommand(''); setSandboxFiles({}); setSandboxEnvironment({});
-    } catch (error) { setSandboxError(error instanceof Error ? error.message : 'Could not execute sandbox.'); }
-    finally { setIsExecutingSandbox(false); }
-  }, [isAuthenticated, requestAuthenticated, selectedProjectId, sandboxRuntime, sandboxCommand, sandboxFiles, sandboxEnvironment, activeConversationId]);
-
-  const loadSandboxEvents = useCallback(async (sandboxId: number) => {
-    try { const events = await getSandboxEvents(requestAuthenticated, sandboxId, { afterSequence: 0, limit: 100 }); setSandboxEvents(events); } catch (error) { console.error('Failed to load sandbox events:', error); }
-  }, [requestAuthenticated]);
-
-  const handleSandboxSelect = useCallback((sandboxId: number) => { setActiveSandboxId(sandboxId); loadSandboxEvents(sandboxId); }, [loadSandboxEvents]);
-
-  const handleTerminateSandbox = useCallback(async (sandboxId: number) => {
-    try { const t = await terminateSandbox(requestAuthenticated, sandboxId); setSandboxes(c => c.map(s => s.id === sandboxId ? t : s)); if (activeSandboxId === sandboxId) { setActiveSandboxId(null); setSandboxEvents([]); } } catch (error) { setSandboxError(error instanceof Error ? error.message : 'Could not terminate sandbox.'); }
-  }, [requestAuthenticated, activeSandboxId]);
-
   const handleSend = useCallback(async (override?: string) => {
     if (!isAuthenticated || !activeConversationId) return;
     const trimmed = (override ?? draft).trim(); if (!trimmed) return;
@@ -522,6 +495,11 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
     finally { setConversationActionBusy(null); }
   };
 
+  const activeExecutionEvents = activeExecutionId === null
+    ? []
+    : executionEvents.filter((event) => event.execution_id === activeExecutionId);
+  const executionRunning = activeExecutionId !== null
+    && !activeExecutionEvents.some((event) => ['execution_completed', 'execution_failed', 'execution_cancelled'].includes(event.event_type));
   const visibleConversation = conversations.find(c => c.id === activeConversationId) ?? null;
   const filterText = conversationFilter.trim().toLowerCase();
   const shownConversations = filterText
@@ -635,9 +613,17 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
             </button>
           </div>
 
+          {showSandboxPanel ? (
+            <SandboxPanel
+              isOpen={showSandboxPanel}
+              conversationId={activeConversationId}
+              onClose={() => setShowSandboxPanel(false)}
+            />
+          ) : null}
+
           {activeExecutionId && executionEvents.length > 0 && (
             <ExecutionTimeline
-              events={executionEvents.filter(e => e.execution_id === activeExecutionId)}
+              events={activeExecutionEvents}
               getModelDisplayName={getModelDisplayName}
               getAgentDisplayName={getAgentDisplayName}
               onDecideApproval={(id, decision) => void handleApproval(id, decision)}
@@ -646,7 +632,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
           )}
 
           <div className="flex min-h-0 flex-1 flex-col">
-            <div ref={scrollRef} className="message-scroll">
+            <div ref={scrollRef} className="message-scroll" onScroll={onMessageScroll}>
               <div className="message-content space-y-4" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages">
                 {isLoadingMessages ? (
                   <div className="loading-state">Loading messages…</div>
@@ -732,7 +718,7 @@ export function ChatApp({ initialConversationId }: { initialConversationId?: num
                     <span className="composer-hint-keys">Enter to send · Shift+Enter for a new line · </span>
                     <span aria-label={`${draft.length} of 8000 characters`}>{draft.length}/8000</span>
                   </span>
-                  {activeExecutionId ? (
+                  {executionRunning ? (
                     <button type="button" onClick={() => void handleCancel()} className="button-secondary send-button">Stop</button>
                   ) : null}
                   <button type="submit" disabled={isSending || !draft.trim() || !activeConversationId} className="button-primary send-button">

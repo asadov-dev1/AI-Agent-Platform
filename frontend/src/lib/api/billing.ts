@@ -130,7 +130,10 @@ export interface BillingEventRow {
   id: number; provider: string; provider_event_id: string; event_type: string; status: string; attempts: number;
   last_error: string | null; received_at: string; processed_at: string | null;
 }
-export interface Adjustment { id: number; payment_id: number | null; kind: string; amount_cents: number; currency: string; reason: string; status: string; created_at: string }
+export interface Adjustment {
+  id: number; payment_id: number | null; kind: string; amount_cents: number; currency: string; reason: string;
+  status: string; actor_user_id?: number | null; created_at: string;
+}
 export interface PlanUpdate {
   name?: string; description?: string; price_cents_month?: number; price_cents_year?: number; min_seats?: number;
   max_seats?: number; trial_days?: number; self_serve?: boolean; is_active?: boolean;
@@ -142,7 +145,13 @@ export const adminUpdatePlan = (r: Req, id: number, body: PlanUpdate) => r<Plan>
 export const adminAccounts = (r: Req) => get<AdminAccount[]>(r, `${A}/accounts?limit=100`);
 export const adminPayments = (r: Req, accountId: number) => get<Payment[]>(r, `${A}/accounts/${accountId}/payments`);
 export const adminAdjustments = (r: Req, accountId: number) => get<Adjustment[]>(r, `${A}/accounts/${accountId}/adjustments`);
-export const adminGrant = (r: Req, body: { user_id?: number; organization_id?: number; plan_key: string; interval: Interval; seats?: number; reason: string }) =>
+export const adminCreateAdjustment = (
+  r: Req,
+  accountId: number,
+  body: { kind: 'credit' | 'adjustment'; amount_cents: number; reason: string },
+  key: string,
+) => post<Adjustment>(r, `${A}/accounts/${accountId}/adjustments`, body, { 'Idempotency-Key': key });
+export const adminGrant = (r: Req, body: { user_id?: number; organization_id?: number; plan_key: string; interval: Interval; seats?: number; period_end?: string; reason: string }) =>
   post<{ subscription_id: number }>(r, `${A}/subscriptions`, body);
 export const adminCancel = (r: Req, accountId: number, reason: string, immediately: boolean) =>
   post<{ status: string }>(r, `${A}/accounts/${accountId}/cancel`, { reason, immediately });

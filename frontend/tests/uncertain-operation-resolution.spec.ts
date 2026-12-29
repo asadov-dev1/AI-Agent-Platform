@@ -110,7 +110,7 @@ test('owner resolves an uncertain operation end to end; history, notification an
   await signIn(page, owner.username);
   await page.goto('/notifications');
   await expect(page.getByText(`Check whether '${op.tool_id}' took effect`)).toBeVisible({ timeout: 15000 });
-  await page.getByRole('link', { name: 'Review this action' }).click();
+  await page.getByRole('link', { name: "Bu amalni ko'rib chiqish" }).click();
   await page.waitForURL(`**/operations#op-${op.operation_id}`);
 
   // Details and evidence, without the sealed arguments or the secret.
@@ -192,7 +192,7 @@ test('owner resolves an uncertain operation end to end; history, notification an
   const after = await (await api.get('/api/v1/notifications?limit=50', { headers: auth(owner) })).json();
   expect(after.filter((n: { resource_type: string }) => n.resource_type === 'tool_operation')).toHaveLength(1);
   await page.goto('/notifications');
-  await page.getByRole('link', { name: 'Review this action' }).click();
+  await page.getByRole('link', { name: "Bu amalni ko'rib chiqish" }).click();
   await assertSettled();
 
   // A different user can neither view nor resolve it.

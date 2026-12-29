@@ -51,4 +51,11 @@ Tests: `python -m pytest sdks/python/tests`.
 
 `aiagent code` opens a full-screen coding agent in the current project (streaming answers, diffs and
 approvals, sessions you can resume, undo, git inspection, test/build commands). `aiagent code -p "task"`
-runs one task for scripts. Install, keys, commands and the safety model: `docs/TERMINAL_AGENT.md`.
+runs one task for scripts. It keeps an incremental local project index and per-project knowledge outside
+the repository, detects focused checks (`run_checks`: syntax/tests/lint/types) and records real outcomes,
+supports language-server tools (diagnostics, definitions, references, hover, symbols, rename) when a server
+is installed, offers reviewable patch proposals (`propose_patch` / `apply_proposal`), and loads project
+instructions plus recalled project facts into each task. Update the CLI explicitly with
+`aiagent update --source <path | git URL | package name>`; `--check` reports versions and `--rollback`
+restores the snapshot taken before an update. Install, keys, commands and the safety model:
+`docs/TERMINAL_AGENT.md`.

@@ -73,11 +73,25 @@ never committed or logged.
 * **Offline writes are not supported.** The app shows an offline notice; chat messages and uploads
   need a connection and are not queued. Upload retries cover transient failures while online.
 
+## Build verification and CI (2026-12-29)
+
+* Desktop unit tests: 40/40; mobile unit tests: 3/3; browser extension tests: 21/21.
+* Android debug APK built locally with a user-level Temurin JDK 21 and Android
+  SDK 35 (`clients/mobile/android/app/build/outputs/apk/debug/app-debug.apk`,
+  ~4.7 MB, git-ignored). This is an unsigned debug artifact.
+* Linux `.deb` is built by `scripts/desktop_release_build.sh` from a clean
+  committed revision; AppImage remains unsupported (see above).
+* `.github/workflows/ci.yml` now includes `android-build` (debug APK),
+  `desktop-windows` (unsigned NSIS `.exe`), `desktop-macos` (unsigned `.dmg`) and
+  `ios-simulator-build` (Xcode simulator build with `CODE_SIGNING_ALLOWED=NO`).
+  These jobs produce unsigned/debug/simulator artifacts for verification; they
+  do not sign or publish.
+
 ## Not yet done / needs external input
 
 * Universal Links / Android App Links (`https://` deep links) need a real domain plus
   `assetlinks.json` / `apple-app-site-association`; only the `aiagent://` scheme is configured.
 * Release signing (Android keystore, Apple certificates/profiles, Windows/macOS code signing and
-  notarisation) and store listings.
+  notarisation) and store listings. Store-ready builds cannot be produced on this Linux host.
 * FCM / APNs credentials (above). Native push has been verified against the wire format only, not
   against Google/Apple.

@@ -10,6 +10,8 @@ automatically; a stored model policy (allow-list) still applies.
 Known limit: the public-address check runs when the provider is saved and
 tested; a DNS record changed afterwards is not re-checked on every call.
 """
+from __future__ import annotations
+
 import time
 from urllib.parse import urlsplit
 

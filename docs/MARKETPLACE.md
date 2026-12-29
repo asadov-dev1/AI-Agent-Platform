@@ -60,10 +60,18 @@ verify publishers; every action is in `marketplace_moderation_events`
   (default 900), one transaction per install; missing credentials are
   recorded as unhealthy.
 
+## Paid listings
+Paid and subscription listings use the billing provider checkout
+(`docs/BILLING.md`). A verified webhook records the purchase, grants the
+entitlement, and the listing can then be installed; receipts are available
+to the buyer. Revenue is attributed to the publisher through
+`marketplace_revenue_entries` (gross/fee/net); refunds reverse the entries.
+There is no payout code and no `paid` payout state.
+
 ## Known limits
 * Marketplace tools are invoked explicitly by the user/API; they are not
   yet offered to agents as callable tools.
 * Result retrieval for tool runs reuses the sandbox endpoints (no
   tool-specific result schema).
-* No payments, payouts or usage-based billing; usage events are
-  attribution records only.
+* Payouts to publishers are not implemented; revenue entries are
+  accounting/attribution records only.

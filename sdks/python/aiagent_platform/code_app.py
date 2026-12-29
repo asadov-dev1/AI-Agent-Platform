@@ -30,8 +30,9 @@ Files, commands, git
   /conflicts             find merge conflicts and help resolve them      /review  review uncommitted changes
   !<command>             run in your terminal (interactive)  /run <command>  run and show the output
   /bg [read|kill <id>]   background processes         /cd <dir>  /pwd  /env [NAME=value | -NAME]
-Extensions
+Extensions and tools
   /tools  /mcp  /skills  /commands  /trust (project config)  /reload  /init (create AGENTS.md)
+  /lsp [status | restart <language>]                  language servers for diagnostics/navigation
   /permissions [edits|commands auto|ask | reset]      /theme [dark|light|mono|contrast]
   /help  /exit           custom commands: .aiagent/commands/<name>.md → /<name> [args]
 Keys: Enter send · Alt+Enter / Ctrl+J / trailing "\\" newline · Tab complete (/commands, @files) ·
@@ -54,7 +55,7 @@ class Commands:
                    "/plan", "/checkpoints", "/rewind", "/model", "/models", "/status", "/usage", "/memory", "/remember",
                    "/diff", "/history", "/undo", "/undo!", "/git", "/commit", "/branch", "/conflicts", "/review", "/run",
                    "/bg", "/cd", "/pwd", "/env", "/tools", "/mcp", "/skills", "/commands", "/trust", "/reload", "/init",
-                   "/permissions", "/theme", "/exit"]
+                   "/lsp", "/permissions", "/theme", "/exit"]
         custom = ["/" + n for n in (self.agent.ext.commands() if self.agent.ext is not None else {})]
         return builtin + [c for c in custom if c not in builtin]
 
@@ -284,6 +285,13 @@ class Commands:
                 if ext is None or not ext.mcp:
                     return "No MCP servers configured (mcpServers in code.json or .aiagent/config.json)."
                 return "\n".join(f"{n:<16} {'error: ' + c.error if c.error else str(len(c.tools)) + ' tools'}" for n, c in ext.mcp.items())
+            if cmd == "/lsp":
+                parts = arg.split()
+                if not parts or parts == ["status"]:
+                    return a.lsp().status()
+                if len(parts) == 2 and parts[0] == "restart":
+                    return a.lsp().restart(parts[1])
+                return "Usage: /lsp [status | restart <language>]"
             if cmd == "/skills":
                 sk = a.ext.skills() if a.ext is not None else {}
                 return "\n".join(f"{k.name:<24} {k.description}" for k in sk.values()) or \
@@ -303,6 +311,7 @@ class Commands:
                 from .code_ext import CodeConfig, Extensions
                 if a.ext is not None:
                     a.ext.stop()
+                a.close_lsp()
                 self.cfg = CodeConfig.load(a.ws.root)
                 a.ext = Extensions(a.ws.root, self.cfg)
                 a.ext.start()
@@ -459,6 +468,12 @@ def run(args: Any, client: Any, *, account: str = "") -> int:
     agent = CodingAgent(client, root, model=args.model or cfg.get("model"), approvals=approvals, color=color,
                         stream=not args.no_stream, memory=args.memory or bool(cfg.get("memory")), ext=ext,
                         shell=cfg.get("shell"))
+    if args.output == "json":  # resume warnings/events must stay machine-readable too
+        def json_emit(kind: str, d: dict) -> None:
+            sys.stdout.write(json.dumps({"event": kind, **d}, default=str) + "\n")
+            sys.stdout.flush()
+        agent.emit_fn = json_emit
+        agent.out = lambda _t: None
     for note in ext.notes:
         print(f"note: {note}", file=sys.stderr)
     if sys.stdin.isatty():
@@ -501,6 +516,7 @@ def run(args: Any, client: Any, *, account: str = "") -> int:
                 return run_tui(agent, commands, theme=args.theme or cfg.get("theme") or "dark")
         return repl(agent, commands)
     finally:
+        agent.close()
         agent.ws.shell.shutdown()
         ext.stop()
 

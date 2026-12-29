@@ -1,361 +1,297 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 
-import { listSandboxes, createSandbox, getSandboxEvents, terminateSandbox } from '@/lib/api/sandbox';
 import { useAuth } from '@/components/providers/auth-provider';
 import { useWorkspaceProject } from '@/components/providers/workspace-project-provider';
-import type { SandboxItem, SandboxEventItem, SandboxStatus } from '@/types/api';
+import { ErrorNote, Loading } from '@/components/ui/panel';
+import { createSandbox, getSandboxEvents, listSandboxes, terminateSandbox } from '@/lib/api/sandbox';
+import type { SandboxEventItem, SandboxItem } from '@/types/api';
 
 interface SandboxPanelProps {
-  // `isOpen` controls early return; panel returns null when closed.
-  // Linter misses this control-flow usage, but it is intentional.
   isOpen: boolean;
+  conversationId?: number | null;
   onClose: () => void;
   onSandboxCreated?: (sandboxId: number) => void;
 }
 
+const DEFAULT_TIMEOUT_SECONDS = 30;
+const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
+
+function parseJsonObject(raw: string, label: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw || '{}');
+  } catch {
+    throw new Error(`${label} noto'g'ri JSON.`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label} JSON obyekt bo'lishi kerak.`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function parseFiles(raw: string): Record<string, string> {
+  const parsed = parseJsonObject(raw, 'Fayllar');
+  const files: Record<string, string> = {};
+  for (const [path, value] of Object.entries(parsed)) {
+    if (
+      path.trim() === '' ||
+      path.startsWith('/') ||
+      path.includes('\\') ||
+      path.split('/').some((part) => part === '..' || part === '' || part === '.')
+    ) {
+      throw new Error(`Fayl yo'li noto'g'ri: ${path}`);
+    }
+    if (typeof value !== 'string') {
+      throw new Error(`Fayl mazmuni matn bo'lishi kerak: ${path}`);
+    }
+    files[path] = value;
+  }
+  return files;
+}
+
+function parseEnvironment(raw: string): Record<string, string> {
+  const parsed = parseJsonObject(raw, 'Muhit');
+  const environment: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`Muhit o'zgaruvchisi nomi noto'g'ri: ${key}`);
+    }
+    if (typeof value !== 'string') {
+      throw new Error(`Muhit qiymati matn bo'lishi kerak: ${key}`);
+    }
+    environment[key] = value;
+  }
+  return environment;
+}
+
 export function SandboxPanel({
-  // $FlowFixMe $eslint-disable no-unused-vars: isOpen controls early return; panel returns null when closed
   isOpen,
+  conversationId = null,
   onClose,
   onSandboxCreated,
-}: SandboxPanelProps): React.ReactNode {
+}: SandboxPanelProps): ReactElement | null {
   const { isAuthenticated, requestAuthenticated } = useAuth();
   const { selectedProjectId } = useWorkspaceProject();
 
-  // State declarations - called unconditionally at top level
   const [sandboxes, setSandboxes] = useState<SandboxItem[]>([]);
   const [activeSandboxId, setActiveSandboxId] = useState<number | null>(null);
-  const [activeSandbox] = useState(() => sandboxes.find(s => s.id === activeSandboxId));
-  const [sandboxEvents, setSandboxEvents] = useState<SandboxEventItem[]>([]);
-  const [sandboxError, setSandboxError] = useState<string | null>(null);
-  const [isExecuting, setIsExecuting] = useState(false);
-  const [isTerminating, setIsTerminating] = useState(false);
-  const [sandboxCommand, setSandboxCommand] = useState('');
-  const [sandboxRuntime, setSandboxRuntime] = useState<'python' | 'node'>('python');
-  const [sandboxFiles, setSandboxFiles] = useState<Record<string, string>>({});
-  const [sandboxEnvironment, setSandboxEnvironment] = useState<Record<string, string>>({});
-  const [sandboxTimeout, setSandboxTimeout] = useState<number>(30);
-  const [sandboxMaxOutput, setSandboxMaxOutput] = useState<number>(1024 * 1024);
+  const [events, setEvents] = useState<SandboxEventItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [command, setCommand] = useState('');
+  const [filesText, setFilesText] = useState('{}');
+  const [environmentText, setEnvironmentText] = useState('{}');
 
-  // Refs for effect safety
-  const mountedRef = useRef(true);
-
-  // Initial sandbox load handled directly in useEffect below
-  // (API call + setState in useEffect is a standard React pattern for
-  // initializing state from async data; the mountedRef guard prevents
-  // setState on unmounted components, avoiding cascading renders.)
-
-  const executeSandbox = useCallback(async () => {
-    if (!isAuthenticated || !selectedProjectId || !sandboxCommand.trim()) return;
-    setIsExecuting(true); setSandboxError(null);
+  const loadSandboxes = useCallback(async () => {
+    if (!isOpen || !isAuthenticated || !selectedProjectId) return;
+    setLoading(true);
+    setError(null);
     try {
-      const payload = {
-        runtime: sandboxRuntime,
-        command: sandboxCommand.trim(),
-        files: sandboxFiles,
-        environment: sandboxEnvironment,
-        conversationId: null,
-        timeoutSeconds: sandboxTimeout,
-        maxOutputBytes: sandboxMaxOutput,
-      };
-      const sandbox = await createSandbox(requestAuthenticated, payload, selectedProjectId);
-      setSandboxes(c => [sandbox, ...c]);
-      setActiveSandboxId(sandbox.id);
-      setSandboxCommand('');
-      setSandboxFiles({});
-      setSandboxEnvironment({});
-      onSandboxCreated?.(sandbox.id);
-    } catch (error) {
-      if (mountedRef.current) {
-        setSandboxError(error instanceof Error ? error.message : 'Could not execute sandbox.');
-      }
+      const rows = await listSandboxes(requestAuthenticated, { projectId: selectedProjectId, limit: 50 });
+      setSandboxes(rows);
+      setActiveSandboxId((current) => {
+        if (current !== null && rows.some((s) => s.id === current)) return current;
+        return rows.length > 0 ? rows[0].id : null;
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Sandboxlarni yuklab bo\'lmadi.');
     } finally {
-      setIsExecuting(false);
+      setLoading(false);
     }
-  }, [isAuthenticated, selectedProjectId, sandboxCommand, sandboxRuntime, sandboxFiles, sandboxEnvironment, sandboxTimeout, sandboxMaxOutput, requestAuthenticated, onSandboxCreated]);
-
-  const loadSandboxEvents = useCallback(async (sandboxId: number) => {
-    if (!isAuthenticated) return;
-    try {
-      const events = await getSandboxEvents(requestAuthenticated, sandboxId, { afterSequence: 0, limit: 100 });
-      setSandboxEvents(events);
-    } catch (error) {
-      console.error('Failed to load sandbox events:', error);
-    }
-  }, [isAuthenticated, requestAuthenticated]);
-
-  const handleSandboxSelect = useCallback((sandboxId: number) => {
-    setActiveSandboxId(sandboxId);
-    loadSandboxEvents(sandboxId);
-  }, [loadSandboxEvents]);
-
-  const handleTerminateSandbox = useCallback(async (sandboxId: number) => {
-    if (!isAuthenticated || activeSandboxId !== sandboxId) return;
-    setIsTerminating(true); setSandboxError(null);
-    try {
-      const terminated = await terminateSandbox(requestAuthenticated, sandboxId);
-      setSandboxes(c => c.map(s => s.id === sandboxId ? terminated : s));
-      if (activeSandboxId === sandboxId) {
-        setActiveSandboxId(null);
-        setSandboxEvents([]);
-      }
-    } catch (error) {
-      if (mountedRef.current) {
-        setSandboxError(error instanceof Error ? error.message : 'Could not terminate sandbox.');
-      }
-    } finally {
-      setIsTerminating(false);
-    }
-  }, [isAuthenticated, activeSandboxId, requestAuthenticated]);
+  }, [isOpen, isAuthenticated, selectedProjectId, requestAuthenticated]);
 
   useEffect(() => {
-    mountedRef.current = true;
-    if (isAuthenticated && selectedProjectId) {
-      ;(async () => {
-        try {
-          const data = await listSandboxes(requestAuthenticated, { projectId: selectedProjectId, limit: 50 });
-          setSandboxes(data);
-        } catch (error) {
-          if (mountedRef.current) {
-            setSandboxError(error instanceof Error ? error.message : 'Could not load sandboxes.');
-          }
-        }
-      })();
-    }
-    return () => {
-      mountedRef.current = false;
-    };
-  }, [isAuthenticated, selectedProjectId, requestAuthenticated]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadSandboxes();
+  }, [loadSandboxes]);
 
-  const statusClass = useCallback((status: SandboxStatus): string => {
-    switch (status) {
-      case 'queued': return 'status-queued';
-      case 'starting': return 'status-starting';
-      case 'running': return 'status-running';
-      case 'completed': return 'status-completed';
-      case 'failed': return 'status-failed';
-      case 'timed_out': return 'status-timed-out';
-      case 'terminated': return 'status-terminated';
-      default: return '';
-    }
-  }, []);
+  const activeSandbox = sandboxes.find((s) => s.id === activeSandboxId) ?? null;
 
-  const statusLabel = useCallback((status: SandboxStatus): string => {
-    switch (status) {
-      case 'queued': return 'Queued';
-      case 'starting': return 'Starting';
-      case 'running': return 'Running';
-      case 'completed': return 'Succeeded';
-      case 'failed': return 'Failed';
-      case 'timed_out': return 'Timed out';
-      case 'terminated': return 'Terminated';
-      default: return status;
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || activeSandboxId === null) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setEvents([]);
+      return;
     }
-  }, []);
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await getSandboxEvents(requestAuthenticated, activeSandboxId, { afterSequence: 0, limit: 100 });
+        if (!cancelled) setEvents(rows);
+      } catch {
+        if (!cancelled) setEvents([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isOpen, isAuthenticated, activeSandboxId, requestAuthenticated]);
 
-  if (!isAuthenticated) {
-    return (
-      <div className="sandbox-panel" aria-label="Sandbox execution">
-        <p className="text-center text-muted">Log in to execute sandboxes.</p>
-      </div>
-    );
-  }
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+    if (!selectedProjectId) {
+      setError('Avval loyiha tanlang.');
+      return;
+    }
+    if (!command.trim()) {
+      setError('Buyruq bo\'sh bo\'lmasligi kerak.');
+      return;
+    }
+    let files: Record<string, string>;
+    let environment: Record<string, string>;
+    try {
+      files = parseFiles(filesText);
+      environment = parseEnvironment(environmentText);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Kiritilgan ma\'lumot noto\'g\'ri.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await createSandbox(requestAuthenticated, {
+        runtime: 'python',
+        command: command.trim(),
+        files,
+        environment,
+        conversationId,
+        timeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
+        maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES,
+      }, selectedProjectId);
+      setSandboxes((current) => [created, ...current]);
+      setActiveSandboxId(created.id);
+      setNotice(`Sandbox #${created.id} navbatga qo'yildi.`);
+      setCommand('');
+      setFilesText('{}');
+      setEnvironmentText('{}');
+      onSandboxCreated?.(created.id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Sandbox ishga tushmadi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const terminate = async (sandboxId: number) => {
+    setError(null);
+    setNotice(null);
+    if (typeof window !== 'undefined' && !window.confirm(`Sandbox #${sandboxId} to'xtatilsinmi?`)) return;
+    setBusy(true);
+    try {
+      const terminated = await terminateSandbox(requestAuthenticated, sandboxId);
+      setSandboxes((current) => current.map((s) => (s.id === sandboxId ? terminated : s)));
+      setNotice(`Sandbox #${sandboxId} to'xtatildi.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Sandboxni to\'xtatib bo\'lmadi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!isOpen) return null;
 
   return (
-    <div className="sandbox-panel" aria-label="Sandbox execution">
-      {sandboxError && (
-        <div className="sandbox-error">
-          <p>Error: {sandboxError}</p>
-        </div>
-      )}
+    <section className="sandbox-panel" aria-label="Sandbox paneli">
       <div className="sandbox-panel-header">
-        <span className="eyebrow">Sandbox Execution</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="button-quiet"
-          aria-label="Close sandbox panel"
-        >
+        <span className="eyebrow">Sandbox</span>
+        <button type="button" className="button-quiet" aria-label="Sandbox panelini yopish" onClick={onClose}>
           ×
         </button>
       </div>
 
-      <div className="sandbox-form">
-        <div className="field-group">
-          <label className="field-label">Runtime</label>
-          <select className="field-control" value={sandboxRuntime} onChange={(e) => setSandboxRuntime(e.target.value as 'python' | 'node')}>
-            <option value="python">Python</option>
-            <option value="node">Node.js</option>
-          </select>
-        </div>
+      {!isAuthenticated ? (
+        <p className="panel-muted">Sandboxdan foydalanish uchun tizimga kiring.</p>
+      ) : (
+        <>
+          <ErrorNote message={error} />
+          {notice ? <div className="sa-notice" role="status">{notice}</div> : null}
 
-        <div className="field-group">
-          <label className="field-label">Command</label>
-          <textarea
-            rows={4}
-            className="field-control"
-            placeholder="Enter command to execute..."
-            aria-label="Sandbox command"
-            value={sandboxCommand}
-            onChange={(e) => setSandboxCommand(e.target.value)}
-          />
-        </div>
-
-        <div className="field-group">
-          <label className="field-label">Files (optional)</label>
-          <textarea
-            rows={3}
-            className="field-control font-mono text-sm"
-            placeholder='{"filename.py": "print(1+1)"}'
-            aria-label="Sandbox files as JSON"
-            value={JSON.stringify(sandboxFiles)}
-            onChange={(e) => {
-              try {
-                setSandboxFiles(JSON.parse(e.target.value));
-              } catch {
-                setSandboxFiles({});
-              }
-            }}
-          />
-        </div>
-
-        <div className="field-group">
-          <label className="field-label">Environment Variables (optional)</label>
-          <textarea
-            rows={2}
-            className="field-control font-mono text-sm"
-            placeholder='{"VAR_NAME": "value"}'
-            aria-label="Sandbox environment variables as JSON"
-            value={JSON.stringify(sandboxEnvironment)}
-            onChange={(e) => {
-              try {
-                setSandboxEnvironment(JSON.parse(e.target.value));
-              } catch {
-                setSandboxEnvironment({});
-              }
-            }}
-          />
-        </div>
-
-        <div className="field-group">
-          <label className="field-label">Timeout (seconds)</label>
-          <select className="field-control" value={sandboxTimeout} onChange={(e) => setSandboxTimeout(Number(e.target.value))}>
-            <option value={30}>30</option>
-            <option value={60}>60</option>
-            <option value={120}>120</option>
-            <option value={300}>300</option>
-          </select>
-        </div>
-
-        <div className="field-group">
-          <label className="field-label">Max output bytes</label>
-          <select className="field-control" value={sandboxMaxOutput} onChange={(e) => setSandboxMaxOutput(Number(e.target.value))}>
-            <option value={1024}>1 KB</option>
-            <option value={1024 * 10}>10 KB</option>
-            <option value={1024 * 100}>100 KB</option>
-            <option value={1024 * 1024}>1 MB</option>
-            <option value={10 * 1024 * 1024}>10 MB</option>
-          </select>
-        </div>
-
-        <div className="sandbox-form-actions">
-          {isExecuting && <p className="text-muted text-sm">Executing...</p>}
-          {!isExecuting && !isTerminating && (
-            <button type="button" className="button-primary" onClick={executeSandbox} disabled={!sandboxCommand.trim()}>
-              {isTerminating ? 'Terminating…' : 'Execute'}
-            </button>
-          )}
-          <button type="button" className="button-quiet" onClick={onClose} disabled={isExecuting || isTerminating}>
-            Cancel
-          </button>
-        </div>
-      </div>
-
-      {activeSandboxId && (
-        <div className="sandbox-status-panel">
-          <div className="sandbox-status-header">
-            <span>Sandbox #{activeSandboxId}</span>
-            <span className={statusClass(activeSandbox?.status || 'queued')} />
-            <span className="status-label">{statusLabel(activeSandbox?.status || 'queued')}</span>
-          </div>
-
-          {activeSandbox && activeSandbox.status !== 'queued' && (
-            <button
-              type="button"
-              className="button-quiet"
-              onClick={() => handleTerminateSandbox(activeSandboxId)}
-              disabled={!isTerminating ? activeSandbox.status !== 'running' && activeSandbox.status !== 'starting' : true}
-              aria-label="Terminate sandbox"
-            >
-              {isTerminating ? 'Terminating…' : 'Terminate'}
-            </button>
-          )}
-
-          {activeSandbox && (
-            <div className="sandbox-output">
-              <h4>Output</h4>
-              {activeSandbox.stdout ? (
-                <pre className="sandbox-stdout">
-                  <strong>stdout:</strong> {activeSandbox.stdout}
-                </pre>
-              ) : null}
-              {activeSandbox.stderr ? (
-                <pre className="sandbox-stderr">
-                  <strong>stderr:</strong> {activeSandbox.stderr}
-                </pre>
-              ) : null}
-              {activeSandbox.exit_code !== null && (
-                <p className="exit-code">
-                  Exit code: {activeSandbox.exit_code}
-                </p>
-              )}
-            </div>
-          )}
-
-          {activeSandbox && activeSandbox.status !== 'queued' && (
-            <div className="sandbox-meta">
-              <p>Runtime: {activeSandbox.runtime}</p>
-              <p>Started: {activeSandbox.started_at || 'N/A'}</p>
-              {activeSandbox.completed_at && <p>Completed: {activeSandbox.completed_at}</p>}
-              <p>Max output: {activeSandbox.max_output_bytes} bytes</p>
-            </div>
-          )}
-
-          {activeSandboxId && (
-            <div className="sandbox-events-panel">
-              <h4>Events</h4>
-              {sandboxEvents.length > 0 ? (
-                sandboxEvents.map((evt, i) => (
-                  <div key={i} className="sandbox-event">
-                    <span className="event-type">{evt.event_type}</span>
-                    <span className="event-time">{evt.created_at}</span>
-                  </div>
-                ))
-              ) : (
-                <p className="text-muted text-sm">No events.</p>
-              )}
-              <button
-                type="button"
-                className="button-quiet text-sm"
-                onClick={() => handleSandboxSelect(activeSandboxId)}
-                disabled={activeSandboxId === null}
-              >
-                Refresh events
+          <form className="panel-stack" onSubmit={(e) => void submit(e)}>
+            <label className="sa-field-label" htmlFor="sandbox-command">Buyruq</label>
+            <textarea
+              id="sandbox-command"
+              className="field-control"
+              rows={3}
+              value={command}
+              onChange={(e) => setCommand(e.target.value)}
+              placeholder="python3 main.py"
+            />
+            <label className="sa-field-label" htmlFor="sandbox-files">Fayllar (JSON)</label>
+            <textarea
+              id="sandbox-files"
+              className="field-control font-mono"
+              rows={2}
+              value={filesText}
+              onChange={(e) => setFilesText(e.target.value)}
+              placeholder='{"main.py": "print(1)"}'
+            />
+            <label className="sa-field-label" htmlFor="sandbox-env">Muhit (JSON)</label>
+            <textarea
+              id="sandbox-env"
+              className="field-control font-mono"
+              rows={2}
+              value={environmentText}
+              onChange={(e) => setEnvironmentText(e.target.value)}
+              placeholder='{"MODE": "test"}'
+            />
+            <div className="panel-row">
+              <button type="submit" className="button-primary panel-button-sm" disabled={busy || !selectedProjectId}>
+                {busy ? 'Ishga tushirilmoqda…' : 'Ishga tushirish'}
               </button>
             </div>
-          )}
-        </div>
-      )}
+          </form>
 
-      {activeSandboxId === null && sandboxes.length === 0 && (
-        <div className="sandbox-placeholder">
-          <p className="text-center text-muted">
-            No sandboxes. Select a project to create one.
-          </p>
-        </div>
+          {loading && sandboxes.length === 0 ? <Loading /> : null}
+          {!loading && sandboxes.length === 0 ? (
+            <p className="panel-muted">Hali sandbox ishga tushirilmagan.</p>
+          ) : null}
+
+          {sandboxes.length > 0 ? (
+            <div className="panel-stack">
+              {sandboxes.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`panel-row ${item.id === activeSandboxId ? 'active' : ''}`}
+                  onClick={() => setActiveSandboxId(item.id)}
+                >
+                  <strong aria-label={`Sandbox #${item.id}`}>#{item.id}</strong>
+                  <span className="panel-muted">{item.status}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {activeSandbox ? (
+            <div className="panel-stack">
+              <div className="panel-row">
+                <strong>Sandbox #{activeSandbox.id}</strong>
+                <span className="panel-muted">{activeSandbox.status}</span>
+                {activeSandbox.status === 'running' || activeSandbox.status === 'starting' || activeSandbox.status === 'queued' ? (
+                  <button type="button" className="button-quiet panel-button-sm" disabled={busy} onClick={() => void terminate(activeSandbox.id)}>
+                    To&apos;xtatish
+                  </button>
+                ) : null}
+              </div>
+              {activeSandbox.stdout ? <pre className="sandbox-stdout">{activeSandbox.stdout}</pre> : null}
+              {activeSandbox.stderr ? <pre className="sandbox-stderr">{activeSandbox.stderr}</pre> : null}
+              {activeSandbox.exit_code !== null ? <p className="panel-muted">Exit code: {activeSandbox.exit_code}</p> : null}
+              {events.length > 0 ? (
+                <ul aria-label={`Sandbox #${activeSandbox.id} hodisalari`}>
+                  {events.map((event) => (
+                    <li key={`${event.sandbox_id}-${event.sequence}`}>
+                      <code>{event.event_type}</code> <span className="panel-muted">{event.created_at}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </>
       )}
-    </div>
+    </section>
   );
 }

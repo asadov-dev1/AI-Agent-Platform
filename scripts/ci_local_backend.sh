@@ -57,6 +57,9 @@ in_ci() {
 step "lint: ruff E9,F63,F7 (host ruff $(ruff --version))"
 ruff check --isolated --select E9,F63,F7 app tests scripts
 
+step "class-body annotations do not shadow Python 3.12 builtins"
+in_ci python scripts/check_class_shadowing.py
+
 step "workflow files are consistent with the repository"
 in_ci python scripts/ci_verify_workflows.py
 

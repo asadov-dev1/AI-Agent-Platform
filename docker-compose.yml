@@ -262,6 +262,9 @@ services:
     volumes:
       - file_data:/var/lib/ai-agent/files
       - code_data:/var/lib/ai-agent/code
+      # Backup freshness status written on the host by scripts/backup.sh.
+      # Read-only: the API only reports it; it must never mutate it.
+      - ${BACKUP_HOST_DIR:-./backups}:/var/lib/ai-agent/backups:ro
     stop_grace_period: 40s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
@@ -283,6 +286,7 @@ services:
     volumes:
       - file_data:/var/lib/ai-agent/files
       - code_data:/var/lib/ai-agent/code
+      - ${BACKUP_HOST_DIR:-./backups}:/var/lib/ai-agent/backups:ro
     depends_on:
       postgres:
         condition: service_healthy

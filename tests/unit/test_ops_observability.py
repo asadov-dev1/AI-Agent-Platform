@@ -117,6 +117,45 @@ def test_operation_label_is_bounded():
     assert operation_of("INSERT INTO t") == "INSERT"
 
 
+async def test_query_monitor_does_not_mask_a_first_connect_error(monkeypatch):
+    """The engine's dialect-initialization Connection has no usable ``info``.
+    A handle_error hook must not raise in that window: doing so replaces the
+    real DB error with NotImplementedError (which SQLAlchemy's dialect
+    initialization catches) and leaves the next query raising a misleading
+    ResourceClosedError."""
+    from sqlalchemy import event
+    from sqlalchemy import exc as sa_exc
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.core.config import get_settings
+    from app.database.query_monitor import install_query_monitor
+
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    install_query_monitor(engine, 1000)
+    dialect = engine.sync_engine.dialect
+    monkeypatch.setattr(type(dialect), "is_disconnect", lambda self, e, conn, cursor: True)
+    failed = False
+
+    @event.listens_for(dialect, "do_execute")
+    def fail_version_once(cursor, statement, parameters, context):
+        nonlocal failed
+        if "pg_catalog.version()" in statement and not failed:
+            failed = True
+            raise dialect.loaded_dbapi.InterfaceError("connection is closed")
+
+    try:
+        with pytest.raises(sa_exc.DBAPIError) as exc_info:
+            async with engine.connect():
+                pass
+        assert not isinstance(exc_info.value, sa_exc.ResourceClosedError)
+        assert "pg_catalog.version()" in str(exc_info.value)
+        assert isinstance(exc_info.value.orig, dialect.loaded_dbapi.InterfaceError)
+    finally:
+        event.remove(dialect, "do_execute", fail_version_once)
+        await engine.dispose()
+
+
 async def test_openrouter_circuit_opens_after_provider_failures_and_ignores_4xx(monkeypatch):
     from app.clients.llm.exceptions import ProviderCircuitOpenError, ProviderError, ProviderRateLimitError
     from app.clients.llm.openrouter_client import OpenRouterClient

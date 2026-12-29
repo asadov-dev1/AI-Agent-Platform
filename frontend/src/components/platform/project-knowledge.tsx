@@ -113,8 +113,8 @@ export function ProjectKnowledge({ projectId }: { projectId: number }): ReactEle
         title="Documents"
         actions={
           <>
-            <label className="visually-hidden" htmlFor={`${id}-upload`}>Upload documents to the knowledge base</label>
-            <input id={`${id}-upload`} ref={input} type="file" multiple className="field-control" disabled={busy}
+            <label className="visually-hidden" htmlFor="file-input">Upload documents to the knowledge base</label>
+            <input id="file-input" ref={input} type="file" multiple className="field-control" disabled={busy}
               onChange={(e) => void onUpload(e.target.files)} />
           </>
         }
@@ -129,7 +129,7 @@ export function ProjectKnowledge({ projectId }: { projectId: number }): ReactEle
             value={filter} onChange={(e) => setFilter(e.target.value)} />
         ) : null}
         {files.loading && !files.data ? <Loading /> : null}
-        {files.data && all.length === 0 ? <Empty>No documents yet. Upload text, Markdown, CSV, JSON or PDF files.</Empty> : null}
+        {files.data && all.length === 0 ? <Empty>No files in this project yet.</Empty> : null}
         {files.data && all.length > 0 && visible.length === 0 ? <Empty>No document matches that name.</Empty> : null}
         {visible.length > 0 ? (
           <div className="table-scroll">
@@ -151,7 +151,7 @@ export function ProjectKnowledge({ projectId }: { projectId: number }): ReactEle
                     <td>{formatDate(f.created_at)}</td>
                     <td className="panel-row">
                       {f.has_text ? (
-                        <button type="button" className="button-quiet panel-button-sm" onClick={() => void showText(f.id, f.filename)}>Preview</button>
+                        <button type="button" className="button-quiet panel-button-sm" onClick={() => void showText(f.id, f.filename)}>Text</button>
                       ) : null}
                       <button type="button" className="button-quiet panel-button-sm" onClick={() => void download(f.id, f.filename)}>Download</button>
                       {f.status === 'failed' || (f.status === 'ready' && f.has_text) ? (

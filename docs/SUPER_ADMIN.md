@@ -67,16 +67,6 @@ reaches every worker within about 10 s with no restart.
 The demo serves fixed in-memory fixtures (`app/demo/fixtures.py`). It does no database reads or writes and makes
 no model, tool, sandbox or network calls. Every response carries `simulated: true`.
 
-## Known gaps
-
-* No platform-wide model allow-list or routing-policy editor yet. Providers and models are still configured
-  through environment settings; the console shows live status only.
-* Execution logs and approval requests are shown as metadata only. There is no cross-user content
-  viewer or impersonation ("support access") feature.
-* Platform announcements cover the public site. They are not shown inside the authenticated app shell.
-* Documentation pages are static content in `frontend/src/lib/marketing/content.ts`, with no CMS.
-
-
 ## Model allow-list and routing (`model_policy`)
 
 Stored in `platform_settings` under the key `model_policy`: `allowed_models` (null = all configured),

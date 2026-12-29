@@ -30,9 +30,14 @@ The API is published to the host on `${API_HOST_PORT}:8000`. The default is
 ```bash
 # .env (development example)
 API_HOST_PORT=8001
-TRUSTED_HOSTS=localhost:8001
-CORS_ALLOWED_ORIGINS=http://localhost:3000
+TRUSTED_HOSTS=localhost,127.0.0.1   # hostnames only, WITHOUT ports
+CORS_ALLOWED_ORIGINS=http://localhost:3001
 ```
+
+`TRUSTED_HOSTS` entries must be bare hostnames/IPs (no `:port`): Starlette's
+TrustedHostMiddleware compares the parsed host only, so `localhost:8001` in
+that list causes every request to be rejected. The live loopback deployment uses
+`TRUSTED_HOSTS=localhost,127.0.0.1` and `CORS_ALLOWED_ORIGINS=http://localhost:3001`.
 
 If another project occupies 8001, leave that project completely untouched and
 set `API_HOST_PORT` to any free port in the documented range `8001-8010`.
@@ -145,7 +150,8 @@ python -m alembic downgrade base       # destructive — dev/test only
 python -m alembic revision --autogenerate -m "description"
 ```
 
-The current single head is `a9c1e7d4b2f6`. The chain deliberately restores
+The current single head is `d7f9b1c3e5a8` (live database verified on
+2026-12-29). Earlier revisions in the chain deliberately restore
 the sandbox-table revisions that were previously missing from the repository:
 
 ```
@@ -586,11 +592,16 @@ headers Authorization, Content-Type, Last-Event-ID, X-Request-ID are allowed (ea
 
 ### Backup and recovery
 ```
-scripts/backup.sh [dir]                 # pg_dump -Fc (verified by TOC) + file_data tar, each with .sha256
-scripts/restore_verify.sh <dump>        # restores into a scratch DB, prints table/user counts, drops it
+BACKUP_KEY_FILE=/home/ali/.config/aiagent/backup.key scripts/backup.sh /home/ali/aiagent-backups
+BACKUP_KEY_FILE=... scripts/restore.sh verify /home/ali/aiagent-backups/aiagent_<ts>
+BACKUP_KEY_FILE=... scripts/restore.sh database /home/ali/aiagent-backups/aiagent_<ts> <new_db>
+BACKUP_KEY_FILE=... scripts/restore.sh files /home/ali/aiagent-backups/aiagent_<ts> <empty_dir>
 ```
-Durable state = PostgreSQL + `file_data`. Redis is ephemeral. Schedule `backup.sh` (cron/systemd timer) and copy
-the output off-host. **Restore** and **migration rollback**: follow `docs/DATABASE_RECOVERY_RUNBOOK.md`.
+Backups are AES-256-GCM encrypted, verified and recorded in a status JSON mounted read-only into API/worker
+(`BACKUP_STATUS_FILE`); the backup directory lives outside the Docker build context. Durable state = PostgreSQL
++ `file_data`; Redis is ephemeral. A nightly user cron is installed on the development host and
+`scripts/deploy.sh --backup` takes a verified backup before rollout. Copy output off-host and keep key copies
+offline/separate. **Restore** and **migration rollback**: follow `docs/DATABASE_RECOVERY_RUNBOOK.md`.
 `scripts/restore.sh database` restores into a NEW database (never over the live one) and handles encrypted
 sets. Rehearse with `scripts/restore_drill.sh <set> --live-revision <rev>` (disposable server) after every
 schema change.
@@ -602,7 +613,11 @@ Audit logs are never deleted by the application; retention is the operator's dec
 `--scale worker=N`; keep **exactly one** `beat`. API replicas are possible behind a load balancer only after
 `FileStorage` is moved off the single local volume (see Known limitations in ARCHITECTURE.md). Terminate TLS in a
 reverse proxy and set `TRUSTED_HOSTS` and `PROXY_TRUSTED_IPS`. The overlay has been validated with
-`docker compose config`; it has not been run on the development host.
+`docker compose config` and was deployed successfully on the development host on 2026-12-29 (API on
+`127.0.0.1:8001`, 2 workers, beat, PostgreSQL/Redis production settings, docker-socket-proxy and
+sandbox-worker healthy; live database at `d7f9b1c3e5a8`). The frontend is served separately on the host
+(`next start`, port `3001` in the live CORS config) and no public TLS reverse proxy is configured on this
+development host yet.
 
 ### Monitoring
 Set `METRICS_TOKEN`, scrape `GET /metrics` with `Authorization: Bearer <token>`, and load

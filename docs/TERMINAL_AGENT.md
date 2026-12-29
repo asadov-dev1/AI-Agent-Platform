@@ -9,9 +9,16 @@ Requires Python 3.10+ on Linux, macOS or Windows.
 
 ```
 pipx install ./sdks/python          # or: pip install --user ./sdks/python
-pipx upgrade aiagent-platform       # update (or: pip install --upgrade ./sdks/python)
+aiagent update --source ./sdks/python        # snapshot, install and verify a local/git/index source
+aiagent update --check                        # compare with the remembered source version
+aiagent update --rollback                     # restore the most recent snapshot
 aiagent --base-url https://your-host login   # stores a key with every scope, incl. runtime:read/write
 ```
+
+`aiagent update` remembers `--source` in the CLI config, snapshots the installed package files to the
+config directory before upgrading, verifies the new version in a fresh process, and restores the snapshot
+automatically if installation or verification fails. `--rollback [snapshot]` restores a previous snapshot;
+keys, sessions, project indexes and project knowledge are never touched by an update.
 
 * The key is stored in `~/.config/aiagent/config.json` (mode 0600; `%USERPROFILE%\.config\aiagent` on
   Windows; override with `AIAGENT_CONFIG_DIR`). `AIAGENT_API_KEY` / `AIAGENT_BASE_URL` override it.
@@ -43,7 +50,7 @@ once, `a` always for this session, `n` no. Themes: `--theme` or `/theme dark|lig
 Slash commands (`/help` lists them all): sessions `/new /sessions /resume /rename /delete`; context
 `/compact /context /plan /checkpoints /rewind`; platform `/model /models /status /usage /memory`; files
 `/diff /history /undo /remember`; git `/git /commit /branch /conflicts /review`; shell `/run /bg /cd /pwd /env`;
-extensions `/tools /mcp /skills /commands /trust /reload /init /permissions /theme`. Custom commands from
+extensions `/tools /mcp /lsp /skills /commands /trust /reload /init /permissions /theme`. Custom commands from
 `.aiagent/commands/<name>.md` (or `.claude/commands`, or the user config dir) become `/<name> [args]`
 (`$ARGUMENTS`, `$1`…); they also work in scripting mode (`aiagent code -p "/fix 12"`).
 
@@ -60,18 +67,50 @@ the `process` tool; `stdin` feeds input; `interactive=true` hands the terminal t
 ## Agent capabilities
 
 * Planning: `update_plan` shows a live step list (`/plan`).
+* Project map: each session builds an incremental local index of the project (source files, symbols,
+  imports/dependencies, routes, tests and other roles) in the config directory. The system prompt gets a
+  compact `project_map`, and each request gets the most relevant files and their direct neighbours. Secret-
+  shaped files, build output and dependencies are not indexed.
+* Project knowledge: `remember` saves durable facts (architecture, decisions, conventions, commands,
+  successes, failures) per project in the config directory (0600), refuses anything that looks like a
+  secret, and is recalled by relevance for later requests. It never writes into the repository.
+  Separately, `.aiagent/memory.md` in the repository is loaded as untrusted project notes, and
+  `/remember <fact>` appends a note to that file; `/undo` reverts the latter. Improvement-oriented requests
+  also receive heuristic candidates (TODOs, swallowed exceptions, placeholders, duplicated/untested/large
+  modules) with redacted evidence to inspect.
+* Focused checks: `run_checks` detects the smallest real verification for the files changed in the turn or
+  for explicit `files`/`kinds` (`syntax`, `tests`, `lint`, `types`) from the project itself: Python AST parse,
+  covering pytest tests, ruff, mypy when configured, eslint/tsc, Node test script, `go test`/`go vet` and
+  `cargo check`. It only uses tools the project has, runs from the directory whose config applies, shows each
+  command and asks approval, and records real exit codes for the turn outcome; a change is never reported as
+  verified unless the check exited 0. Edit results list detected checks for the changed files.
+* Task-aware roles: runtime calls request the `coding` role, or `planning` when a planning role is
+  requested; older platforms that reject the optional field continue without roles for the session.
 * Subagents: `delegate` runs up to 4 read-only subagents in parallel (list/find/read/search/outline/symbols/
   git only; 15 rounds each; cancelled with the parent; tokens counted in the session).
 * Code navigation: `find_symbol` (definitions) and `find_references` (whole-word) across the repository,
-  `outline` per file. These are regex-based, not a language server: dynamic or generated code can be missed.
+  `outline` per file. These are regex-based fallbacks: dynamic or generated code can be missed.
+* Language servers: when a server is configured or installed on PATH (`pyright`/`basedpyright`/`pylsp`/
+  `jedi-language-server`, `typescript-language-server`, `gopls`, `rust-analyzer`, `clangd`, `jdtls`,
+  `csharp-ls`, `ruby-lsp`, `intelephense`, `lua-language-server`, `bash-language-server`), the agent can call
+  `lsp_diagnostics`, `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_symbols`,
+  `lsp_workspace_symbols` and `rename_symbol`. Servers start on demand, one per language, across the project.
+  Rename previews the full diff and requires approval; credential-like files are refused. Configure or
+  disable servers with `"lsp"` in `code.json`/`.aiagent/config.json`; `/lsp` shows status and
+  `/lsp restart <language>` retries a crashed server. Without a server the tools report which binary is
+  missing and the regex tools keep working.
 * Editing: `edit_file` (exact replacements, several per call), `apply_patch` (unified diffs over many files;
   located by context with offset tolerance; every file is validated before any is written), `write_file`,
   `delete_file`. Edits are computed against the file's current content, so the user's own changes are kept;
   a stale replacement fails instead of overwriting.
-* `ask_user` for decisions, `remember` for project memory (`.aiagent/memory.md`, loaded into every session),
-  `use_skill` for skills.
+* Reviewable proposals: `propose_patch` validates a unified diff and shows the full diff without changing
+  files; `apply_proposal` asks for explicit approval, then applies it (recording changes for `/undo`), or
+  discards it if declined. Pending proposals are saved with the session, re-shown on resume, and rolled
+  back with a failed turn or `/rewind`.
+* `ask_user` for decisions and `use_skill` for skills.
 * Errors from tools, commands and hooks go back to the model, which retries differently; malformed tool
-  arguments are reported to the model rather than crashing the turn.
+  arguments are reported to the model rather than crashing the turn. A command that fails twice unchanged
+  gets an explicit warning in its output so the model changes approach instead of looping.
 
 ## Extensions
 
@@ -113,10 +152,15 @@ Checkpoints, the plan, the working directory and `/env` variables are saved with
 
 * **Local:** the agent loop and every tool run on the user's machine, inside one project folder
   (`sdks/python/aiagent_platform/coding_agent.py`). Tools: `list_files`, `find_files`, `read_file`, `search`,
-  `outline` (definitions with line numbers), `write_file`, `edit_file` (one or several exact replacements),
-  `delete_file`, `git` (read-only subcommands), `run_command`, and `memory_search` when enabled.
-  Interfaces: `code_tui.py` (curses, agent on a worker thread), `code_app.py` (commands, line REPL,
-  scripting), `code_sessions.py` (local session store).
+  `outline`, `find_symbol`, `find_references`, `lsp_diagnostics`, `lsp_definition`, `lsp_references`,
+  `lsp_hover`, `lsp_symbols`, `lsp_workspace_symbols`, `rename_symbol`, `run_checks`, `write_file`,
+  `edit_file`, `delete_file`, `apply_patch`, `propose_patch`, `apply_proposal`, `git` (read-only
+  subcommands), `run_command`, `process`, `update_plan`, `delegate`, `ask_user`, `remember`, `use_skill`,
+  `memory_search` when enabled, and extension tools.
+  The incremental index lives in `code_index.py`; project knowledge in `code_memory.py`; focused-check
+  detection in `code_checks.py`; the LSP client in `code_lsp.py`; improvement candidates in `code_improve.py`;
+  update/rollback in `code_update.py`. Interfaces: `code_tui.py` (curses, agent on a worker thread),
+  `code_app.py` (commands, line REPL, scripting), `code_sessions.py` (local session store).
 * **Platform:** only model calls (`app/api/routes/agent_runtime.py`):
   * `POST /api/v1/agent-runtime/stream` — Server-Sent Events `segment`, `delta`, then `done` (the full
     response) or `error`. Validation, quota and the model allow-list fail as normal HTTP errors before
@@ -177,12 +221,20 @@ prompt (project instructions, git status) is rebuilt on resume.
   codes, stdin, timeout), background processes, patch application, symbol lookup, apply_patch + rewind,
   hooks blocking a tool, untrusted project config ignored until trusted, custom commands, skills, a real MCP
   stdio server round trip with approval, subagents being read-only.
+* `sdks/python/tests/test_code_workflow.py`: incremental project index and secret exclusion, project
+  knowledge scope/redaction, focused-check detection and execution, `remember`, proposal
+  approve/decline/discard/rewind, session resume (including JSON events), task-aware role fallback, repeated
+  failing-command warnings and outcome persistence, improvement-evidence redaction, `/lsp` status/restart,
+  a real LSP stdio round trip (diagnostics, definition, hover, symbols, rename with approval) against a fake
+  language server, and the `aiagent update` parser.
 * Manually on Linux: the full-screen interface driven through a pseudo-terminal against a local fake
   streaming server (streamed answer, approval panel, plan, live command output, Ctrl+P palette, `@file`
   completion, `!` interactive command, `/plan`, Ctrl-D with the terminal restored), and scripting mode in
   text and JSON.
 * Not yet verified: a real multi-step session with a real provider model; macOS and Windows terminals and
-  shells (the Windows code paths — `cmd`/PowerShell, `taskkill`, `windows-curses` — have not been run); the
-  deployed server (the stream/status endpoints are not deployed until the API image is rebuilt).
-* Not included: a language server (navigation is regex-based), image input, a sandbox for commands, a web
-  or IDE client for this agent, and an automatic self-update command (update with pipx/pip as above).
+  shells (the Windows code paths — `cmd`/PowerShell, `taskkill`, `windows-curses` — have not been run); a
+  real external language server binary (the protocol/client path is tested against a fake stdio server);
+  the deployed server (the stream/status endpoints are not deployed until the API image is rebuilt).
+* Not included: image input, a sandbox for commands, and a web or IDE client for this agent. Updates are
+  explicit via `aiagent update` (which can snapshot, verify and roll back the installed package); there is
+  no unattended background self-update.

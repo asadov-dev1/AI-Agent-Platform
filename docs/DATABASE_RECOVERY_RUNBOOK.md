@@ -6,21 +6,23 @@ deployment. Redis is ephemeral and is never restored (`ARCHITECTURE.md`,
 
 Each step is marked:
 
-- **[TESTED]**: executed on 2026-11-21 against disposable databases only
-  (evidence in §8).
+- **[TESTED]**: executed against disposable databases (§8) or, where noted,
+  verified against the live database on 2026-12-29 (§10).
 - **[UNTESTED]**: written down but not executed. Rehearse it before relying
   on it.
 
-Nothing in this runbook has been run against a production database. No
-production database or production backup existed when this was written (see
-`MIGRATION_REHEARSAL_REPORT.md` §1).
+The live database was backed up (encrypted and verified), its backup was
+restored into a scratch database and files archive verification was exercised
+on 2026-12-29; the **live database/volume was not overwritten** (see §10).
+Steps that describe destructive rollback, downgrade, cut-over or production
+restore remain rehearsal-only until needed and approved.
 
-Conventions used below:
+Conventions used below (live development-host values on 2026-12-29):
 
 ```
-DC="docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml"
-BK=/backups                          # off the Docker build context; copy off-host
-export BACKUP_KEY_FILE=/secure/backup.key   # mode 600, offline copy exists
+DC="docker compose --env-file .env -f docker-compose.yml -f docker-compose.prod.yml"
+BK=/home/ali/aiagent-backups         # off the Docker build context; copy off-host
+export BACKUP_KEY_FILE=/home/ali/.config/aiagent/backup.key   # mode 600; offline copy still pending
 ```
 
 ---
@@ -334,7 +336,31 @@ image other than the `a0b4c3d5e6f7` build.
 | Interrupted file restore (SIGTERM while decrypting) | `test_encrypted_set_interrupted_during_extraction`: rc 143, no target, no staging dir |
 | Cleanup | 0 drill containers, 0 drill volumes left |
 
-Not covered: the live `file_data` volume and live database were **not** backed
-up or restored (that needs explicit approval). S3 storage is not covered. The
-app-level read uses the storage layer, not the authenticated HTTP download
+Not covered (in the 2026-11-21 rehearsal): the live `file_data` volume and
+live database were **not** backed up or restored. S3 storage is not covered.
+The app-level read uses the storage layer, not the authenticated HTTP download
 endpoint.
+
+## 10. Live production backup verification (2026-12-29, development host)
+
+Production key `key_id` = `4070f16c90fc3b49`; backup directory
+`/home/ali/aiagent-backups` (outside the build context), mounted read-only at
+`/var/lib/ai-agent/backups` in `api` and `worker`. `BACKUP_STATUS_FILE` points
+at the status JSON there. A user crontab runs `scripts/backup.sh` nightly at
+03:15 local time, and `scripts/deploy.sh --backup` takes a verified backup
+before every rollout.
+
+| Step | Result |
+|---|---|
+| Encrypted backup sets created (`aiagent_20261229T074643Z`, `...074658Z`, pre-deploy `...074730Z`) | PASS — `backup.sh` reported `encrypted=true, verified=true, alembic=d7f9b1c3e5a8` |
+| Live status visible to API and worker through read-only mount | PASS — `configured=true, verified=true, encrypted=true`, artifacts present |
+| `scripts/restore.sh verify` on the live backup | PASS — 113 tables, 79 users; staging database dropped |
+| `scripts/restore.sh files` into a temporary directory | PASS — 2 files restored; temp dir removed |
+| Live migration revision | PASS — `alembic_version = d7f9b1c3e5a8` (single head) |
+| Live database overwrite / production restore cut-over | NOT TESTED — intentionally not attempted |
+| Old unencrypted dumps in `../backups/` | Retired with `shred -u`; unrelated sibling directories left untouched |
+
+The historical pending-chain notes in §2/§5.3/§5.4 describe the
+`a0b4c3d5e6f7 → c18a2e4f6b8d` chain from 2026-11-21. The live database is now
+at head `d7f9b1c3e5a8`; apply the same failure/rollback rules to any future
+migrations and take a fresh verified backup first.

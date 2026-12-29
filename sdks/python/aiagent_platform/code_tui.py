@@ -207,6 +207,17 @@ class TUI:
             self.add("diff", d["diff"] or "(no textual difference)")
         elif kind == "changed":
             self.add("dim", f"applied change #{d['id']} to {d['path']}")
+        elif kind == "proposal":
+            self.streaming = None
+            self.add("tool", "proposal: " + ", ".join(d.get("files") or []))
+            self.add("diff", d.get("diff") or "(no textual difference)")
+        elif kind == "proposal_cleared":
+            self.add("dim", "proposal discarded")
+        elif kind == "checks":
+            for c in d.get("checks") or []:
+                self.add("dim", f"✓ {c['name']} ({c['kind']}): {c['command']}")
+        elif kind == "memory":
+            self.add("dim", f"saved project knowledge [{d.get('memory_kind')}] {d.get('text', '')[:160]}")
         elif kind == "command":
             self.streaming = None
             self.output_entry = None

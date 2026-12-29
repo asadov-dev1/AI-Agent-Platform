@@ -158,6 +158,63 @@ async def test_refund_partial_full_idempotent_and_bounded(client, db_session, bi
     assert sorted(a["amount_cents"] for a in adj) == [500, 1500] and all(a["status"] == "completed" for a in adj)
 
 
+async def test_admin_manual_credit_and_adjustment_entries_are_idempotent_and_audited(client, db_session, billing_test_mode):
+    admin = await _admin(client, db_session, name="adj_admin")
+    admin_id = await user_id_of(client, admin)
+    user = await register_and_login(client, "adj_user")
+    created = (await client.post(f"{BILL}/checkout", json={"plan_key": "pro", "interval": "month"}, headers=user)).json()
+    await complete(client, user, created["url"])
+    acct = (await client.get(f"{ADMIN}/accounts", headers=admin)).json()[0]["id"]
+    url = f"{ADMIN}/accounts/{acct}/adjustments"
+    credit = {"kind": "credit", "amount_cents": 1250, "reason": "  service credit  "}
+
+    # Permission, account existence, body and Idempotency-Key validation.
+    assert (await client.post(url, json=credit, headers={**user, "Idempotency-Key": "adj-key-0001"})).status_code == 403
+    assert (await client.post(url, json=credit, headers=admin)).status_code == 422
+    assert (await client.post(url, json=credit, headers={**admin, "Idempotency-Key": "short"})).status_code == 422
+    bad_url = f"{ADMIN}/accounts/99999999/adjustments"
+    assert (await client.post(bad_url, json=credit, headers={**admin, "Idempotency-Key": "adj-key-0002"})).status_code == 404
+    for invalid in (
+        {**credit, "kind": "refund"},
+        {**credit, "amount_cents": 0},
+        {**credit, "reason": "  ab  "},
+    ):
+        assert (await client.post(url, json=invalid, headers={**admin, "Idempotency-Key": "adj-key-0003"})).status_code == 422
+
+    # Create a credit; whitespace is stripped, the row is completed and attributed.
+    headers = {**admin, "Idempotency-Key": "adj-key-0004"}
+    made = await client.post(url, json=credit, headers=headers)
+    assert made.status_code == 201, made.text
+    row = made.json()
+    assert row["kind"] == "credit" and row["amount_cents"] == 1250 and row["currency"] == "USD"
+    assert row["reason"] == "service credit" and row["status"] == "completed"
+    assert row["payment_id"] is None and row["actor_user_id"] == admin_id
+
+    # An identical retry returns the same row; the same key with different
+    # parameters is refused rather than silently returning the old entry.
+    replay = await client.post(url, json=credit, headers=headers)
+    assert replay.status_code == 201 and replay.json()["id"] == row["id"]
+    conflict = await client.post(url, json={**credit, "amount_cents": 999}, headers=headers)
+    assert conflict.status_code == 409
+
+    # A manual adjustment (no payment) is also a completed ledger entry.
+    adj = await client.post(
+        url, json={"kind": "adjustment", "amount_cents": 300, "reason": "rounding"},
+        headers={**admin, "Idempotency-Key": "adj-key-0005"},
+    )
+    assert adj.status_code == 201 and adj.json()["kind"] == "adjustment" and adj.json()["amount_cents"] == 300
+
+    ledger = (await client.get(url, headers=admin)).json()
+    assert [(a["kind"], a["amount_cents"], a["status"]) for a in ledger[:2]] == [
+        ("adjustment", 300, "completed"), ("credit", 1250, "completed"),
+    ]
+
+    actions = {e["action"]: e for e in (await client.get(f"{ADMIN}/audit", headers=admin)).json()}
+    assert actions["billing.credit_recorded"]["resource_id"] == str(row["id"])
+    assert actions["billing.credit_recorded"]["actor_user_id"] == admin_id
+    assert actions["billing.adjustment_recorded"]["details"]["amount_cents"] == 300
+
+
 async def test_provider_refund_failure_is_recorded_not_applied(client, db_session, billing_test_mode, monkeypatch):
     from app.billing.base import PaymentProviderError
     from app.billing.test_provider import TestProvider

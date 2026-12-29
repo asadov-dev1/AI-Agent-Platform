@@ -28,7 +28,9 @@ describe('nav config', () => {
   it('has every route exactly once and matches sub-paths only on a segment boundary', () => {
     const hrefs = NAV_GROUPS.flatMap((g) => g.items.map((i) => i.href));
     expect(new Set(hrefs).size).toBe(hrefs.length);
-    expect(hrefs).toEqual(expect.arrayContaining(['/marketplace', '/workspaces', '/chat']));
+    expect(hrefs).toEqual(expect.arrayContaining(['/marketplace', '/workspaces', '/chat', '/approvals', '/integrations']));
+    expect(currentLabel('/approvals')).toBe('Approvals');
+    expect(currentLabel('/integrations/callback')).toBe('Integrations');
     expect(isActive('/chat/12', '/chat')).toBe(true);
     expect(isActive('/code', '/c')).toBe(false);
     expect(currentLabel('/workspaces')).toBe('Workspaces & projects');

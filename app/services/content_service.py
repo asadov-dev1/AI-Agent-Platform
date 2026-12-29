@@ -9,6 +9,8 @@ old revision forward as a new version (history is never rewritten).
 Bodies are Markdown rendered by the frontend's existing sanitising
 renderer (no raw HTML), so stored content cannot inject script.
 """
+from __future__ import annotations
+
 from datetime import datetime, timezone
 
 from sqlalchemy import select

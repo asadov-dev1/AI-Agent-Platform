@@ -1,8 +1,19 @@
 # Backup Encryption Key Lifecycle
 
-Status: **design + procedure. No production key has been generated, installed or
-stored.** Every step that creates or moves a production key needs explicit
-operator approval and is performed by a person, not by automation in this repository.
+Status: **production key provisioned on the development host on 2026-12-29;
+external/offline custody is still a manual owner action.** The current key is
+stored outside the repository at `/home/ali/.config/aiagent/backup.key`
+(owner-only directory `0700`, key file `0600`), with non-secret `key_id`
+`4070f16c90fc3b49`. Backups are written outside the Docker build context to
+`/home/ali/aiagent-backups` and mounted read-only at `/var/lib/ai-agent/backups`
+for freshness reporting. A user crontab runs the encrypted backup nightly at
+03:15 local time, and `scripts/deploy.sh --backup` takes a verified encrypted
+backup before every rollout.
+
+The `key_id` is safe to record; the key material must never enter the
+repository, containers, images, logs, CI variables or backup directory. The
+remaining external steps are the secret-manager copy and two offline copies in
+separate physical locations (§3).
 
 ## 1. What the key protects
 
@@ -110,6 +121,8 @@ compromised or suspected, or the key may have been exposed.
 | Encryption format, wrong-key/tamper rejection | TESTED (`tests/unit/test_backup_crypt.py`) |
 | `key_id` in manifests; restore refuses a mismatched key | TESTED (`test_manifest_key_id_selects_the_right_key`) |
 | Encrypted backup → restore → app-level read on disposable infrastructure | TESTED (runbook §9) |
-| Production key generation, secret-manager storage, offline copies | NOT DONE — needs approval and custodians |
-| Rotation and recovery drills with a real production key | NOT TESTED |
-| Live `backup.sh` with encryption on the deployed host | NOT DONE — existing live backups are unencrypted dumps in `../backups/` |
+| Production key generation on the development host | DONE 2026-12-29 — `/home/ali/.config/aiagent/backup.key`, mode 0600, `key_id` `4070f16c90fc3b49` |
+| Secret-manager storage and two separate offline copies | NOT DONE — manual owner/custodian action (no offline media or secret-manager access here) |
+| Rotation and recovery drills with the real production key | NOT TESTED — require the offline key copies and a disposable restore target |
+| Live `backup.sh` with encryption on the deployed host | DONE 2026-12-29 — verified encrypted sets in `/home/ali/aiagent-backups`, nightly cron and pre-deploy backup; `restore.sh verify` passed (staging DB dropped) and `restore.sh files` passed in a temp dir |
+| Old unencrypted dumps in `../backups/` | Retired (shredded) 2026-12-29; unrelated sibling directories preserved |

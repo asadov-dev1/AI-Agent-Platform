@@ -81,6 +81,10 @@ export const uninstallListing = (r: Req, id: number) => send<void>(r, 'DELETE', 
 export const reviewListing = (r: Req, id: number, rating: number, body: string) =>
   send<unknown>(r, 'PUT', `/api/v1/marketplace/listings/${id}/review`, { rating, body });
 
+export interface ToolInvokeResponse { sandbox_id: number; status: string }
+export const invokeInstall = (r: Req, installId: number, projectId: number, input: Record<string, unknown>) =>
+  send<ToolInvokeResponse>(r, 'POST', `/api/v1/marketplace/installs/${installId}/invoke`, { project_id: projectId, input });
+
 // --- integrations (credentials are write-only) -----------------------------
 export interface Connection {
   install_id: number; auth_type: string; connected: boolean; hint: string | null; expires_at: string | null;
@@ -89,6 +93,15 @@ export interface Connection {
 export const getConnection = (r: Req, id: number) => get<Connection>(r, `/api/v1/integrations/${id}`);
 export const setApiKey = (r: Req, id: number, api_key: string) =>
   send<Connection>(r, 'PUT', `/api/v1/integrations/${id}/credentials`, { api_key });
+export const deleteCredentials = (r: Req, id: number) =>
+  send<void>(r, 'DELETE', `/api/v1/integrations/${id}/credentials`);
+export const setOAuth2Credentials = (r: Req, id: number, client_id: string, client_secret: string) =>
+  send<Connection>(r, 'PUT', `/api/v1/integrations/${id}/credentials`, { client_id, client_secret });
+export interface OAuthStartResponse { authorize_url: string }
+export const oauthStart = (r: Req, id: number, redirect_uri: string) =>
+  send<OAuthStartResponse>(r, 'POST', `/api/v1/integrations/${id}/oauth/start`, { redirect_uri });
+export const oauthCallback = (r: Req, id: number, code: string, state: string, redirect_uri: string) =>
+  send<Connection>(r, 'POST', `/api/v1/integrations/${id}/oauth/callback`, { code, state, redirect_uri });
 export const checkHealth = (r: Req, id: number) => send<Connection>(r, 'POST', `/api/v1/integrations/${id}/health`);
 
 // --- publisher ---------------------------------------------------------------
@@ -146,6 +159,18 @@ export const reviewVersion = (r: Req, versionId: number, approve: boolean, note:
   send<VersionInfo>(r, 'POST', `/api/v1/admin/marketplace/versions/${versionId}/review`, { approve, note: note || null });
 export const moderateListing = (r: Req, id: number, action: 'suspend' | 'restore' | 'remove', note: string) =>
   send<OwnListing>(r, 'POST', `/api/v1/admin/marketplace/listings/${id}/${action}`, { note });
+export const listingModerationHistory = (r: Req, id: number) =>
+  get<Array<{ id: number; action: string; note: string | null; created_at: string }>>(r, `/api/v1/admin/marketplace/listings/${id}/history`);
+
+export const listPublishers = (r: Req) => get<Publisher[]>(r, '/api/v1/admin/marketplace/publishers');
+export const suspendPublisher = (r: Req, id: number, note: string) =>
+  send<Publisher>(r, 'POST', `/api/v1/admin/marketplace/publishers/${id}/suspend`, { note });
+export const restorePublisher = (r: Req, id: number, note: string) =>
+  send<Publisher>(r, 'POST', `/api/v1/admin/marketplace/publishers/${id}/restore`, { note });
+export const verifyPublisher = (r: Req, id: number, note: string) =>
+  send<Publisher>(r, 'POST', `/api/v1/admin/marketplace/publishers/${id}/verify`, { note });
+export const unverifyPublisher = (r: Req, id: number, note: string) =>
+  send<Publisher>(r, 'POST', `/api/v1/admin/marketplace/publishers/${id}/unverify`, { note });
 
 export interface ReportedReview extends Review { hidden: boolean; report_count: number; reasons: string[] }
 export const reportedReviews = (r: Req) => get<ReportedReview[]>(r, '/api/v1/admin/marketplace/reviews/reported');

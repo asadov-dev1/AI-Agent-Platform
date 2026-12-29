@@ -9,8 +9,8 @@ const WEB = process.env.SWEEP_WEB, API = process.env.SWEEP_API;
 for (const u of [WEB, API]) {
   if (!u || !/^http:\/\/(localhost|127\.0\.0\.1):(?!8001\b)\d+$/.test(u)) { console.error('isolated loopback URLs required'); process.exit(2); }
 }
-const PAGES = (process.env.SWEEP_SELFTEST ? ['/__sweep_selftest'] : []).concat(['/', '/chat', '/agents', '/files', '/workspaces', '/workflows', '/goals', '/memory', '/research',
-  '/code', '/browser', '/marketplace', '/developer', '/devices', '/extension', '/notifications', '/organizations',
+const PAGES = (process.env.SWEEP_SELFTEST ? ['/__sweep_selftest'] : []).concat(['/', '/chat', '/agents', '/files', '/workspaces', '/workflows', '/approvals', '/goals', '/memory', '/research',
+  '/code', '/browser', '/marketplace', '/integrations', '/developer', '/devices', '/extension', '/notifications', '/organizations',
   '/proactive', '/evaluations', '/billing', '/settings', '/control-center', '/operations', '/metrics', '/admin']);
 // 4xx that are the correct answer for an ordinary user (admin-only data), not defects.
 const EXPECTED_4XX = [/\/api\/v1\/admin\//, /\/api\/v1\/metrics/];

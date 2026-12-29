@@ -4,14 +4,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactElement } from 'react';
 
-import { OpsPanel } from '@/components/platform/ops-panel';
-import { AdminBilling } from '@/components/platform/billing-admin';
-import { Moderation, ReportedReviews } from '@/components/platform/developer-publisher';
 import { useAuth } from '@/components/providers/auth-provider';
 import { ConfirmDialog, type ConfirmRequest } from '@/components/super-admin/confirm';
 import { SaAudit, SaInbox } from '@/components/super-admin/sa-audit';
+import { SaBilling } from '@/components/super-admin/sa-billing';
 import { SaContentManager } from '@/components/super-admin/sa-content';
 import { SaDashboard } from '@/components/super-admin/sa-dashboard';
+import { SaHealth } from '@/components/super-admin/sa-health';
+import { SaMarketplace } from '@/components/super-admin/sa-marketplace';
 import { SaModels } from '@/components/super-admin/sa-models';
 import { SaProviders } from '@/components/super-admin/sa-providers';
 import { SaJobs, SaOrganizations } from '@/components/super-admin/sa-operations';
@@ -82,10 +82,10 @@ export function SuperAdminConsole(): ReactElement {
           {section === 'users' ? <SaUsers confirm={setPending} selfId={me.id} /> : null}
           {section === 'organizations' ? <SaOrganizations confirm={setPending} /> : null}
           {section === 'execution' ? <SaJobs confirm={setPending} /> : null}
-          {section === 'marketplace' ? <div className="panel-stack"><Moderation /><ReportedReviews /></div> : null}
-          {section === 'billing' ? <AdminBilling /> : null}
+          {section === 'marketplace' ? <SaMarketplace confirm={setPending} /> : null}
+          {section === 'billing' ? <SaBilling confirm={setPending} /> : null}
           {section === 'providers' ? <SaProviders confirm={setPending} /> : null}
-          {section === 'operations' ? <OpsPanel canWrite /> : null}
+          {section === 'operations' ? <SaHealth /> : null}
           {section === 'models' ? <SaModels confirm={setPending} /> : null}
           {section === 'support' ? <SaSupport confirm={setPending} selfId={me.id} /> : null}
           {section === 'content' ? <SaContentManager confirm={setPending} /> : null}

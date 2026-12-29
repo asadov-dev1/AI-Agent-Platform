@@ -219,6 +219,61 @@ class BillingAdminService:
                                  details={"amount_cents": amount, "reason": reason}, request=request)
         return adjustment
 
+    # ----- manual credits / adjustments ----------------------------------
+    async def record_adjustment(self, admin, account_id: int, kind: str, amount_cents: int, reason: str,
+                                idempotency_key: str, request: Request | None = None) -> Adjustment:
+        """Record a completed manual credit/adjustment ledger entry.
+
+        No provider call and no money move: this is an attributed accounting
+        entry (audit-logged) that does not alter subscription entitlements.
+        The unique idempotency key makes a retried submission a no-op; reusing
+        the same key with different parameters is refused.
+        """
+        if kind not in ("credit", "adjustment"):
+            raise ValidationAppError("kind must be credit or adjustment")
+        if amount_cents <= 0:
+            raise ValidationAppError("amount_cents must be positive")
+        reason = reason.strip()
+        if len(reason) < 3:
+            raise ValidationAppError("reason must be at least 3 characters")
+        # Locking the account serialises concurrent submissions for one account,
+        # so a duplicate idempotency key cannot race past the existence check.
+        account = await self._repo.account_by_id(account_id, for_update=True)
+        if account is None:
+            raise NotFoundError("Billing account not found")
+        existing = (await self._session.execute(
+            select(Adjustment).where(Adjustment.idempotency_key == idempotency_key))).scalar_one_or_none()
+        if existing is not None:
+            if (existing.account_id != account.id or existing.kind != kind
+                    or existing.amount_cents != amount_cents or existing.reason != reason):
+                raise ConflictError("Idempotency-Key was already used with different parameters")
+            return existing
+        currency = await self._account_currency(account)
+        adjustment = Adjustment(
+            account_id=account.id, payment_id=None, invoice_id=None, kind=kind, amount_cents=amount_cents,
+            currency=currency, reason=reason, status="completed", idempotency_key=idempotency_key,
+            actor_user_id=admin.id,
+        )
+        self._session.add(adjustment)
+        await self._session.flush()
+        await self._audit.record(
+            "billing.credit_recorded" if kind == "credit" else "billing.adjustment_recorded",
+            actor_user_id=admin.id, organization_id=account.organization_id,
+            resource_type="billing_adjustment", resource_id=adjustment.id,
+            details={"kind": kind, "amount_cents": amount_cents, "currency": currency, "reason": reason},
+            request=request,
+        )
+        return adjustment
+
+    async def _account_currency(self, account: BillingAccount) -> str:
+        sub = await self._repo.live_subscription(account.id) or await self._repo.latest_subscription(account.id)
+        if sub is not None:
+            plan = await self._repo.plan_by_id(sub.plan_id)
+            if plan is not None:
+                return plan.currency
+        payments = await self._repo.payments(account.id, None, 1)
+        return payments[0].currency if payments else "USD"
+
     # ----- webhook events -------------------------------------------------
     async def list_events(self, status: str | None, before_id: int | None, limit: int) -> list[BillingEvent]:
         stmt = select(BillingEvent).order_by(BillingEvent.id.desc()).limit(limit)

@@ -184,7 +184,7 @@ export function WorkflowEditor({ steps, onChange, agents, results, readOnly = fa
               >
                 <strong style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.name || s.id}</strong>
                 <span className="panel-muted" style={{ fontSize: 12 }}>
-                  {s.agent_id}{s.when ? ' · if' : ''}{s.loop ? ' · loop' : ''}{s.retries ? ` · ↻${s.retries}` : ''}{s.on_error === 'continue' ? ' · continue' : ''}
+                  {s.agent_id}{s.requires_approval ? ' · approval' : ''}{s.when ? ' · if' : ''}{s.loop ? ' · loop' : ''}{s.retries ? ` · ↻${s.retries}` : ''}{s.on_error === 'continue' ? ' · continue' : ''}
                 </span>
                 {res ? <div style={{ fontSize: 12, color }}>{res.status}{res.iterations && res.iterations > 1 ? ` ×${res.iterations}` : ''}{res.latency_ms ? ` · ${res.latency_ms} ms` : ''}</div> : null}
                 {!readOnly ? (
@@ -259,6 +259,8 @@ export function WorkflowEditor({ steps, onChange, agents, results, readOnly = fa
               <option value="continue">continue with empty output</option>
             </select>
           </div>
+
+          <label className="panel-row"><input type="checkbox" checked={!!selected.requires_approval} onChange={(e) => patch(selected.id, { requires_approval: e.target.checked })} /> Wait for my approval before this step starts</label>
 
           <label className="panel-row"><input type="checkbox" checked={!!selected.review} onChange={(e) => patch(selected.id, { review: e.target.checked ? { criteria: '', max_revisions: 1 } : null })} /> Independent review of the output</label>
           {selected.review ? (

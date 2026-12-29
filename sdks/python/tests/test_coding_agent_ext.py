@@ -11,7 +11,7 @@ import pytest
 from aiagent_platform.code_ext import CodeConfig, Extensions
 from aiagent_platform.code_patch import PatchError, apply_file, parse
 from aiagent_platform.coding_agent import Approvals, CodingAgent, Workspace
-from tests.test_coding_agent import FakeClient, call, final
+from test_coding_agent import FakeClient, call, final
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell syntax")
 

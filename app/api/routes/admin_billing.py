@@ -13,7 +13,7 @@ from app.repositories.billing_repository import BillingRepository
 from app.schemas.admin import AuditLogResponse
 from app.schemas.billing import (
     AdjustmentResponse, AdminAccountResponse, AdminCancelRequest, BillingEventResponse, GrantSubscriptionRequest,
-    CommissionSummaryResponse, PaymentResponse, PlanResponse, PlanUpdateRequest, RefundRequest,
+    CommissionSummaryResponse, ManualAdjustmentRequest, PaymentResponse, PlanResponse, PlanUpdateRequest, RefundRequest,
 )
 from app.services.billing_admin_service import BillingAdminService
 
@@ -76,6 +76,25 @@ async def account_payments(account_id: int, before_id: int | None = Query(defaul
 @router.get("/accounts/{account_id}/adjustments", response_model=list[AdjustmentResponse])
 async def account_adjustments(account_id: int, _a: User = _read, session: AsyncSession = Depends(get_db_session)):
     return [AdjustmentResponse.model_validate(a) for a in await BillingRepository(session).adjustments(account_id)]
+
+
+@router.post("/accounts/{account_id}/adjustments", response_model=AdjustmentResponse,
+             status_code=status.HTTP_201_CREATED)
+async def create_account_adjustment(
+    account_id: int, body: ManualAdjustmentRequest, request: Request,
+    idempotency_key: str = Header(min_length=8, max_length=64, alias="Idempotency-Key"),
+    admin: User = _write, session: AsyncSession = Depends(get_db_session),
+):
+    """Record a manual credit or adjustment on the account's ledger.
+
+    Requires an Idempotency-Key header: an identical retry returns the
+    original entry instead of recording it twice."""
+    adjustment = await BillingAdminService(session).record_adjustment(
+        admin, account_id, body.kind, body.amount_cents, body.reason,
+        f"adj:{account_id}:{idempotency_key}", request,
+    )
+    await session.commit()
+    return AdjustmentResponse.model_validate(adjustment)
 
 
 @router.post("/payments/{payment_id}/refund", response_model=AdjustmentResponse, status_code=status.HTTP_201_CREATED)

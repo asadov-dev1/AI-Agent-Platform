@@ -21,10 +21,10 @@ Lifecycle: checkout (our own `billing_checkouts` row is required to honor a conf
 Paid listings: purchase checkout -> verified webhook completes `marketplace_purchases` (amount must equal the snapshotted price) -> install allowed. `marketplace_revenue_entries` attributes gross/fee/net (`MARKETPLACE_PLATFORM_FEE_BPS`); refunds reverse them. **There is no payout code and no 'paid' state**; payouts remain disabled.
 
 ## Admin
-`/api/v1/admin/billing/*` (permissions `admin:billing:read|write`): plans, accounts, manual grants, cancel, reconcile, refunds (required `Idempotency-Key`; pending row committed before money moves), webhook events/requeue, billing audit (`billing.*` actions). Org billing is under `/api/v1/organizations/{id}/billing` (`org:billing:read|manage`, or the designated billing owner). API keys cannot reach any billing endpoint.
+`/api/v1/admin/billing/*` (permissions `admin:billing:read|write`): plans, accounts, manual grants, cancel, reconcile, refunds (required `Idempotency-Key`; pending row committed before money moves), manual credits/adjustments (`POST /accounts/{id}/adjustments`, kind `credit|adjustment`, required `Idempotency-Key`; completed ledger entries attributed to the admin and audited as `billing.credit_recorded` / `billing.adjustment_recorded`; an identical retry returns the original entry and a reused key with different parameters is refused), webhook events/requeue, billing audit (`billing.*` actions). Org billing is under `/api/v1/organizations/{id}/billing` (`org:billing:read|manage`, or the designated billing owner). API keys cannot reach any billing endpoint.
 
 ## Limitations
 * Live Stripe was not exercised (no credentials); Stripe wire handling is covered by mocked-transport and fixture tests only. Stripe Tax, dunning emails, hosted-invoice PDF generation and overage (pay-as-you-go) charging are not implemented; plans use hard caps.
-* Credits/manual balance adjustments are not implemented; only refunds and manual subscription grants are.
+* Manual credits/adjustments are ledger records only (accounting and audit): they do not create a spendable wallet balance, change subscription entitlements, or automatically offset future invoices.
 * Org usage `agent_runs`/sandbox/storage/API caps are reported on the dashboard; the org chat gate enforces tokens, cost and messages.
 * Per-API-request cost: one plan lookup + one upsert (+ a sum when the plan caps requests).

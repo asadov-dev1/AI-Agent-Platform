@@ -24,11 +24,13 @@ Safety model:
 """
 from __future__ import annotations
 
+import copy
 import difflib
 import fnmatch
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -40,7 +42,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .code_checks import detect as detect_checks
+from .code_checks import exit_code, format_checks
 from .code_exec import Shell, child_env, platform_name
+from .code_index import ProjectIndex
+from .code_lsp import LspError, LspManager, apply_text_edits
+from .code_memory import ProjectMemory
 from .code_patch import PatchError, apply_file, parse as parse_patch
 
 MAX_ROUNDS = 40
@@ -78,12 +85,15 @@ Platform: {os}; commands run through {shell}.
 {git}
 Work method:
 1. Understand the request. Explore with list_files, find_files, search, find_symbol, find_references, outline and
-   read_file before changing anything. For broad investigations of independent questions, use delegate to run
-   read-only subagents in parallel.
+   read_file before changing anything. When a language server is configured, lsp_diagnostics, lsp_definition,
+   lsp_references, lsp_hover, lsp_symbols, lsp_workspace_symbols and rename_symbol give compiler/precise
+   results; the regex tools remain the fallback when no server is installed. For broad investigations of
+   independent questions, use delegate to run read-only subagents in parallel.
 2. For tasks with several steps, call update_plan first with the steps, and update it as each step is done.
 3. Make the smallest correct change. Prefer edit_file (exact replacement; several edits per call allowed) or apply_patch
    (unified diff, many files at once) over rewriting files. Re-read a file before editing it if it may have changed.
-4. Verify with run_command (tests, type check, lint, format, build). Read failures, fix the cause and re-run. Use
+4. Verify your edits with run_checks (focused checks detected for the changed files; each command is shown and
+   approved) or run_command (tests, type check, lint, format, build). Read failures, fix the cause and re-run. Use
    background=true for servers and watchers, then process(action='read') to see their output.
 5. Use git to understand the repository. Commit only when asked; never push, force or rewrite history unless asked.
 6. Finish with a short summary of what changed and how it was verified. Never claim a check passed unless you ran it.
@@ -123,16 +133,40 @@ TOOLS: list[dict[str, Any]] = [
      "parameters": {"type": "object", "properties": {"name": {"type": "string"}, "glob": {"type": "string"}}, "required": ["name"]}}},
     {"type": "function", "function": {"name": "find_references", "description": "Find all references to an identifier (whole-word match) across the repository.",
      "parameters": {"type": "object", "properties": {"name": {"type": "string"}, "glob": {"type": "string"}}, "required": ["name"]}}},
+    {"type": "function", "function": {"name": "lsp_diagnostics", "description": "Ask the configured language server for errors and warnings in a file (requires a language server installed on PATH; falls back to regex tools when unavailable).",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "lsp_definition", "description": "Find the definition of the symbol at a 1-based line/column (or matching 'symbol' on that line) using the language server.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}, "symbol": {"type": "string"}}, "required": ["path", "line"]}}},
+    {"type": "function", "function": {"name": "lsp_references", "description": "Find all references to the symbol at a 1-based line/column (or matching 'symbol' on that line) using the language server.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}, "symbol": {"type": "string"}}, "required": ["path", "line"]}}},
+    {"type": "function", "function": {"name": "lsp_hover", "description": "Get type/signature/documentation information for the symbol at a 1-based line/column using the language server.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}, "symbol": {"type": "string"}}, "required": ["path", "line"]}}},
+    {"type": "function", "function": {"name": "lsp_symbols", "description": "List the document symbols (classes, functions, variables) in a file using the language server.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "lsp_workspace_symbols", "description": "Search for symbols across the whole project with the language server (path selects the language).",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}}, "required": ["query", "path"]}}},
+    {"type": "function", "function": {"name": "rename_symbol", "description": "Rename a symbol across the project with the language server; the full diff is shown and the user must approve before files change.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "column": {"type": "integer"}, "symbol": {"type": "string"}, "new_name": {"type": "string"}}, "required": ["path", "line", "new_name"]}}},
+    {"type": "function", "function": {"name": "run_checks", "description": "Detect and run focused checks for files changed in this turn (syntax parse, covering pytest/vitest tests, ruff/eslint, mypy/tsc, go test/cargo check) using only tools the project has. Each command is shown and asks approval; results are remembered in project knowledge.",
+     "parameters": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}, "kinds": {"type": "array", "items": {"type": "string", "enum": ["syntax", "tests", "lint", "types"]}}}, "required": []}}},
     {"type": "function", "function": {"name": "apply_patch", "description": "Apply a unified diff (git diff format, '--- a/path' / '+++ b/path' headers, @@ hunks) to one or more files. New files use '--- /dev/null'; deletions use '+++ /dev/null'.",
      "parameters": {"type": "object", "properties": {"patch": {"type": "string"}}, "required": ["patch"]}}},
+    {"type": "function", "function": {"name": "propose_patch", "description": "Prepare a unified diff for review without changing any files. The user sees the diff and decides; call apply_proposal after they approve it.",
+     "parameters": {"type": "object", "properties": {"patch": {"type": "string"}}, "required": ["patch"]}}},
+    {"type": "function", "function": {"name": "apply_proposal", "description": "Ask the user to approve and then apply the patch prepared by propose_patch.",
+     "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "update_plan", "description": "Create or update the visible task plan. Pass every step with status pending, in_progress or done.",
      "parameters": {"type": "object", "properties": {"steps": {"type": "array", "items": {"type": "object", "properties": {"step": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["step", "status"]}}}, "required": ["steps"]}}},
     {"type": "function", "function": {"name": "delegate", "description": "Run up to 4 read-only subagents in parallel, one per independent investigation task (e.g. 'find how auth tokens are validated'). Each explores the code and returns a report. They cannot edit files or run commands.",
      "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "string"}}}, "required": ["tasks"]}}},
     {"type": "function", "function": {"name": "ask_user", "description": "Ask the user a question and wait for the answer (decisions, missing information).",
      "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}},
-    {"type": "function", "function": {"name": "remember", "description": "Save a durable fact about this project (conventions, commands, decisions) to .aiagent/memory.md, loaded into future sessions.",
-     "parameters": {"type": "object", "properties": {"fact": {"type": "string"}}, "required": ["fact"]}}},
+    {"type": "function", "function": {"name": "remember", "description": "Save a durable fact about this project (architecture, decisions, conventions, commands, successes, failures). Stored per project in the user's config directory; secrets are refused.",
+     "parameters": {"type": "object", "properties": {
+         "fact": {"type": "string"},
+         "kind": {"type": "string", "enum": ["architecture", "decision", "convention", "success", "failure", "command", "note"]},
+         "files": {"type": "array", "items": {"type": "string"}},
+         "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["fact"]}}},
     {"type": "function", "function": {"name": "use_skill", "description": "Load the full instructions of one of the available skills by name.",
      "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}},
 ]
@@ -492,6 +526,16 @@ class LineRenderer:
         elif kind == "diff":
             self.out(s.bold(f"  ✎ {d['action']} {d['path']}"))
             self.out(color_diff(d["diff"], s))
+        elif kind == "proposal":
+            self.out(s.bold("  proposal: " + ", ".join(d.get("files") or [])))
+            self.out(color_diff(d.get("diff", ""), s))
+        elif kind == "proposal_cleared":
+            self.out(s.dim("  proposal discarded"))
+        elif kind == "checks":
+            for c in d.get("checks") or []:
+                self.out(s.dim(f"  ✓ {c['name']} ({c['kind']}): {c['command']}"))
+        elif kind == "memory":
+            self.out(s.dim(f"  saved project knowledge [{d.get('memory_kind')}]: {d.get('text', '')[:160]}"))
         elif kind == "command":
             self.out(s.bold(f"  $ {d['command']}") + (s.red("  [destructive]") if d.get("destructive") else ""))
         elif kind == "output":
@@ -512,7 +556,8 @@ class CodingAgent:
     def __init__(self, client: Any, root: Path, *, model: str | None = None, approvals: Approvals | None = None,
                  out: Callable[[str], None] = print, color: bool = False, emit: Callable[[str, dict], None] | None = None,
                  stream: bool = True, memory: bool = False, ext: Any = None, shell: str | None = None,
-                 tool_filter: set[str] | None = None, max_rounds: int = MAX_ROUNDS):
+                 tool_filter: set[str] | None = None, max_rounds: int = MAX_ROUNDS,
+                 lsp_config: dict | None = None):
         self.client = client
         self.ws = Workspace(root.resolve(), shell_name=shell)
         self.ext = ext  # code_ext.Extensions or None
@@ -524,6 +569,8 @@ class CodingAgent:
         self.ask_text: Callable[[str], str] | None = None  # UI: free-text question to the user
         self.model = model
         self.served_model: str | None = None
+        self.roles_supported = True
+        self.planning_turn = False
         self.approvals = approvals or Approvals()
         self.out = out
         self.s = Style(color)
@@ -534,8 +581,36 @@ class CodingAgent:
         self.title: str | None = None
         self.created_at = time.time()
         self.tokens = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        self.index = ProjectIndex(self.ws.root)
+        self.mem = ProjectMemory(self.ws.root)
+        self._lsp: LspManager | None = None
+        self._lsp_config: dict | None = lsp_config
+        self.proposal: dict[str, Any] | None = None
+        self._turn_changed: list[str] = []
+        self._turn_title = ""
+        self._turn_checks: list[dict[str, Any]] = []
+        self._detected_checks: list[Any] = []
+        self._turn_start_seq = self.ws._seq
+        self._command_failures: dict[str, int] = {}
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": self._system_prompt()}]
         self.on_save: Callable[[], None] | None = None
+
+    def close(self) -> None:
+        """Stop language servers started for this session."""
+        self.close_lsp()
+
+    def lsp(self) -> LspManager:
+        if self._lsp is None:
+            cfg = self._lsp_config
+            if cfg is None and self.ext is not None:
+                cfg = self.ext.cfg.get("lsp")
+            self._lsp = LspManager(self.ws.root, cfg if isinstance(cfg, dict) else None)
+        return self._lsp
+
+    def close_lsp(self) -> None:
+        if self._lsp is not None:
+            self._lsp.stop()
+            self._lsp = None
 
     @property
     def cancel(self) -> threading.Event:
@@ -570,6 +645,11 @@ class CodingAgent:
             if skills:
                 extra += "\n\nAvailable skills (load one with use_skill when relevant):\n" + "\n".join(
                     f"- {k.name}: {k.description}" for k in skills.values())
+        try:
+            project_map = self.index.summary()
+        except Exception:  # noqa: BLE001 - an index problem must not break the session
+            project_map = "(project map unavailable)"
+        extra += "\n\nproject_map (indexed project summary; refreshed at each turn):\n" + project_map
         from .code_exec import shell_argv
         shell = Path(shell_argv("x", self.ws.shell_name)[0]).name
         return SYSTEM_PROMPT.format(root=self.ws.root, os=platform_name(), shell=shell, git=self._git_summary(), instructions=extra)
@@ -589,6 +669,8 @@ class CodingAgent:
     # -- model calls -------------------------------------------------------------------------
     def _body(self) -> dict[str, Any]:
         body: dict[str, Any] = {"messages": self.messages, "tools": self.tools(), "session_id": self.session_id}
+        if self.roles_supported:
+            body["role"] = "planning" if self.planning_turn else "coding"
         if self.model:
             body["model"] = self.model
         return body
@@ -608,10 +690,12 @@ class CodingAgent:
         while True:
             if self.cancel.is_set():
                 raise Cancelled()
+            body = self._body()
             try:
                 if post_sse is None:
-                    return self._account(self.client.request("POST", "/api/v1/agent-runtime/complete", json_body=self._body()))
-                return self._account(self._stream_call(post_sse))
+                    return self._account(self.client.request(
+                        "POST", "/api/v1/agent-runtime/complete", json_body=body))
+                return self._account(self._stream_call(post_sse, body))
             except ConnectionFailed as exc:
                 # A model call has no side effect on this machine, and a failed
                 # call is not metered, so it is safe to repeat.
@@ -625,6 +709,12 @@ class CodingAgent:
                 if self.cancel.wait(delay):
                     raise Cancelled() from None
             except APIError as exc:
+                if "role" in body and exc.status == 400 and exc.code == "validation_error":
+                    # Platforms predating task-aware model roles reject the
+                    # optional field. Continue without it for this session.
+                    self.roles_supported = False
+                    self.emit("info", message="This platform does not support task-aware model roles; continuing without them.")
+                    continue
                 if exc.status == 404 and post_sse is not None:
                     post_sse = None  # older server without /stream
                     continue
@@ -636,10 +726,10 @@ class CodingAgent:
                     continue
                 raise
 
-    def _stream_call(self, post_sse: Callable) -> dict:
+    def _stream_call(self, post_sse: Callable, body: dict[str, Any] | None = None) -> dict:
         from .errors import APIError
 
-        gen = post_sse("/api/v1/agent-runtime/stream", self._body())
+        gen = post_sse("/api/v1/agent-runtime/stream", body if body is not None else self._body())
         started = False
         try:
             for ev in gen:
@@ -672,7 +762,16 @@ class CodingAgent:
             return "Declined by the user. Do not retry the same change; ask or try another approach."
         change = ws.apply(target, before, after)
         self.emit("changed", path=ws.rel(target), id=change.id, action=action)
-        return f"Applied to {ws.rel(target)} (change #{change.id})."
+        try:
+            self.index.touch([ws.rel(target)])
+            checks = self._detect_checks(files=self._changed_since(self._turn_start_seq), refresh=False)
+        except Exception:  # noqa: BLE001 - index/check hints are best effort
+            checks = []
+        hint = ""
+        if checks:
+            hint = ("\nFocused checks detected for the changed files: " +
+                    ", ".join(f"{c.name} ({c.kind})" for c in checks) + ". Call run_checks to run them.")
+        return f"Applied to {ws.rel(target)} (change #{change.id}).{hint}"
 
     def execute(self, name: str, args: Any) -> str:
         if not isinstance(args, dict):
@@ -720,6 +819,11 @@ class CodingAgent:
             if name == "find_references":
                 self.emit("tool", name=name, label=f"references to {args.get('name')}")
                 return ws.find_references(str(args["name"]), args.get("glob"))
+            if name in ("lsp_diagnostics", "lsp_definition", "lsp_references", "lsp_hover", "lsp_symbols",
+                        "lsp_workspace_symbols", "rename_symbol"):
+                return self._lsp_tool(name, args)
+            if name == "run_checks":
+                return self._run_checks(args)
             if name == "write_file":
                 target, before, after = ws.plan_write(args["path"], args["content"])
                 if ws.is_sensitive(target) and not self.approvals.confirm(
@@ -734,6 +838,10 @@ class CodingAgent:
                 return self._change(target, before, after)
             if name == "apply_patch":
                 return self._apply_patch(str(args["patch"]))
+            if name == "propose_patch":
+                return self._propose_patch(str(args["patch"]))
+            if name == "apply_proposal":
+                return self._apply_proposal()
             if name == "delete_file":
                 target = ws.resolve(args["path"])
                 if not target.is_file():
@@ -782,11 +890,21 @@ class CodingAgent:
                 answer = self.ask_text(question)
                 return f"The user answered: {answer}" if answer.strip() else "The user gave no answer."
             if name == "remember":
-                fact = " ".join(str(args["fact"]).split())[:500]
-                target = ws.root / ".aiagent" / "memory.md"
-                before = ws.current(target)
-                after = (before or "# Project memory (aiagent code)\n\n") + f"- {fact}\n"
-                return self._change(target, before, after)
+                fact = " ".join(str(args["fact"]).split())[:1500]
+                kind = str(args.get("kind") or "note")
+                files = args.get("files") if isinstance(args.get("files"), list) else []
+                tags = args.get("tags") if isinstance(args.get("tags"), list) else []
+                try:
+                    self.mem.add(kind, fact, files=[str(f) for f in files if f],
+                                 tags=[str(t) for t in tags if t])
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from None
+                entry = self.mem.entries[-1]
+                # The event field is memory_kind: emit() already has a "kind"
+                # parameter naming the event itself.
+                self.emit("memory", memory_kind=entry["kind"], memory_id=entry["id"], text=entry["text"])
+                return (f"Saved to project knowledge ({entry['kind']}, id {entry['id']}). "
+                        "It will be recalled for relevant tasks.")
             if name == "use_skill":
                 skills = self.ext.skills() if self.ext is not None else {}
                 sk = skills.get(str(args["name"]))
@@ -802,6 +920,9 @@ class CodingAgent:
         except PatchError as exc:
             self.emit("tool_error", message=str(exc))
             return f"Error: {exc}"
+        except LspError as exc:
+            self.emit("tool_error", message=str(exc))
+            return f"Error: {exc}"
         except ToolError as exc:
             self.emit("tool_error", message=str(exc))
             return f"Error: {exc}"
@@ -814,6 +935,170 @@ class CodingAgent:
         except Exception as exc:  # noqa: BLE001 - e.g. an API error in memory_search: report, keep going
             self.emit("tool_error", message=str(getattr(exc, "message", exc)))
             return f"Error: {getattr(exc, 'message', exc)}"
+
+    def _changed_since(self, start_seq: int) -> list[str]:
+        return list(dict.fromkeys(self.ws.rel(c.path) for c in self.ws.changes if c.id > start_seq))
+
+    def _detect_checks(self, files: list[str] | None = None, kinds: list[str] | None = None,
+                       *, refresh: bool = True) -> list[Any]:
+        try:
+            if refresh:
+                self.index.refresh()
+        except Exception:  # noqa: BLE001 - an unfinished index must not block checks
+            pass
+        explicit = files is not None
+        if files is None:
+            files = self._changed_since(self._turn_start_seq)
+        checks = detect_checks(self.ws.root, self.index, files, kinds)
+        if explicit:
+            by_command = {c.command: c for c in self._detected_checks}
+            for c in checks:
+                by_command[c.command] = c
+            self._detected_checks = list(by_command.values())
+        else:
+            self._detected_checks = list(checks)
+        return checks
+
+    def focused_checks(self, files: list[str] | None = None, kinds: list[str] | None = None) -> list[Any]:
+        """Detect focused checks for explicit files or changes in this turn."""
+        if files is None:
+            current = self._changed_since(self._turn_start_seq)
+            files = current or list(self._turn_changed)
+        return self._detect_checks(files=files, kinds=kinds)
+
+    def _record_check(self, executed: str, result: str) -> None:
+        code = exit_code(result)
+        if code is None:
+            return
+        for c in self._detected_checks:
+            if executed in (c.command, self._in_project_root(c.command)):
+                item = {"name": c.name, "command": c.command, "exit": code, "ok": code == 0}
+                for i, old in enumerate(self._turn_checks):
+                    if old.get("command") == c.command:
+                        self._turn_checks[i] = item
+                        return
+                self._turn_checks.append(item)
+                return
+
+    def _run_checks(self, args: dict[str, Any]) -> str:
+        files = args.get("files")
+        if files is not None:
+            if not isinstance(files, list):
+                raise ToolError("files must be a list of project-relative paths")
+            files = [str(f) for f in files if str(f).strip()]
+        kinds = args.get("kinds")
+        if kinds is not None:
+            if not isinstance(kinds, list):
+                raise ToolError("kinds must be a list of: syntax, tests, lint, types")
+            kinds = [str(k) for k in kinds if str(k).strip()] or None
+        checks = self._detect_checks(files=files, kinds=kinds)
+        if not checks:
+            if files is None and not self._changed_since(self._turn_start_seq):
+                return "No files were changed in this turn. " + format_checks([])
+            return format_checks([])
+        self.emit("tool", name="run_checks", label="focused checks: " + ", ".join(c.name for c in checks))
+        self.emit("checks", checks=[{"name": c.name, "kind": c.kind, "command": c.command, "why": c.why}
+                                    for c in checks])
+        blocks = []
+        for c in checks:
+            if self.cancel.is_set():
+                raise Cancelled()
+            result = self._run_command({"command": self._in_project_root(c.command)})
+            blocks.append(f"=== {c.name} ({c.kind}): {c.command}\n{result[:8000]}")
+        return "\n\n".join(blocks)
+
+    def _lsp_path(self, path_arg: Any) -> Path:
+        path = self.ws.resolve(str(path_arg or ""))
+        if not path.is_file():
+            raise ToolError(f"No such file: {path_arg}")
+        if self.ws.is_sensitive(path):
+            raise ToolError(f"Refusing to send credential-like file {self.ws.rel(path)} to a language server")
+        return path
+
+    @staticmethod
+    def _lsp_position(args: dict[str, Any]) -> tuple[int, int | None, str | None]:
+        try:
+            line = int(args.get("line"))
+        except (TypeError, ValueError):
+            raise ToolError("line must be a positive integer") from None
+        if line < 1:
+            raise ToolError("line must be 1 or greater")
+        column = args.get("column")
+        if column is not None:
+            try:
+                column = int(column)
+            except (TypeError, ValueError):
+                raise ToolError("column must be a positive integer") from None
+            if column < 1:
+                raise ToolError("column must be 1 or greater")
+        symbol = str(args["symbol"]) if args.get("symbol") else None
+        return line, column, symbol
+
+    def _lsp_tool(self, name: str, args: dict[str, Any]) -> str:
+        path = self._lsp_path(args.get("path"))
+        manager = self.lsp()
+        rel = self.ws.rel(path)
+        if name == "lsp_diagnostics":
+            self.emit("tool", name=name, label=f"diagnostics {rel}")
+            diagnostics = manager.diagnostics(path)
+            text = manager.format_diagnostics(path, diagnostics)
+            self.emit("tool_done", name=name, summary=f"{len(diagnostics)} diagnostic(s)", output="")
+            return text or "No diagnostics."
+        if name == "lsp_symbols":
+            self.emit("tool", name=name, label=f"symbols {rel}")
+            return manager.document_symbols(path)
+        if name == "lsp_workspace_symbols":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                raise ToolError("query must not be empty")
+            self.emit("tool", name=name, label=f"workspace symbols {query!r}")
+            return manager.workspace_symbols(query, path)
+        line, column, symbol = self._lsp_position(args)
+        if name == "lsp_definition":
+            self.emit("tool", name=name, label=f"definition at {rel}:{line}")
+            return manager.definition(path, line, column, symbol)
+        if name == "lsp_references":
+            self.emit("tool", name=name, label=f"references at {rel}:{line}")
+            return manager.references(path, line, column, symbol)
+        if name == "lsp_hover":
+            self.emit("tool", name=name, label=f"hover at {rel}:{line}")
+            return manager.hover(path, line, column, symbol)
+        if name == "rename_symbol":
+            new_name = str(args.get("new_name") or "").strip()
+            if not new_name or len(new_name) > 200 or any(ch in new_name for ch in "\r\n"):
+                raise ToolError("new_name must be a single non-empty name")
+            self.emit("tool", name=name, label=f"rename at {rel}:{line} to {new_name}")
+            edits = manager.rename_edits(path, line, column, symbol, new_name)
+            planned: list[tuple[Path, str, str]] = []
+            for target, changes in edits.items():
+                resolved = self.ws.resolve(str(target))
+                if self.ws.is_sensitive(resolved):
+                    raise ToolError(f"Refusing to rename inside credential-like file {self.ws.rel(resolved)}")
+                if not resolved.is_file():
+                    raise ToolError(f"No such text file: {resolved}")
+                before = resolved.read_text("utf-8")
+                after = apply_text_edits(before, changes)
+                if after != before:
+                    planned.append((resolved, before, after))
+            if not planned:
+                raise ToolError("The language server returned no changes for that symbol")
+            for target, before, after in planned:
+                self.emit("diff", action="edit", path=self.ws.rel(target),
+                          diff=self.ws.diff(target, before, after))
+            prompt = f"  Rename to {new_name} in {len(planned)} file(s)?"
+            if not self.approvals.confirm("edit", prompt):
+                return "Declined by the user. No files changed."
+            results = []
+            for target, before, after in planned:
+                change = self.ws.apply(target, before, after)
+                self.emit("changed", path=self.ws.rel(target), id=change.id, action="edit")
+                results.append(f"Applied to {self.ws.rel(target)} (change #{change.id}).")
+            try:
+                self.index.touch([self.ws.rel(target) for target, _, _ in planned])
+            except Exception:  # noqa: BLE001
+                pass
+            return f"Renamed to {new_name}.\n" + "\n".join(results)
+        raise ToolError(f"Unknown LSP operation: {name}")
 
     def _run_command(self, args: dict[str, Any]) -> str:
         ws = self.ws
@@ -841,18 +1126,32 @@ class CodingAgent:
         self.emit("running", command=command)
         result = ws.run(command, args.get("timeout"), on_output=lambda line: self.emit("output", line=line),
                         stdin=args.get("stdin"), env=env)
+        code = exit_code(result)
+        if code == 0:
+            self._command_failures.pop(command, None)
+        elif code is not None:
+            count = self._command_failures.get(command, 0) + 1
+            self._command_failures[command] = count
+            if count >= 2:
+                result += (f"\n\nWarning: this command has now failed {count} times. "
+                           "Do not run it again unchanged; diagnose the cause or try a different approach.")
+        self._record_check(command, result)
         first = result.splitlines()[0] if result else ""
         self.emit("tool_done", name="run_command", summary=first, output=result)
         if self.cancel.is_set():
             raise Cancelled()
         return result
 
-    def _apply_patch(self, patch: str) -> str:
+    def _plan_patch(self, patch: str) -> tuple[list[tuple[Path, str | None, str | None, bool]], str]:
+        """Validate a patch and compute every resulting file without writing."""
         ws = self.ws
         files = parse_patch(patch)
-        planned = []
+        planned: list[tuple[Path, str | None, str | None, bool]] = []
+        diffs: list[str] = []
         for fp in files:  # validate every file first: nothing is half-applied
             rel = fp.new_path or fp.old_path
+            if not rel:
+                raise PatchError("Patch file header has no path")
             target = ws.resolve(rel)
             if ws.is_sensitive(target):
                 raise ToolError(f"{rel} looks like a credential file; edit it with edit_file so it is confirmed separately")
@@ -861,9 +1160,54 @@ class CodingAgent:
                 raise ToolError(f"No such text file: {fp.old_path}")
             if fp.old_path is None and target.exists():
                 raise ToolError(f"{rel} already exists; the patch creates it")
-            planned.append((target, before, apply_file(before, fp), fp.new_path is None))
-        self.emit("tool", name="apply_patch", label=f"patch {len(planned)} file(s)")
-        results = [self._change(t, b, a, destructive=d) for t, b, a, d in planned]
+            after = apply_file(before, fp)
+            if after == before:
+                raise ToolError(f"{rel}: the patch does not change anything")
+            planned.append((target, before, after, fp.new_path is None))
+            diffs.append(ws.diff(target, before, after))
+        if not planned:
+            raise PatchError("The patch does not touch any files")
+        return planned, "".join(diffs)
+
+    def _propose_patch(self, patch: str) -> str:
+        planned, diff = self._plan_patch(patch)
+        files = [self.ws.rel(target) for target, _, _, _ in planned]
+        self.proposal = {"patch": patch, "files": files, "diff": diff}
+        self.emit("tool", name="propose_patch", label=f"propose patch for {len(files)} file(s)")
+        self.emit("proposal", files=files, diff=diff)
+        return ("Proposed a patch for review; no files changed yet: " + ", ".join(files) +
+                ". Call apply_proposal when the user is ready to approve or reject it.")
+
+    def _apply_proposal(self) -> str:
+        if not self.proposal:
+            raise ToolError("No pending patch proposal. Call propose_patch first.")
+        proposed_files = list(self.proposal.get("files") or [])
+        planned, _ = self._plan_patch(str(self.proposal.get("patch") or ""))
+        files = [self.ws.rel(target) for target, _, _, _ in planned]
+        prompt = f"  Apply the proposed patch to {', '.join(files or proposed_files)}?"
+        if not self.approvals.confirm("edit", prompt, force_ask=True):
+            self.proposal = None
+            self.emit("proposal_cleared", reason="declined")
+            return "Declined by the user. The proposal was discarded; no files changed."
+        results = []
+        for target, before, after, destructive in planned:
+            action = "create" if before is None else "delete" if after is None else "edit"
+            self.emit("diff", action=action, path=self.ws.rel(target), diff=self.ws.diff(target, before, after))
+            change = self.ws.apply(target, before, after)
+            self.emit("changed", path=self.ws.rel(target), id=change.id, action=action)
+            results.append(f"Applied to {self.ws.rel(target)} (change #{change.id}).")
+        self.proposal = None
+        if hasattr(self, "index"):
+            try:
+                self.index.touch(files)
+            except Exception:  # noqa: BLE001 - index refresh is best effort
+                pass
+        return "\n".join(results)
+
+    def _apply_patch(self, patch: str) -> str:
+        planned_fp, _ = self._plan_patch(patch)
+        self.emit("tool", name="apply_patch", label=f"patch {len(planned_fp)} file(s)")
+        results = [self._change(t, b, a, destructive=d) for t, b, a, d in planned_fp]
         return "\n".join(results)
 
     def _extension_tool(self, name: str, args: dict[str, Any]) -> str:
@@ -927,9 +1271,85 @@ class CodingAgent:
                     continue
         return text + ("\n\nAttached files:\n" + "\n".join(attached) if attached else "")
 
+    def _project_context(self, task: str) -> str:
+        try:
+            self.index.refresh()
+        except Exception:  # noqa: BLE001 - an index problem must not block the turn
+            pass
+        parts: list[str] = []
+        files: list[str] = []
+        try:
+            files = self.index.rank(task, limit=12)
+            relevant = self.index.context(task, limit=10)
+            if relevant:
+                parts.append("project_map (files relevant to this request):\n" + relevant)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            entries = self.mem.relevant(task, files=files, limit=8)
+            if entries:
+                parts.append("project_knowledge (durable facts saved for this project):\n" + self.mem.format(entries))
+        except Exception:  # noqa: BLE001
+            pass
+        words = set(re.findall(r"[a-z_]{3,}", task.lower()))
+        if words & {"improve", "improvement", "refactor", "cleanup", "audit", "maintain", "quality"}:
+            try:
+                from .code_improve import candidates, format_candidates
+                found = candidates(self.ws.root, self.index, focus=task, limit=6)
+                if found:
+                    parts.append("improvement_candidates (heuristic leads; verify in the code before acting):\n" +
+                                 format_candidates(found))
+            except Exception:  # noqa: BLE001
+                pass
+        return "\n\n".join(parts)
+
+    def _in_project_root(self, command: str) -> str:
+        """Run a command from the project root even if ``cd`` moved the shell."""
+        root = self.ws.root
+        cwd = self.ws.shell.cwd
+        try:
+            if Path(cwd).resolve() == root.resolve():
+                return command
+        except OSError:
+            pass
+        if os.name == "nt":
+            return f'cd /d "{root}" && {command}'
+        return f"cd {shlex.quote(str(root))} && {command}"
+
+    def _remember_outcome(self) -> None:
+        if not self._turn_changed:
+            return
+        checks = list(self._turn_checks or [])
+        if checks:
+            parts = []
+            for item in checks:
+                name = str(item.get("name") or "check")
+                if item.get("ok"):
+                    parts.append(f"{name} passed")
+                else:
+                    code = item.get("exit")
+                    suffix = f" (exit {code})" if code is not None else ""
+                    parts.append(f"{name} FAILED{suffix}")
+            kind = "success" if all(item.get("ok") for item in checks) else "failure"
+        else:
+            parts = ["no focused checks were run"]
+            kind = "note"
+        title = self._turn_title or "change"
+        text = f"{title}: {', '.join(self._turn_changed)}; " + "; ".join(parts)
+        try:
+            self.mem.add(kind, text, files=list(self._turn_changed))
+        except ValueError:
+            pass
+
+    def _finish_turn(self, start_seq: int) -> None:
+        changed = [self.ws.rel(c.path) for c in self.ws.changes if c.id > start_seq]
+        if changed:
+            self._turn_changed = changed
+            self._remember_outcome()
+
     def checkpoint(self, label: str) -> dict:
         cp = {"id": len(self.checkpoints) + 1, "label": label[:80], "messages": len(self.messages),
-              "change_seq": self.ws._seq, "at": time.time()}
+              "change_seq": self.ws._seq, "at": time.time(), "proposal": copy.deepcopy(self.proposal)}
         self.checkpoints.append(cp)
         return cp
 
@@ -945,6 +1365,7 @@ class CodingAgent:
             reverted.append(result)
         self.messages = self.messages[:cp["messages"]]
         self.checkpoints = [c for c in self.checkpoints if c["id"] < cp_id]
+        self.proposal = copy.deepcopy(cp.get("proposal"))
         self._save()
         return "\n".join(reverted + [f"Rewound conversation to before: {cp['label']}"])
 
@@ -953,11 +1374,25 @@ class CodingAgent:
         back to before the turn (files already changed stay changed)."""
         self.cancel.clear()
         start = len(self.messages)
+        start_seq = self.ws._seq
+        prior_proposal = copy.deepcopy(self.proposal)
+        self._turn_changed = []
+        self._turn_checks = []
+        self._detected_checks = []
+        self._turn_start_seq = start_seq
+        self._turn_title = " ".join(user_text.split())[:160]
         if self.title is None:
             self.title = " ".join(user_text.split())[:80]
         if self.tool_filter is None:
+            self.index.refresh()
+            if self.messages and self.messages[0].get("role") == "system":
+                self.messages[0]["content"] = self._system_prompt()
             self.checkpoint(" ".join(user_text.split())[:80])
         content_in = self.expand_mentions(user_text)
+        if self.tool_filter is None:
+            context = self._project_context(user_text)
+            if context:
+                content_in += "\n\nContext gathered locally for this request:\n" + context
         if self.ext is not None and self.tool_filter is None:
             allowed, msg = self.ext.run_hooks("UserPromptSubmit", {"prompt": user_text})
             if msg:
@@ -977,6 +1412,8 @@ class CodingAgent:
                     self.emit("text_end", text=content)
                     if self.ext is not None and self.tool_filter is None:
                         self.ext.run_hooks("Stop", {"response": content[:4000]})
+                    if self.tool_filter is None:
+                        self._finish_turn(start_seq)
                     self._save()
                     return content
                 self.messages.append({"role": "assistant", "content": content, "tool_calls": [
@@ -999,6 +1436,7 @@ class CodingAgent:
             return note
         except BaseException:
             del self.messages[start:]
+            self.proposal = prior_proposal
             if self.checkpoints and self.checkpoints[-1]["messages"] >= len(self.messages) and \
                     self.checkpoints[-1]["change_seq"] == self.ws._seq:
                 self.checkpoints.pop()  # nothing happened in this turn
@@ -1038,7 +1476,7 @@ class CodingAgent:
                         for c in self.ws.changes],
             "always": sorted(self.approvals.always - {"secret"}),
             "plan": self.plan, "checkpoints": self.checkpoints, "cwd": self.ws.shell.rel_cwd(),
-            "env": self.ws.shell.env,
+            "env": self.ws.shell.env, "proposal": copy.deepcopy(self.proposal),
         }
 
     def restore(self, data: dict[str, Any], session_id: str) -> list[str]:
@@ -1052,6 +1490,12 @@ class CodingAgent:
         self.messages = [{"role": "system", "content": self._system_prompt()}, *data.get("messages", [])]
         self.plan = data.get("plan") or []
         self.checkpoints = data.get("checkpoints") or []
+        self.proposal = copy.deepcopy(data.get("proposal"))
+        if self.proposal:
+            # A pending proposal belongs to the restored conversation: show
+            # its diff again before the user can be asked to approve it.
+            self.emit("proposal", files=list(self.proposal.get("files") or []),
+                      diff=str(self.proposal.get("diff") or ""))
         self.ws.shell.env = {str(k): str(v) for k, v in (data.get("env") or {}).items()}
         try:
             cwd = self.ws.resolve(data.get("cwd") or ".")

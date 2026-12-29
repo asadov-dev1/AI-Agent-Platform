@@ -170,6 +170,8 @@ class File(Model):
     error: str | None = None
     user_id: int = 0
     processed_at: str | None = None
+    chunk_count: int = 0
+    embedded_chunks: int = 0
 
 
 @dataclass

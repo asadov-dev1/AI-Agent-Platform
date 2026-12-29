@@ -160,6 +160,8 @@ export interface PlatformFile {
   created_at: string;
   user_id: number;
   processed_at: string | null;
+  chunk_count: number;
+  embedded_chunks: number;
 }
 
 export type FileText = { id: number; filename: string; status: string; text: string; truncated: boolean };
@@ -167,6 +169,7 @@ export type FileText = { id: number; filename: string; status: string; text: str
 export type ModelCatalogEntry = {
   model_id: string;
   display_name: string;
+  provider: string;
   tiers: string[];
   is_default: boolean;
   input_per_token_usd: string | null;

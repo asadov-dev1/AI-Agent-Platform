@@ -303,6 +303,28 @@ def cmd_mcp(args: argparse.Namespace) -> None:
     serve(Client(key, base_url=url))
 
 
+def cmd_update(args: argparse.Namespace) -> None:
+    """Check for, install or roll back a CLI update."""
+    from . import code_update
+
+    if args.rollback is not None:
+        raise SystemExit(code_update.rollback(args.rollback or None))
+    if args.check:
+        print(code_update.status(args.source))
+        return
+    source = args.source or config.load().get("update_source")
+    if not source:
+        raise SystemExit("No update source. Use: aiagent update --source <path | git URL | package name>")
+    if not args.yes:
+        latest = code_update.source_version(source)
+        prompt = f"Update {code_update.__version__} to {latest or 'the source version'} from {source}?"
+        answer = input(prompt + " [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Cancelled.")
+            return
+    raise SystemExit(code_update.upgrade(source))
+
+
 # --- parser -----------------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="aiagent", description=__doc__)
@@ -426,6 +448,13 @@ def build_parser() -> argparse.ArgumentParser:
                     resume=None, no_tui=True, no_stream=False, no_save=False, memory=False, output="text", theme=None)
     sp = add("mcp", cmd_mcp, "run the MCP server over stdio")
     sp.add_argument("action", choices=["serve"])
+
+    sp = add("update", cmd_update, "check, install or roll back an update of this CLI")
+    sp.add_argument("--source", help="local sdks/python path, git URL or package index name")
+    sp.add_argument("--check", action="store_true", help="only report installed and available versions")
+    sp.add_argument("-y", "--yes", action="store_true", help="upgrade without asking for confirmation")
+    sp.add_argument("--rollback", nargs="?", const="", default=None, metavar="SNAPSHOT",
+                    help="restore the latest (or a named) snapshot")
     return p
 
 

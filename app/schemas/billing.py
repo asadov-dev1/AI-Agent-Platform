@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Interval = Literal["month", "year"]
 
@@ -164,6 +164,20 @@ class AdminCancelRequest(BaseModel):
 class RefundRequest(BaseModel):
     amount_cents: int | None = Field(default=None, ge=1)  # None = whatever is still refundable
     reason: str = Field(min_length=3, max_length=300)
+
+
+class ManualAdjustmentRequest(BaseModel):
+    kind: Literal["credit", "adjustment"]
+    amount_cents: int = Field(ge=1, le=1_000_000_000_000)
+    reason: str = Field(min_length=3, max_length=300)
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("reason must be at least 3 non-whitespace characters")
+        return value
 
 
 class AdminAccountResponse(BaseModel):
