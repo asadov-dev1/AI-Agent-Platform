@@ -1,16 +1,24 @@
 # Release Readiness Report
 
-Date: 2026-11-21, updated 2026-11-22, 2026-11-24 (§17, §18) and 2026-11-28 (§19) · Branch `main` · Evidence commits `5d181fc` … `043c266`; §14 release candidate `884b6f4`
+Date: 2026-11-21, updated 2026-11-22, 2026-11-24 (§17, §18), 2026-11-28 (§19) and
+2026-12-29 (§20) · Branch `main` · Evidence commits `5d181fc` … `043c266`;
+§14 release candidate `884b6f4`; §20 deployed commit `cba8db5` followed by
+workflow pin fix `00a8c5a`
 Feature freeze in effect: only reliability, security, recovery, integration and
 release-readiness work happened in this campaign.
 
 ## Verdict
 
-**NOT PRODUCTION-READY.** Disposable-environment verification is now broad and
-passing. But the release has never run in the production environment, the
-production database size is unknown, no production backup key exists, the
-repository has no remote (so CI has never run), and the deployed images predate
-several fixes. The blockers are listed at the end in priority order.
+**DEPLOYED ON THE DEVELOPMENT HOST; NOT YET READY FOR PUBLIC PRODUCTION LAUNCH.**
+The production overlay is running on the development host from committed
+revision `cba8db5` (migration head `d7f9b1c3e5a8`), with encrypted verified
+backups, restore verification and the repository pushed to GitHub
+(`asadov-dev1/AI-Agent-Platform`) where hosted CI is active. The historical
+blockers 1–5 from 2026-11-21 are closed on this host (see §20). The remaining
+blockers are external/owner actions listed at the end of §20: public HTTPS
+origin and production frontend, live Stripe credentials, alert webhook
+delivery, offline backup-key custody, signed/store client builds, hosted CI
+green on all jobs, and verification on any new host.
 
 Status legend: **PASS** = executed, passed, and the evidence is below.
 **FAIL** = executed and failed (open). **BLOCKED** = cannot proceed without an
@@ -1959,3 +1967,91 @@ remain **open**:
 Verdict unchanged: **NOT PRODUCTION-READY.** Items 1-5 are critical and need
 your approval (remote hosting, production read access, key custodians, a
 deploy window).
+
+---
+
+## 20. Production deployment, backups, release builds and hosted CI (2026-12-29)
+
+This section supersedes the status of the 2026-11-21 blocker list above for the
+development host. All work was performed on the development host; no other
+host or production data was touched.
+
+### 20.1 Live production deployment: PASS
+
+Rolled out from committed revision `cba8db5` with the production overlay:
+
+```
+BACKUP_KEY_FILE=/home/ali/.config/aiagent/backup.key \
+BACKUP_DIR=/home/ali/aiagent-backups \
+RELEASE_VERSION=cba8db5 RELEASE_COMMIT=$(git rev-parse HEAD) \
+scripts/deploy.sh --env-file .env --environment production --backup --health-timeout 180
+```
+
+Exit code 0. Evidence after rollout:
+
+| Item | Verified state |
+|---|---|
+| Containers | `api-1` healthy, `worker-1`/`worker-2` healthy, `beat-1`, `postgres-1` healthy, `redis-1` healthy, `docker-socket-proxy-1` healthy, `sandbox-worker-1` healthy; migrate exited 0 |
+| Rollout order | `docker-socket-proxy` started before `sandbox-worker`; service list captured once before the loop (no SIGPIPE under `pipefail`) |
+| Image labels | `api`, `worker`, `beat`, `sandbox-worker` all `cba8db5` / `cba8db5328b941943f1bdb558782540fbbf8e90d` |
+| Health | `GET http://127.0.0.1:8001/health` 200 `{"status":"ok"}`; `/ready` 200 with database/redis/broker ok |
+| Migration | single head `d7f9b1c3e5a8`; `pg_stat_statements` extension present and queryable |
+| Production config | `ENVIRONMENT=production`, loopback-only API bind, `TRUSTED_HOSTS=localhost,127.0.0.1`, `CORS_ALLOWED_ORIGINS=http://localhost:3001`, `/docs` 404, `/metrics` requires bearer token (401 without / 200 with) |
+| Reaper | runs on schedule from `sandbox-worker`; latest passes `errors: 0` |
+
+### 20.2 Backup and restore: PASS (live, encrypted)
+
+| Item | Verified state |
+|---|---|
+| Key | `/home/ali/.config/aiagent/backup.key` (dir 0700, file 0600), `key_id` `4070f16c90fc3b49`, outside repository/build context |
+| Backup sets | `/home/ali/aiagent-backups` contains verified encrypted sets (including pre-deploy `aiagent_20261229T080050Z`); read-only mount at `/var/lib/ai-agent/backups` in API/worker |
+| Scheduling | nightly user cron at 03:15 and pre-deploy backup; `scripts/deploy.sh --backup` produced a verified set |
+| Alert status | API reports `configured=True, verified=True, encrypted=True, artifacts=2` |
+| Restore | `scripts/restore.sh verify` restored live set into a temporary staging DB and passed (113 tables, 79 users; staging DB dropped); `scripts/restore.sh files` extracted into a temporary directory and passed |
+| Plaintext cleanup | old unencrypted dumps in `../backups/aiagent_pre_*.dump*` shredded; unrelated scratch backups preserved |
+
+Remaining owner action: copy the key into an organisation secret manager and
+two sealed offline copies in separate physical locations (§6, §20.5).
+
+### 20.3 Sandbox C4 re-check: PASS (read-only probe)
+
+`docker run --rm --network none --security-opt apparmor=docker-sandbox alpine:latest ...`
+showed host-side `/proc/<pid>/attr/current` = `docker-sandbox (enforce)` and
+`Seccomp: 2`. No AppArmor profile, host service or kernel setting was changed.
+Full worker-path evidence remains in `C4_PRODUCTION_READINESS_REPORT.md`; the
+"C4 status" in `CLAUDE.md` documents the exact scope and limitations.
+
+### 20.4 Tests, builds and CI
+
+| Item | Result |
+|---|---|
+| Backend full suite (earlier in campaign, Python 3.12 image target) | 2028 passed, 40 skipped (Docker-CLI tests run separately), exit 0 |
+| Targeted post-change tests (`test_sandbox_hardening.py`, `test_ops_observability.py`, `test_billing_admin_marketplace.py`) | 85 passed, exit 0 |
+| SDK / CLI / MCP | 81 passed, exit 0 |
+| Frontend | `npx tsc --noEmit` exit 0; lint 0 errors (3 warnings); vitest 37 files / 217 tests passed; production build exit 0 |
+| Clients | desktop 40/40, mobile 3/3, extension 21/21 |
+| Static guards | `scripts/check_class_shadowing.py` clean; `bash -n` all scripts clean; `python scripts/ci_verify_workflows.py` PASS (3 workflows); `python scripts/ci_check_action_refs.py` PASS; `git diff --check` clean |
+| Release images | `scripts/build_release_images.sh cba8db5 0.1.1` exit 0; `.release/images-cba8db5/release.json` (image id `sha256:e55acc71520d0a18ec9805bd301cbb02562391102582c4d5694239cb9c7be157`) |
+| Frontend release build | `scripts/frontend_release_build.sh cba8db5 https://api.test:8444` exit 0; `.release/frontend-cba8db5/release.json` |
+| Linux desktop `.deb` | `scripts/desktop_release_build.sh cba8db5 https://app.test:8443` exit 0; `.release/desktop-cba8db5/ai-agent-platform-desktop_0.1.0_amd64.deb` sha256 `15dd44d3d8dfe905be414d8b27e85c7b70a8e654716e3c8fa9f5a23d1bf0b7bf` |
+| Android debug APK | built locally with user-level Temurin JDK 21 and Android SDK 35 (unsigned debug artifact, git-ignored) |
+| Hosted CI | repository pushed to `asadov-dev1/AI-Agent-Platform` (`main`); Trivy action pin fixed to `v0.36.0` (`00a8c5a`) after the first run found the old pin's nested `setup-trivy@v0.2.1` missing; final CI status: see §20.6 |
+
+### 20.5 Remaining blockers (external/owner actions)
+
+| # | Blocker | Why it cannot be closed in code here |
+|---|---|---|
+| 1 | Offline backup-key custody | requires secret manager and two sealed physical/offline copies held by custodians |
+| 2 | Public HTTPS origin, TLS reverse proxy and production frontend serving | live API is loopback-only on this development host; no public hostname/certificate/value was provided |
+| 3 | Live Stripe credentials | `BILLING_PROVIDER=disabled`; hosted checkout cannot be enabled or tested without real keys/webhook |
+| 4 | External alert delivery | `ALERT_WEBHOOK_URL`/`ALERT_WEBHOOK_SECRET` unset; alerts only log/store |
+| 5 | Signed/store client distribution | Android keystore, Apple certificates/profiles/notarisation and Windows code-signing certificate absent; CI produces unsigned/debug/simulator artifacts |
+| 6 | Hosted deploy job | GitHub `production`/`staging` Environments, required reviewers, `DEPLOY_ENABLED` and deploy host/SSH secrets are not configured |
+| 7 | Other hosts | C4 AppArmor enforcement is only verified on this development host; any other host must repeat install and verification |
+
+Host memory pressure (swap and Docker/Celery heartbeat stalls observed in
+November) remains a host-level operational risk for the owner to address.
+
+### 20.6 Hosted CI final status
+
+(To be updated from the GitHub Actions run for `00a8c5a`.)

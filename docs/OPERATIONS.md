@@ -223,8 +223,9 @@ Done on the development host:
    overlay preload (`pg_stat_statements` extension present and queryable).
 
 Still external/manual:
-1. In GitHub: push this repo, configure `production`/`staging` Environments with required reviewers,
-   `DEPLOY_ENABLED`, and deploy host/SSH secrets; the public repo was empty before the 2026-12-29 push.
+1. In GitHub: the repository is pushed to `asadov-dev1/AI-Agent-Platform` (`main`) and hosted CI runs on
+   push. Configure `production`/`staging` Environments with required reviewers, `DEPLOY_ENABLED`, and
+   deploy host/SSH secrets to enable the manual deploy job.
 2. Live Stripe credentials (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`): `BILLING_PROVIDER=disabled` on
    this host; manual billing works, hosted checkout cannot be enabled/tested.
 3. Alert webhook URL + >=24-char secret and Prometheus/Grafana/Alertmanager deployment if external
