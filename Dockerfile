@@ -58,6 +58,7 @@ FROM python:3.12-slim AS runtime
 # used by the AI Coding Environment (clone/worktree/commit/push, run as a
 # hardened subprocess -- see app/code/git.py).
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends libpq5 docker.io docker-cli fonts-dejavu-core git ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser
