@@ -91,7 +91,7 @@ jobs:
         run: pip install pip-audit && python scripts/dependency_report.py --output dependency-report.md --json dependency-report.json --fail-on high
       - name: Publish dependency report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dependency-report
           path: |
@@ -254,7 +254,7 @@ jobs:
         run: scripts/e2e_stack.sh down || true
       - name: Keep logs and Playwright output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: browser-e2e-${{ matrix.suite }}
           path: |
@@ -311,7 +311,7 @@ jobs:
           npm test
           npm run build:android:debug
           test -f android/app/build/outputs/apk/debug/app-debug.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-debug-apk
           path: clients/mobile/android/app/build/outputs/apk/debug/app-debug.apk
@@ -338,7 +338,7 @@ jobs:
           npm test
           npm run dist:win
           if (-not (Test-Path "$env:GITHUB_WORKSPACE/clients/desktop/dist/*.exe")) { exit 1 }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows-unsigned
           path: clients/desktop/dist/*.exe
@@ -365,7 +365,7 @@ jobs:
           npm test
           npm run dist:mac
           ls -l "$GITHUB_WORKSPACE/clients/desktop/dist"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-macos-unsigned
           path: clients/desktop/dist/*.dmg
