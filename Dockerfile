@@ -6,7 +6,7 @@ ARG SDIST_ONLY=http-ece
 # ---------- Stage 1: builder ----------
 # Installs build toolchain + Python deps into an isolated prefix so the
 # runtime image never carries a compiler or build headers.
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /build
 
@@ -48,7 +48,7 @@ RUN pip install --no-cache-dir --require-hashes --no-deps --no-build-isolation \
 
 # ---------- Stage 2: runtime ----------
 # Slim image, no compiler, no build headers -- only what's needed to run.
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 # libpq5 (not libpq-dev) is the runtime-only Postgres client library
 # asyncpg/psycopg-style connections need; curl is intentionally NOT
