@@ -22,4 +22,4 @@ packaging==26.3  # imported by kombu; previously present only via pytest in the 
 python-docx==1.2.0  # Research Lab DOCX export
 reportlab==4.4.4  # Research Lab PDF export
 cryptography==50.0.2  # AI Coding Environment: encrypted git-provider tokens
-pywebpush>=2.0,<3
+pywebpush>=2.5.0,<3
